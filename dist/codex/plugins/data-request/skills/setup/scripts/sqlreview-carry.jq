@@ -237,6 +237,9 @@ def carry_rows_same($ctx):
       | if has("basis") then
           . + {set: ({status: "confirmed", confirmed_by: $m.confirmed_by, confirmed_at: $m.confirmed_at,
                      confirmed_revision: $m.confirmed_revision, carried_from_revision: $pr, carried_basis: .basis}
+                     # A prior item that was itself carried across directories keeps naming that predecessor when a
+                     # later revision of this slug carries it on: its confirmed_revision is the predecessor's number.
+                     + (if ($m.carried_from_slug // null) != null then {carried_from_slug: $m.carried_from_slug} else {} end)
                      + (if $m | has("upstream") then {upstream: $m.upstream} else {} end)
                      + (if $m | has("decided") then {decided: $m.decided} else {} end))}
         else . + {basis: null, bulk: (.bulk // false), text: $i.text, rationale: $i.rationale, location: $i.location} end
@@ -253,7 +256,7 @@ def carry_clear($row):
   ((.[$row.kind] // []) | if type == "array" then . else [] end
     | map(select(type == "object" and (if $row.kind == "criteria_status" then .criterion else .id end) == $row.id))
     | .[0] // {}) as $i
-  | [("carried_basis", "carried_from_revision") as $f | select($i[$f] != null) | $f];
+  | [("carried_basis", "carried_from_revision", "carried_from_slug") as $f | select($i[$f] != null) | $f];
 
 # Publish's verdict: one violation line per carried item (carried_from_revision set; for a criteria_status
 # row, carried_from_revision or carried_basis set) that does not qualify or does not copy the prior confirmation exactly. carried_basis is optional (documents
@@ -268,8 +271,8 @@ def carry_violations($ctx; $reconfirm_all):
        elif $r.basis == null then "\($i.id): cannot carry the confirmation forward: \($r.why) — re-confirm for this revision"
        elif ($ctx.cross // false) and $i.carried_from_slug != $ctx.from_slug
        then "\($i.id): carried_from_slug must be \($ctx.from_slug) — every carried item of a cross-directory carry names the predecessor"
-       elif ($ctx.cross // false | not) and $i.carried_from_slug != null
-       then "\($i.id): carried_from_slug needs the predecessor review (sqlreview.sh carryforward --from)"
+       elif ($ctx.cross // false | not) and ($i.carried_from_slug // null) != ($r.set.carried_from_slug // null)
+       then "\($i.id): carried_from_slug must be \($r.set.carried_from_slug // "absent") as at revision \($r.set.carried_from_revision); a first carry from another directory needs sqlreview.sh carryforward --from"
        elif ($i | {status, confirmed_by, confirmed_at, confirmed_revision, carried_from_revision}) != ($r.set | del(.carried_basis, .upstream, .decided, .carried_from_slug))
        then "\($i.id): a carried item must copy confirmed_by, confirmed_at and confirmed_revision from revision \($r.set.carried_from_revision) exactly (sqlreview.sh carryforward prints them)"
        elif ($r.set.upstream.source == "analyst-intake" or $r.set.upstream.source == "house-default")

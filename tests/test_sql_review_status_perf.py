@@ -108,6 +108,78 @@ class StatusProcessCount(unittest.TestCase):
         self.assertEqual(extra, {"jq": 4}, "one jq read per amendment record and no other process")
 
 
+class NormaliseCalls(unittest.TestCase):
+    """The normalised fingerprint starts an interpreter (or pixi) per call, so status and release evidence
+    must ask for it once per distinct SQL content and never where the exact binding is current (#586)."""
+
+    TALL = "SELECT a\nFROM t\nWHERE b = 1;\n"
+    FLAT = "SELECT a FROM t WHERE b = 1;\n"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        tmp = Path(self.tmp.name)
+        self.log = tmp / "normalise.log"
+        stub = tmp / "stub.py"
+        stub.write_text("import hashlib, re, sys\n"
+                        f"open({str(self.log)!r}, 'a').write('x\\n')\n"
+                        "t = re.sub(r'\\s+', ' ', sys.stdin.read()).strip()\n"
+                        "print(hashlib.sha256(t.encode()).hexdigest(), '0.0.1')\n")
+        self.env = {"SQLREVIEW_NORMALISE_CMD": f"python3 {stub}"}
+        (tmp / "project").mkdir()
+        self.p = Project(str(tmp / "project"))
+        self.slugs = [(f"r__q{i}", f"r/q{i}.sql") for i in range(4)]
+        for _, sql in self.slugs:
+            self.p.sql(sql, self.TALL)
+        self.p.commit("reviewed")
+        for slug, sql in self.slugs:
+            r = run(["fingerprint", sql], self.p.root, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            fp = json.loads(r.stdout)
+            fp.pop("sql_path")
+            for kind, make in (("scope", scope_doc), ("review", review_doc)):
+                d = self.p.review_dir(slug) / "draft.json"
+                d.write_text(json.dumps(make(slug, sql, **fp)))
+                r = run(["publish", slug, kind, str(d)], self.p.root, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(run(["snapshot", slug, sql], self.p.root, env=self.env).returncode, 0)
+        self.recorded = self.log.read_text().count("x")
+
+    def calls(self):
+        return self.log.read_text().count("x") - self.recorded
+
+    def test_status_asks_once_per_distinct_sql_content(self):
+        for _, sql in self.slugs:
+            self.p.sql(sql, self.FLAT)
+        self.p.commit("layout")
+        r = run(["status", "--json"], self.p.root, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        states = {x["state"] for x in json.loads(r.stdout)["reviews"]}
+        self.assertEqual(states, {"layout-only"})
+        self.assertEqual(self.calls(), 1, "four reviews over identical SQL start the library once")
+
+    def test_status_of_current_reviews_never_asks(self):
+        r = run(["status", "--json"], self.p.root, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls(), 0)
+
+    def test_release_evidence_asks_only_for_an_exact_mismatch(self):
+        def evidence():
+            e = {k: v for k, v in os.environ.items() if not k.startswith("SQLREVIEW_")}
+            e.update(self.env)
+            return subprocess.run(["bash", str(SCRIPT.parent / "release.sh"), "evidence", "--no-amend-hold", "HEAD"],
+                                  cwd=self.p.root, env=e, capture_output=True, text=True, timeout=120)
+        r = evidence()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls(), 0, "a current exact binding needs no normalised value")
+        rows = [x for x in json.loads(r.stdout)["reviews"] if x["kind"] == "review"]
+        self.assertTrue(all(x["sql_normalised_sha256_at_ref"] == x["sql_normalised_sha256_reviewed"] for x in rows))
+        self.p.sql(self.slugs[0][1], self.FLAT)
+        self.p.commit("layout")
+        self.assertEqual(evidence().returncode, 10)
+        self.assertEqual(self.calls(), 1, "only the one review whose exact hash differs asks")
+
+
 class PreflightBudget(unittest.TestCase):
     def test_status_past_its_budget_reports_one_line(self):
         with tempfile.TemporaryDirectory() as tmp:

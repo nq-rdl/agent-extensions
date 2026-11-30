@@ -104,6 +104,31 @@ class Fingerprint(Base):
         fp = self.fingerprint(env=env)
         self.assertIsNone(fp["sql_normalised_sha256"])
 
+    def launcher_env(self):
+        bin_dir = Path(self.scratch.name) / "launchers"
+        bin_dir.mkdir()
+        log = Path(self.scratch.name) / "launcher.log"
+        for name, body in (("pixi", f'echo pixi >> "{log}"\nexit 1\n'),
+                           ("python3", f'echo python3 >> "{log}"\ncat > /dev/null\necho {"a" * 64} 9.9.9\n')):
+            f = bin_dir / name
+            f.write_text("#!/bin/sh\n" + body)
+            f.chmod(0o755)
+        return {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}, log
+
+    def test_default_call_skips_pixi_without_a_manifest(self):
+        env, log = self.launcher_env()
+        fp = self.fingerprint(env=env)
+        self.assertEqual(fp["sql_normalised_sha256"], "a" * 64)
+        self.assertNotIn("pixi", log.read_text().split())
+
+    def test_default_call_falls_back_to_python3_when_pixi_fails(self):
+        env, log = self.launcher_env()
+        (self.p.root / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+        self.p.commit("manifest")
+        fp = self.fingerprint(env=env)
+        self.assertEqual(log.read_text().split(), ["pixi", "python3"])
+        self.assertEqual(fp["sql_normalised_sha256"], "a" * 64)
+
 
 class Status(Base):
     def test_layout_only_is_reported_and_distinct_from_current_and_stale(self):
@@ -333,6 +358,17 @@ class Evidence(Base):
         row = self.row(r)
         self.assertEqual((row["applies"], row["matched_level"]), ("current", "exact"))
         self.assertEqual(row["layout_rebinds"][0]["confirmed_by"], "engineer-login")
+    def test_a_rebind_does_not_hide_non_sql_changes_made_before_it(self):
+        self.record()
+        (self.p.root / "pins.txt").write_text("changed after the review\n")
+        self.change_layout()
+        self.assertEqual(self.sr("rebind", self.slug, "--confirmed-by", "engineer-login").returncode, 0)
+        self.p.commit("rebound records")
+        row = self.row(self.evidence())
+        self.assertEqual((row["applies"], row["matched_level"]), ("current", "exact"))
+        self.assertEqual(row["other_paths_changed_since_review"], ["pins.txt"])
+        self.assertEqual(len(row["layout_rebinds"]), 1)
+
 
 
 class CrossDirectory(Base):
@@ -478,6 +514,73 @@ class CrossDirectory(Base):
         self.assertEqual(self.sr("publish", self.new_slug, "review", str(path)).returncode, 0)
         r, _ = self.carry("review", path)
         self.assertEqual(r.returncode, 4)
+
+    def publish_cross_rev1(self, fp):
+        path, doc = self.draft("review", fp)
+        _, out = self.carry("review", path)
+        rows = {x["id"]: x["set"] for x in out["carry"]}
+        for key in ("assumptions", "limitations"):
+            doc[key] = [dict(i, **rows[i["id"]]) for i in doc[key]]
+        path.write_text(json.dumps(doc))
+        self.assertEqual(self.sr("publish", self.new_slug, "review", str(path)).returncode, 0)
+
+    def rev2_draft(self):
+        stored = json.loads((self.p.root / ".sqlreview/reviews" / self.new_slug / "review.json").read_text())
+        doc = dict(stored, revision=2)
+        path = self.p.review_dir(self.new_slug) / "review.rev2.json"
+        path.write_text(json.dumps(doc))
+        return path, doc
+
+    def test_a_later_revision_of_a_cross_carried_slug_carries_on_and_publishes(self):
+        fp = self.put_new(FLAT)
+        self.publish_cross_rev1(fp)
+        path, doc = self.rev2_draft()
+        r = self.sr("carryforward", self.new_slug, "review", str(path))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual({x["id"] for x in out["carry"]}, {"A1", "L1"})
+        rows = {x["id"]: x["set"] for x in out["carry"]}
+        self.assertEqual(rows["A1"]["carried_from_slug"], self.slug)
+        for key in ("assumptions", "limitations"):
+            doc[key] = [dict(i, **rows[i["id"]]) for i in doc[key]]
+        path.write_text(json.dumps(doc))
+        r = self.sr("publish", self.new_slug, "review", str(path))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        stored = json.loads((self.p.root / ".sqlreview/reviews" / self.new_slug / "review.json").read_text())
+        self.assertEqual(stored["revision"], 2)
+        self.assertEqual(stored["assumptions"][0]["carried_from_slug"], self.slug)
+
+    def test_a_later_revision_refuses_a_slug_the_previous_one_did_not_name(self):
+        fp = self.put_new(FLAT)
+        self.publish_cross_rev1(fp)
+        path, doc = self.rev2_draft()
+        r = self.sr("carryforward", self.new_slug, "review", str(path))
+        rows = {x["id"]: x["set"] for x in json.loads(r.stdout)["carry"]}
+        for key in ("assumptions", "limitations"):
+            doc[key] = [{**i, **rows[i["id"]], "carried_from_slug": "sql__v9__other"} for i in doc[key]]
+        path.write_text(json.dumps(doc))
+        r = self.sr("publish", self.new_slug, "review", str(path))
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("carried_from_slug must be", r.stdout + r.stderr)
+
+    def test_a_walked_item_drops_the_inherited_slug_and_publishes(self):
+        fp = self.put_new(FLAT)
+        self.publish_cross_rev1(fp)
+        path, doc = self.rev2_draft()
+        doc["assumptions"][0]["text"] = "A reworded assumption"
+        path.write_text(json.dumps(doc))
+        r = self.sr("carryforward", self.new_slug, "review", str(path))
+        out = json.loads(r.stdout)
+        walked = {x["id"]: x for x in out["walk"] + out["bulk"]}
+        self.assertEqual(sorted(walked["A1"]["clear"]), ["carried_basis", "carried_from_revision", "carried_from_slug"])
+        item = {k: v for k, v in doc["assumptions"][0].items() if k not in walked["A1"]["clear"]}
+        item.update(confirmed_by="engineer-login", confirmed_at="2026-11-01T00:00:00Z", confirmed_revision=2)
+        doc["assumptions"] = [item]
+        rows = {x["id"]: x["set"] for x in out["carry"]}
+        doc["limitations"] = [dict(i, **rows[i["id"]]) for i in doc["limitations"]]
+        path.write_text(json.dumps(doc))
+        r = self.sr("publish", self.new_slug, "review", str(path))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_scope_carry_never_carries_criteria_rows(self):
         fp = self.put_new(FLAT)

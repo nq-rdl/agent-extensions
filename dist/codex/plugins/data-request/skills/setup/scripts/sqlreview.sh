@@ -417,7 +417,10 @@ cmd_status() {
   _status_handoffs
   SR_CHECKED="$SR_NL"
   SR_CHECK_TMP="$(mktemp)" || sr_die 2 "mktemp failed"
-  trap 'rm -f "$SR_CHECK_TMP"' EXIT
+  # One normalised fingerprint per distinct SQL content in this run (sr_normalised), not one interpreter start per call.
+  SR_NORM_CACHE="$(sr_private_tmpdir sqlreview-norm)" || sr_die 2 "mktemp failed"
+  export SR_NORM_CACHE
+  trap 'rm -f "$SR_CHECK_TMP"; rm -rf "$SR_NORM_CACHE"' EXIT
   trap 'exit 2' HUP INT TERM
   schema="$(jq -r '.schemaVersion // "?"' "$SR_ROOT/$SR_DIR/config.json" 2>/dev/null || echo '?')"
   # Bundled templates the project lacks (e.g. lifts.md in a project initialised before lifts, #349).
@@ -1014,8 +1017,13 @@ cmd_publish() (
       # A carried confirmation must be proved from the prior revision and its SQL.
       local violations
       # Items carried from another version directory name their predecessor (#586); one predecessor per document.
-      CF_FROM="$(jq -r '[(.assumptions[], .limitations[]) | select(type == "object") | .carried_from_slug | strings] | unique | if length > 1 then "MANY" else (.[0] // "") end' "$tmp")" || sr_die 2 "cannot inspect carried confirmations"
-      [ "$CF_FROM" != MANY ] || sr_die 4 "carried items name more than one predecessor slug"
+      # Only the first revision of a slug can carry across directories; a later revision's carried_from_slug is
+      # inherited from its own previous revision, which carry_violations compares.
+      CF_FROM=""
+      if [ ! -f "$dest" ]; then
+        CF_FROM="$(jq -r '[(.assumptions[], .limitations[]) | select(type == "object") | .carried_from_slug | strings] | unique | if length > 1 then "MANY" else (.[0] // "") end' "$tmp")" || sr_die 2 "cannot inspect carried confirmations"
+        [ "$CF_FROM" != MANY ] || sr_die 4 "carried items name more than one predecessor slug"
+      fi
       _carry_context "$slug" "$kind" "$rel"
       violations="$(_carry_jq "$tmp" 'carry_violations($ctx; $reconfirm_all)' --argjson reconfirm_all "$reconfirm_all")" || sr_die 2 "carry-forward check failed to run"
       if [ -n "$violations" ]; then printf '%s\n' "$violations"; sr_die 4 "carried confirmations refused; re-confirm those items for this revision"; fi

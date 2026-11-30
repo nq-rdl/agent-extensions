@@ -466,17 +466,46 @@ except Exception:
     version = ""
 sha = script_fingerprint(sys.stdin.buffer.read().decode("utf-8"), level="normalised")
 print(sha, version)'
-sr_default_normalise() {
-  if command -v pixi >/dev/null 2>&1; then
-    pixi run --frozen -e framework python -c "$SR_NORM_PY"
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 -c "$SR_NORM_PY"
-  else
-    return 1
+sr_default_normalise() { # SQL on stdin; runs in the project root
+  local sql
+  sql="$(cat; printf x)" || return 1   # stdin is read once, so a failed pixi call can still feed python3
+  sql="${sql%x}"
+  # pixi only where the project is a pixi workspace (pixi.toml or pyproject.toml); a failed pixi call (no
+  # framework environment, not frozen-lockable) falls back to python3 rather than leaving the value absent.
+  if command -v pixi >/dev/null 2>&1 && { [ -f pixi.toml ] || [ -f pyproject.toml ]; }; then
+    printf '%s' "$sql" | pixi run --frozen -e framework python -c "$SR_NORM_PY" && return 0
   fi
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$sql" | python3 -c "$SR_NORM_PY"
+    return $?
+  fi
+  return 1
+}
+# One normalised fingerprint per distinct file content within a run that sets SR_NORM_CACHE (status does): the
+# review and scope of one SQL file, and each caller that asks again, start the library once. The cache is a
+# directory of one file per content hash, because status reads each review in a command substitution, where an
+# in-process variable would not survive. A failure is cached too ("-"), so an absent library is tried once.
+sr_normalised() { # <file>
+  local key=""
+  SR_NORM_SHA="" SR_NORM_VERSION=""
+  [ -f "$1" ] || return 1
+  if [ -n "${SR_NORM_CACHE:-}" ] && [ -d "$SR_NORM_CACHE" ]; then
+    key="$(sr_sha256 "$1")" || key=""
+    if [ -n "$key" ] && [ -f "$SR_NORM_CACHE/$key" ]; then
+      read -r SR_NORM_SHA SR_NORM_VERSION _ < "$SR_NORM_CACHE/$key"
+      if [ "$SR_NORM_SHA" = "-" ]; then SR_NORM_SHA="" SR_NORM_VERSION=""; return 1; fi
+      return 0
+    fi
+  fi
+  if _sr_normalised_run "$1"; then
+    [ -z "$key" ] || printf '%s %s\n' "$SR_NORM_SHA" "$SR_NORM_VERSION" > "$SR_NORM_CACHE/$key" 2>/dev/null || true
+    return 0
+  fi
+  [ -z "$key" ] || printf '%s\n' "-" > "$SR_NORM_CACHE/$key" 2>/dev/null || true
+  return 1
 }
 # Sets SR_NORM_SHA and SR_NORM_VERSION (the latter may be empty). Returns 1 with both empty when unavailable.
-sr_normalised() { # <file>
+_sr_normalised_run() { # <file>
   local out sha ver
   SR_NORM_SHA="" SR_NORM_VERSION=""
   [ -f "$1" ] || return 1
