@@ -144,6 +144,61 @@ class Refusals(Base):
         self.assertNotIn("scope_check", r.stdout)
 
 
+class ReaderCrash(Base):
+    """The default call: a crash in describe_script is refused (exit 4), never a quiet fall back to the jq grammar."""
+
+    def fake_library(self, body):
+        pkg = self.root / "fakelib" / "pypika_queries"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "__init__.py").write_text("")
+        (pkg / "script_format.py").write_text(body)
+        return {"SQLREVIEW_NOTES_READER": "", "PYTHONPATH": str(self.root / "fakelib"), "PYTHONNOUSERSITE": "1"}
+
+    def test_an_unexpected_exception_is_refused_not_a_fallback(self):
+        for exc in ("TypeError('boom')", "KeyError('k')", "RuntimeError('x')"):
+            with self.subTest(exc=exc):
+                env = self.fake_library(f"def describe_script(text):\n    raise {exc}\n")
+                r = self.notes(text_of("builder_full"), env)
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertEqual(r.stdout, "")
+                self.assertIn("refused", r.stderr)
+                self.assertIn(exc.split("(")[0], r.stderr)
+
+    def test_no_reader_still_falls_back_to_the_grammar(self):
+        env = self.fake_library("raise ImportError('no reader')\n")
+        p = self.parsed(text_of("builder_full"), env)
+        self.assertEqual(p["reader"], "jq")
+        self.assertEqual(self.parsed(text_of("builder_full"), {**LIBRARY, "SQLREVIEW_DESCRIBE_CMD": "exit 3"})["reader"], "jq")
+
+
+class BatchJoin(Base):
+    """A note's batch is found by section and position, so a library that numbers its ids differently still joins."""
+
+    def standin_with(self, mutate):
+        manifest = json.loads((FIX / "builder_full.manifest.json").read_text())
+        manifest["library_version"] = "9"
+        mutate(manifest)
+        return {"SQLREVIEW_DESCRIBE_CMD": f"echo {shlex.quote(json.dumps(manifest))}", "SQLREVIEW_NOTES_READER": ""}
+
+    def test_differently_numbered_ids_still_give_the_batch(self):
+        def mutate(m):
+            for n in m["notes"]:
+                if n["section"] == "assumption":
+                    n.update(id="a-7", batch=5)
+                if n["section"] == "limitation":
+                    n.update(id="L00", batch=6)
+        p = self.parsed(text_of("builder_full"), self.standin_with(mutate))
+        self.assertEqual([i["batch"] for i in p["assumptions"]], [5])
+        self.assertEqual([i["batch"] for i in p["limitations"]], [6])
+        self.assertEqual(p["assumptions"][0]["note_id"], "assumption-1")
+
+    def test_an_item_with_no_manifest_note_is_an_error_not_a_null_batch(self):
+        text = text_of("builder_full").replace("assumptions:\n", "assumptions:\n  - Second one\n", 1)
+        r = self.notes(text, self.standin_with(lambda m: None))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(r.stdout, "")
+
+
 class Disagreement(Base):
     def standin_with(self, mutate):
         manifest = json.loads((FIX / "builder_full.manifest.json").read_text())

@@ -1919,8 +1919,9 @@ except ImportError:
     sys.exit(3)
 try:
     manifest = describe_script(sys.stdin.buffer.read().decode("utf-8"))
-except ValueError as exc:
-    sys.stderr.write(str(exc) + "\n")
+except Exception as exc:
+    # Not only ValueError: a crash in the reader is a failure to report, never "no reader here" (#567).
+    sys.stderr.write(type(exc).__name__ + ": " + str(exc) + "\n")
     sys.exit(4)
 sys.stdout.write(manifest.to_json())'
 _notes_describe_default() {
@@ -2022,10 +2023,18 @@ cmd_notes() {
     # supplied input; for every other note it is null, and this helper never infers one.
     parsed="$(printf '%s' "$manifest" | jq --argjson p "$parsed" '
       . as $m
-      | ($p | (.assumptions, .limitations) |= map(. as $i | .batch = ([$m.notes[] | select(.id == $i.note_id) | .batch][0])))
+      | def join($k; $sec): ([$m.notes[] | select(.section == $sec)]) as $ms
+          | if ($ms | length) == 0 then map(.batch = null)
+            else to_entries | map(.key as $n | .value
+              | if $n < ($ms | length) then .batch = $ms[$n].batch
+                else error("the manifest has \($ms | length) \($sec) notes but the header has an item \($n + 1) (\(.text | .[0:60]))") end)
+            end;
+        # Joined by section and position among that section'"'"'s notes, not by id: the id scheme is the library'"'"'s.
+        ($p | .assumptions |= join("assumptions"; "assumption") | .limitations |= join("limitations"; "limitation"))
       + {library_version: $m.library_version, format_version: $m.format_version, batches: $m.batches,
          supplied: $m.supplied,
-         inputs: [$m.notes[] | select(.section == "input") | {note_id: .id, text, batch}]}')" || sr_die 2 "cannot parse notes"
+         inputs: [$m.notes[] | select(.section == "input") | {note_id: .id, text, batch}]}' 2>&1)" ||
+      sr_die 4 "the query-builder manifest and the notes header of $sql do not line up: $(printf '%s' "$parsed" | head -n 1)"
   fi
   if [ -n "$against" ] && [ "$(jq -r .kind "$against")" = scope ]; then
     _scope_notes "$against" "$questions" "$parsed"
