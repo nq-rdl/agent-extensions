@@ -340,7 +340,13 @@ EOF
     # hook that runs past the Claude Code timeout lets the tool call through.
     if [ -d "$raw_physical" ]; then
       links=0
-      while rem=$((budget - SECONDS)); [ "$rem" -gt 0 ] && IFS= read -r -d '' -t "$rem" entry; do
+      walk_done=false
+      while :; do
+        rem=$((budget - SECONDS))
+        [ "$rem" -gt 0 ] || break
+        IFS= read -r -d '' -t "$rem" entry; read_rc=$?
+        # Status 1 is the end of the list; above 128 is the read's own timeout. Only the end proves a finished walk.
+        if [ "$read_rc" -ne 0 ]; then [ "$read_rc" -gt 128 ] || walk_done=true; break; fi
         case "$entry" in :budget) decide deny "$budget_denied" ;; esac
         case "$entry" in */[dD][aA][tT][aA]/00_[rR][aA][wW]) decide deny "$above_denied" ;; esac
         links=$((links + 1))
@@ -358,8 +364,9 @@ EOF
 $raws
 EOF
       done < <(bounded_find "$raw_physical" -maxdepth 6 \( -name .git -o -name node_modules \) -prune -o \( \( -iname 00_raw -ipath '*/data/00_raw' \) -o -type l \) -print0)
-      # The loop also ends when the reader timed out, so a spent budget here means the walk is unfinished.
-      [ "$SECONDS" -lt "$budget" ] || decide deny "$budget_denied"
+      # The loop also ends on a spent budget or a read timeout. Only reaching the end of the list counts as a finished
+      # walk, so a walk that completed just as the clock ticked over is not denied (SECONDS has whole-second steps).
+      [ "$walk_done" = true ] || decide deny "$budget_denied"
     fi
   fi
   # A wildcard-only glob such as **/* passes when the root walk above found no data/00_raw entry or link and
@@ -368,11 +375,13 @@ EOF
   if [ "$soft_glob" = true ] && [ -d "$raw_physical" ]; then
     rem=$((budget - SECONDS))
     [ "$rem" -gt 0 ] || decide deny "$budget_denied"
-    if IFS= read -r -d '' -t "$rem" _deep < <(bounded_find "$raw_physical" -mindepth 7 -maxdepth 7 ! -path '*/.git/*' ! -path '*/node_modules/*' -print0); then
+    IFS= read -r -d '' -t "$rem" _deep < <(bounded_find "$raw_physical" -mindepth 7 -maxdepth 7 ! -path '*/.git/*' ! -path '*/node_modules/*' -print0); read_rc=$?
+    if [ "$read_rc" -eq 0 ]; then
       case "$_deep" in :budget) decide deny "$budget_denied" ;; esac
       decide deny "$deep_denied"
     fi
-    [ "$SECONDS" -lt "$budget" ] || decide deny "$budget_denied"
+    # Status 1 is the end of the list (nothing at depth 7); anything else, a read timeout included, is unfinished.
+    [ "$read_rc" -eq 1 ] || decide deny "$budget_denied"
   fi
   exit 0 ;;
 esac
