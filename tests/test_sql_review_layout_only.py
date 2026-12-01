@@ -77,8 +77,8 @@ class Base(unittest.TestCase):
     def status_row(self):
         r = self.sr("status", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
-        return [x for x in json.loads(r.stdout)["reviews"] if x["slug"] == self.slug][0] if "reviews" in json.loads(r.stdout) \
-            else [x for x in json.loads(r.stdout) if x["slug"] == self.slug][0]
+        return next(x for x in json.loads(r.stdout)["reviews"] if x["slug"] == self.slug) if "reviews" in json.loads(r.stdout) \
+            else next(x for x in json.loads(r.stdout) if x["slug"] == self.slug)
 
 
 class Fingerprint(Base):
@@ -160,7 +160,7 @@ class Status(Base):
         r = self.sr("status", "--json", env={"SQLREVIEW_NORMALISE_CMD": "exit 3"})
         rows = json.loads(r.stdout)
         rows = rows["reviews"] if isinstance(rows, dict) else rows
-        self.assertEqual([x for x in rows if x["slug"] == self.slug][0]["state"], "stale")
+        self.assertEqual(next(x for x in rows if x["slug"] == self.slug)["state"], "stale")
 
     def test_status_text_names_the_state(self):
         self.record()
@@ -308,10 +308,10 @@ class Evidence(Base):
         e = {k: v for k, v in os.environ.items() if not k.startswith("SQLREVIEW_")}
         e.update(self.env if env == "stand-in" else env)
         return subprocess.run(["bash", str(RELEASE), "evidence", "--no-amend-hold", ref], cwd=self.p.root, env=e,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, check=False)
 
     def row(self, r):
-        return [x for x in json.loads(r.stdout)["reviews"] if x["kind"] == "review"][0]
+        return next(x for x in json.loads(r.stdout)["reviews"] if x["kind"] == "review")
 
     def test_exact_match_names_its_level(self):
         self.record()
@@ -427,7 +427,7 @@ class CrossDirectory(Base):
     def test_identical_sql_carries_as_sql_unchanged(self):
         fp = self.put_new(TALL)
         path, _ = self.draft("review", fp)
-        r, out = self.carry("review", path)
+        _r, out = self.carry("review", path)
         self.assertEqual({x["basis"] for x in out["carry"]}, {"sql-unchanged"})
 
     def test_a_change_of_meaning_carries_nothing_and_lists_every_item(self):
@@ -447,7 +447,7 @@ class CrossDirectory(Base):
                 doc = json.loads((self.d / "review.json").read_text())
                 doc["sql_normalised_sha256"] = None
                 (self.d / "review.json").write_text(json.dumps(doc))
-            r, out = self.carry("review", path)
+            _r, out = self.carry("review", path)
             if env != "stand-in":
                 self.assertEqual(out["carry"], [])
                 self.assertEqual(len(out["walk"]), 2)
@@ -455,7 +455,7 @@ class CrossDirectory(Base):
     def test_library_unavailable_carries_nothing(self):
         fp = self.put_new(FLAT)
         path, _ = self.draft("review", fp)
-        r, out = self.carry("review", path, env={"SQLREVIEW_NORMALISE_CMD": "exit 3"})
+        _r, out = self.carry("review", path, env={"SQLREVIEW_NORMALISE_CMD": "exit 3"})
         self.assertEqual(out["carry"], [])
 
     def test_changed_text_is_walked_even_when_the_script_is_unchanged(self):
@@ -463,7 +463,7 @@ class CrossDirectory(Base):
         base = json.loads((self.d / "review.json").read_text())
         reworded = dict(base["assumptions"][0], text="A reworded assumption")
         path, _ = self.draft("review", fp, items=[reworded])
-        r, out = self.carry("review", path)
+        _r, out = self.carry("review", path)
         self.assertEqual([x["id"] for x in out["walk"] if x["id"] == "A1"], ["A1"])
 
     def test_publish_accepts_the_proved_carry_and_records_provenance(self):
@@ -587,7 +587,7 @@ class CrossDirectory(Base):
         path, doc = self.draft("scope", fp)
         doc["criteria_status"] = [{"criterion": "C1", "state": "implemented"}]
         path.write_text(json.dumps(doc))
-        r, out = self.carry("scope", path)
+        _r, out = self.carry("scope", path)
         self.assertEqual([x["id"] for x in out["carry"]], ["A1"])
         self.assertEqual([x["id"] for x in out["walk"]], ["C1"])
 
