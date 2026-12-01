@@ -13,9 +13,9 @@ import unittest
 from pathlib import Path
 
 try:
-    from test_sql_review_scripts import Project, git, item, review_doc, run, scope_doc
+    from test_sql_review_scripts import Project, review_doc, run, scope_doc
 except ModuleNotFoundError:
-    from tests.test_sql_review_scripts import Project, git, item, review_doc, run, scope_doc
+    from tests.test_sql_review_scripts import Project, review_doc, run, scope_doc
 
 STAND_IN = (
     "import hashlib, re, sys\n"
