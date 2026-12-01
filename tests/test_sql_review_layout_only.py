@@ -371,7 +371,7 @@ class Evidence(Base):
 
 
     def test_a_rebind_of_an_earlier_revision_does_not_move_the_baseline_of_a_later_one(self):
-        fp = self.record()
+        self.record()
         (self.p.root / "pins.txt").write_text("changed after revision 1\n")
         self.change_layout()
         self.assertEqual(self.sr("rebind", self.slug, "--confirmed-by", "engineer-login").returncode, 0)
