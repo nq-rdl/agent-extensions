@@ -419,8 +419,7 @@ cmd_status() {
   SR_CHECK_TMP="$(mktemp)" || sr_die 2 "mktemp failed"
   # One normalised fingerprint per distinct SQL content in this run (sr_normalised), not one interpreter start per call.
   SR_NORM_CACHE="$(sr_private_tmpdir sqlreview-norm)" || sr_die 2 "mktemp failed"
-  export SR_NORM_CACHE
-  trap 'rm -f "$SR_CHECK_TMP"; rm -rf "$SR_NORM_CACHE"' EXIT
+  trap 'rm -f "$SR_CHECK_TMP"; sr_rm_private_tmpdir "$SR_NORM_CACHE"' EXIT
   trap 'exit 2' HUP INT TERM
   schema="$(jq -r '.schemaVersion // "?"' "$SR_ROOT/$SR_DIR/config.json" 2>/dev/null || echo '?')"
   # Bundled templates the project lacks (e.g. lifts.md in a project initialised before lifts, #349).

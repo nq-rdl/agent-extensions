@@ -481,6 +481,9 @@ sr_default_normalise() { # SQL on stdin; runs in the project root
   fi
   return 1
 }
+# The cache directory is the run's own (status sets it, unexported): a value inherited from the caller's environment
+# is never trusted, because every cached value would then come from a directory the helper did not make.
+unset SR_NORM_CACHE
 # One normalised fingerprint per distinct file content within a run that sets SR_NORM_CACHE (status does): the
 # review and scope of one SQL file, and each caller that asks again, start the library once. The cache is a
 # directory of one file per content hash, because status reads each review in a command substitution, where an
@@ -661,6 +664,16 @@ sr_private_tmpdir() { # PREFIX
     rm -rf -- "$dir"
     return 1
   }
+}
+
+# Remove a directory made by sr_private_tmpdir, and nothing else: a non-empty path that is a real directory (not a
+# symlink), directly inside the temp directory and named like the helper's own (sqlreview-<name>.XXXXXX).
+sr_rm_private_tmpdir() { # DIR
+  local dir="${1:-}" base
+  [ -n "$dir" ] && [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+  base="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" || return 0
+  [ "$(dirname "$dir")" = "$base" ] || return 0
+  case "$(basename "$dir")" in sqlreview-*.??????) rm -rf -- "$dir" ;; esac
 }
 
 # Private consumer inputs must never live within the repository, even with a local TMPDIR.

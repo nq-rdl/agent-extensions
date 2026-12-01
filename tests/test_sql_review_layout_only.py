@@ -176,6 +176,52 @@ class Status(Base):
         self.assertIn("sql_normalised_sha256", r.stdout + r.stderr)
 
 
+class NormCache(Base):
+    """The per-run fingerprint cache is the helper's own directory, never one named from outside (#587)."""
+
+    def test_an_inherited_cache_path_is_not_trusted(self):
+        import hashlib
+        poison = Path(self.scratch.name) / "poison"
+        poison.mkdir()
+        (poison / hashlib.sha256(self.sql.read_bytes()).hexdigest()).write_text("a" * 64 + " 9.9.9\n")
+        fp = self.fingerprint(env=dict(self.env, SR_NORM_CACHE=str(poison)))
+        self.assertNotEqual(fp["sql_normalised_sha256"], "a" * 64)
+        self.assertEqual(fp["sql_normalised_sha256"], self.fingerprint()["sql_normalised_sha256"])
+
+    def test_status_removes_its_cache_and_leaves_other_directories(self):
+        tmpdir = Path(self.scratch.name) / "tmp"
+        tmpdir.mkdir()
+        bystander = tmpdir / "sqlreview-other.abcdef"
+        bystander.mkdir()
+        self.record()
+        self.change_layout()
+        r = self.sr("status", "--json", env=dict(self.env, TMPDIR=str(tmpdir)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(x.name for x in tmpdir.iterdir()), [bystander.name])
+
+    def test_cleanup_removes_only_a_private_directory_of_the_helper(self):
+        import subprocess
+        lib = Path(__file__).resolve().parent.parent / "skills" / "data-request-setup" / "scripts" / "sqlreview-lib.sh"
+        tmpdir = Path(self.scratch.name) / "tmp"
+        tmpdir.mkdir()
+        elsewhere = Path(self.scratch.name) / "sqlreview-x.abcdef"
+        elsewhere.mkdir()
+        keep_name = tmpdir / "important"
+        keep_name.mkdir()
+        target = Path(self.scratch.name) / "target"
+        target.mkdir()
+        link = tmpdir / "sqlreview-link.abcdef"
+        link.symlink_to(target)
+        own = tmpdir / "sqlreview-norm.abcdef"
+        own.mkdir()
+        (own / "k").write_text("x")
+        for d in ("", str(elsewhere), str(keep_name), str(link), str(own)):
+            subprocess.run(["bash", "-c", f'. "{lib}"; sr_rm_private_tmpdir "$1"', "x", d],
+                           env=dict(os.environ, TMPDIR=str(tmpdir)), check=True, capture_output=True, text=True)
+        self.assertTrue(elsewhere.is_dir() and keep_name.is_dir() and target.is_dir() and link.is_symlink())
+        self.assertFalse(own.exists())
+
+
 class Rebind(Base):
     def test_rebinds_with_one_confirmation_and_keeps_every_confirmation(self):
         fp = self.record()
