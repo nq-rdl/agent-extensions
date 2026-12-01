@@ -13,9 +13,9 @@ import unittest
 from pathlib import Path
 
 try:
-    from test_sql_review_scripts import Project, review_doc, run, scope_doc
+    from test_sql_review_scripts import Project, item, review_doc, run, scope_doc
 except ModuleNotFoundError:
-    from tests.test_sql_review_scripts import Project, review_doc, run, scope_doc
+    from tests.test_sql_review_scripts import Project, item, review_doc, run, scope_doc
 
 STAND_IN = (
     "import hashlib, re, sys\n"
@@ -370,6 +370,26 @@ class Evidence(Base):
         self.assertEqual(len(row["layout_rebinds"]), 1)
 
 
+    def test_a_rebind_of_an_earlier_revision_does_not_move_the_baseline_of_a_later_one(self):
+        fp = self.record()
+        (self.p.root / "pins.txt").write_text("changed after revision 1\n")
+        self.change_layout()
+        self.assertEqual(self.sr("rebind", self.slug, "--confirmed-by", "engineer-login").returncode, 0)
+        self.p.commit("rebound records")
+        # Revision 2 is a full re-review of the SQL as it stands now; publish keeps the revision 1 rebind history.
+        self.change_layout(TALL, "layout again")
+        fp = self.fingerprint()
+        doc = review_doc(self.slug, revision=2, **fp)
+        doc["changes"].append({"revision": 2, "at": "2026-09-16T00:00:00Z", "by": "engineer-login", "summary": "re-reviewed"})
+        r = self.publish(doc)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        stored = json.loads((self.d / "review.json").read_text())
+        self.assertEqual((stored["revision"], len(stored["layout_rebinds"])), (2, 1))
+        self.p.commit("revision 2 records")
+        row = self.row(self.evidence())
+        self.assertEqual(row["applies"], "current")
+        self.assertEqual(row["other_paths_changed_since_review"], [])
+
 
 class CrossDirectory(Base):
     """The first revision of sql/v2/<name>.sql carries from sql/v1/<name>.sql (#586)."""
@@ -562,6 +582,28 @@ class CrossDirectory(Base):
         r = self.sr("publish", self.new_slug, "review", str(path))
         self.assertEqual(r.returncode, 4)
         self.assertIn("carried_from_slug must be", r.stdout + r.stderr)
+
+    def test_check_bounds_carried_from_revision_on_a_slug_item(self):
+        def check(revision, carried_from_revision, confirmed_revision=1):
+            it = item("A1", "Discharge date is populated", confirmed_revision)
+            it.update(carried_from_slug=self.slug, carried_from_revision=carried_from_revision,
+                      carried_basis="sql-normalised-unchanged")
+            doc = review_doc(self.new_slug, sql_path=self.new_path, revision=revision, assumptions=[it])
+            doc["changes"] = [{"revision": n, "at": "2026-09-15T00:00:00Z", "by": "engineer-login", "summary": "x"}
+                              for n in range(1, revision + 1)]
+            path = self.p.review_dir(self.new_slug) / "bound.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(doc))
+            r = self.sr("check", str(path))
+            return r.returncode, r.stdout + r.stderr
+
+        self.assertEqual(check(1, 1)[0], 0)             # first revision: the predecessor's own numbers
+        self.assertEqual(check(1, 4, confirmed_revision=3)[0], 0)
+        self.assertEqual(check(2, 1)[0], 0)             # carried on from revision 1
+        for args in ((2, 5), (3, 1), (1, 1, 2)):         # not revision - 1, stale, below the confirmation
+            code, out = check(*args)
+            self.assertEqual(code, 4, args)
+            self.assertIn("carried_from_revision", out)
 
     def test_a_walked_item_drops_the_inherited_slug_and_publishes(self):
         fp = self.put_new(FLAT)

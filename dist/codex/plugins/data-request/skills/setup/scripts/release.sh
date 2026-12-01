@@ -354,10 +354,11 @@ rl_review_row() ( # <slug> <commit>
     *) if git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$commit" 2>/dev/null; then inref=true
        elif [ $? -eq 1 ]; then inref=false; fi
        # A layout re-bind moves git_commit to the commit of the re-bind (#586), but the other paths were last
-       # reviewed at the original baseline: the first re-bind's from.git_commit. Diff from there, so a non-SQL
+       # reviewed at the original baseline: the first re-bind of this revision's from.git_commit (publish keeps
+       # earlier revisions' entries, which must not move the baseline). Diff from there, so a non-SQL
        # change made before the re-bind is still reported. The SQL itself is read from git_commit (its hash matches).
        local gb
-       gb="$(jq -r '(.layout_rebinds // [])[0].from.git_commit // "" | strings' "$doc")"
+       gb="$(jq -r '.revision as $rev | [(.layout_rebinds // [])[] | select(.revision == $rev)][0].from.git_commit // "" | strings' "$doc")"
        case "$gb" in ""|*[!0-9a-f]*) gb="$gc" ;; esac
        # SQL can stay identical while code, pins or exports change (#521). Report the paths as evidence;
        # the reviewer decides whether a change matters.
