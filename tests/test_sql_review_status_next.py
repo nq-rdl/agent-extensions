@@ -624,9 +624,9 @@ class StatusStageOrder(StatusNext):
             # The hand-off belongs to the ticket of another SQL file. This review's ticket has none.
             ("other ticket", [ledger_entry(ticket=a, handoff=self.handoff(), stage_evidence=self.evidence("sql/v1/other.sql")),
                               ledger_entry(ticket=b, stage_evidence=self.evidence(SQL))], OPERATOR_NEXT),
-            # Any ticket that names this SQL may record the hand-off. One without a hand-off does not block it.
+            # A ticket that names this SQL and has no hand-off means the work is not handed off (#600).
             ("one of two", [ledger_entry(ticket=a, handoff=self.handoff(), stage_evidence=self.evidence(SQL)),
-                            ledger_entry(ticket=b, stage_evidence=self.evidence(SQL))], explain),
+                            ledger_entry(ticket=b, stage_evidence=self.evidence(SQL))], OPERATOR_NEXT),
             ("own ticket", [ledger_entry(ticket=a, stage_evidence=self.evidence("sql/v1/other.sql")),
                             ledger_entry(ticket=b, handoff=self.handoff(), stage_evidence=self.evidence(SQL))], explain),
         ]
@@ -788,11 +788,21 @@ class HandoffBinding(unittest.TestCase):
         self.two_entries(self.handoff(reviews=stale), self.handoff(reviews=stale))
         self.assertEqual(self.row()["next"], OPERATOR_NEXT)
 
-    def test_an_entry_without_a_hand_off_does_not_block_a_bound_hand_off(self):
+    def test_an_entry_with_no_hand_off_blocks_a_bound_hand_off_on_another_entry(self):
+        # B1: ticket A records the path and is not handed off. Ticket B binds the review. The work is not handed off.
         self.sql(SQL_V1)
         self.review()
         self.two_entries(None, self.handoff(reviews=self.bound()))
-        self.assertEqual(self.row()["next"], self.EXPLAIN)
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+        self.two_entries(self.handoff(reviews=self.bound()), None)
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_an_entry_with_no_hand_off_and_no_binding_one_does_not_count(self):
+        self.sql(SQL_V1)
+        self.review()
+        stale = [dict(self.bound()[0], revision=self.bound()[0]["revision"] + 1)]
+        self.two_entries(None, self.handoff(reviews=stale))
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
 
     def test_a_line_break_in_a_legacy_hand_off_field_cannot_forge_a_binding(self):
         # Status reads ledger.json without the schema check. A field with a line break must not add a "bound" line.
@@ -867,22 +877,37 @@ class HandoffBinding(unittest.TestCase):
         self.rerecord("2026-10-01T10:00:00Z")
         self.assertEqual(self.row()["next"], self.EXPLAIN)
 
-    def test_a_bare_day_hand_off_keeps_the_day_rule(self):
-        # Only a reviews binding detects a new revision on the same day as a bare-day hand-off.
+    def test_a_bare_day_hand_off_on_the_recorded_day_counts_only_for_revision_one(self):
+        # A legacy hand-off cannot show that it covers a later revision recorded on its own day.
         self.sql(SQL_V1)
         self.review()
         self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-10-01")))
-        self.rerecord("2026-10-01T23:00:00Z")
+        self.rerecord("2026-10-01T23:00:00Z", revision=1)
         self.assertEqual(self.row()["next"], self.EXPLAIN)
-        self.rerecord("2026-10-02T00:00:00Z")
+        self.rerecord("2026-10-01T23:00:00Z", revision=2)
         self.assertEqual(self.row()["next"], OPERATOR_NEXT)
 
-    def test_a_timestamp_that_does_not_parse_falls_back_to_the_day_rule(self):
+    def test_a_bare_day_hand_off_before_the_recorded_day_does_not_count(self):
         self.sql(SQL_V1)
         self.review()
-        self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-10-01T10:00:00+10:00")))
-        self.rerecord("2026-10-01T12:00:00Z")
+        self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-10-01")))
+        self.rerecord("2026-10-02T00:00:00Z", revision=1)
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_a_bare_day_hand_off_after_the_recorded_day_counts_for_a_later_revision(self):
+        self.sql(SQL_V1)
+        self.review()
+        self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-10-03")))
+        self.rerecord("2026-10-02T00:00:00Z", revision=2)
         self.assertEqual(self.row()["next"], self.EXPLAIN)
+
+    def test_a_hand_off_date_that_does_not_parse_does_not_count(self):
+        self.sql(SQL_V1)
+        self.review()
+        for bad in ("TBD", "2026-10-01T10:00:00+10:00", "2026-10-01T10:00:00.5Z", "1 Oct 2026"):
+            with self.subTest(date=bad):
+                self.write_ledger(ledger_entry(handoff=self.handoff(date=bad)))
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
 
     def test_reviews_that_is_not_an_array_reads_as_unbound(self):
         self.sql(SQL_V1)
@@ -956,7 +981,7 @@ class HandoffContract(unittest.TestCase):
         ledger = " ".join((root / "ledger.rst").read_text().split())
         self.assertIn("``handoff.reviews`` is optional", ledger)
         self.assertIn("needs the hand-off head in local history", ledger)
-        self.assertIn("only a ``reviews`` list detects a new revision on the same day", ledger)
+        self.assertIn("a bare-day hand-off on the recorded day does not count", ledger)
         self.assertIn("A slug migration after a hand-off", ledger)
         script = " ".join((root.parent.parent / "data-request-setup" / "scripts" / "sqlreview.sh").read_text().split())
         self.assertIn("needs the hand-off head in local history", script)

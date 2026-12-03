@@ -359,15 +359,17 @@ _status_handoffs() {
 }
 
 # Sets SR_HANDOFF for one current review (#600). The hand-offs that decide are those of every entry that records the
-# review's path, else the one-entry rule. The review counts as handed off when any one of them handed it off, and an
-# entry with no hand-off or a stale one does not block another entry. A hand-off binds the review when:
+# review's path, else the one-entry rule. The review counts as handed off when at least one of them binds it and no
+# entry that records the path lacks a hand-off. An entry whose hand-off does not bind the review is historical and
+# is ignored. An entry with no hand-off means that work is not handed off. A hand-off binds the review when:
 #   - a handoff with a reviews list names the review's slug, revision and sql_sha256 (the record of the hand-off);
 #   - an older handoff without that list counts only when its head_sha is a commit here that contains the review's
-#     git_commit, and the review was not recorded on a later date than the hand-off.
+#     git_commit, its date reads as YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ, and the review was not recorded later. For a
+#     revision above 1 a hand-off on the recorded day does not count, because it cannot show it covers that revision.
 # A newer review revision or changed SQL therefore names the operator run, UAT and the hand-off again. The handoff
 # object stays in the ledger as the record of the earlier hand-off.
 _status_handoff_for() { # <sql_path> <slug>
-  local path="$1" slug="$2" hs="" line rev doc gc rat head ok=0 legacy day hday hdate later dated=0
+  local path="$1" slug="$2" hs="" line rev doc gc rat rn head ok=0 none=0 legacy day hday hdate later dated=0
   local dpat='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
   local tpat='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
   SR_HANDOFF=0
@@ -387,30 +389,34 @@ _status_handoff_for() { # <sql_path> <slug>
     # A value with a control character becomes "" or "none": a line break in a field must never add a line.
     def plain: type == "string" and (test("[[:cntrl:]]") | not);
     . as $r
-    | ([.git_commit | select(plain)][0] // "") + "\t" + ([.recorded_at | select(plain)][0] // ""),
+    | ([.git_commit | select(plain)][0] // "") + "\t" + ([.recorded_at | select(plain)][0] // "") + "\t"
+      + ([.revision | select(type == "number" and . == floor)][0] // "" | tostring),
       ($hs[] | if type != "object" then "none"
                elif has("reviews") then
                  (if (.reviews | type) == "array" and any(.reviews[]; type == "object" and .slug == $slug
                          and .revision == $r.revision and .sql_sha256 == $r.sql_sha256)
                   then "bound" else "unbound" end)
                elif (.head_sha | plain) and (.date | plain) then "legacy\t" + .head_sha + "\t" + .date
-               else "none" end)' "$doc" 2>/dev/null)" || return 0
+               else "unbound" end)' "$doc" 2>/dev/null)" || return 0
   case "$rev" in *"$SR_NL"*) ;; *) return 0 ;; esac
   gc="${rev%%"$SR_NL"*}"; rat="${gc#*"$SR_TAB"}"; gc="${gc%%"$SR_TAB"*}"
+  rn="${rat#*"$SR_TAB"}"; rat="${rat%%"$SR_TAB"*}"
   day="${rat:0:10}"
-  # Any one hand-off that binds the review is enough: an entry with no hand-off or a stale one does not block it.
+  # One binding hand-off is needed. A stale one is ignored, but an entry with no hand-off at all blocks the rest.
   while IFS= read -r line; do
     case "$line" in
-      bound) ok=1; break ;;
+      none) none=1 ;;
+      bound) ok=1 ;;
       legacy"$SR_TAB"*)
         legacy="${line#legacy"$SR_TAB"}"; head="${legacy%%"$SR_TAB"*}"; hdate="${legacy#*"$SR_TAB"}"; hday="${hdate:0:10}"
         case "$gc" in ""|*[!0-9a-f]*) continue ;; esac
         case "$head" in ""|*[!0-9a-f]*) continue ;; esac
         git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$head" >/dev/null 2>&1 || continue
-        # A hand-off date and a recorded_at that both read YYYY-MM-DDTHH:MM:SSZ compare as UTC timestamps, so a
-        # revision recorded later on the hand-off day is newer. Otherwise both days as YYYY-MM-DD compare as text:
-        # a review recorded on a later day is newer, and the same day counts. A date that does not parse leaves
-        # the commit test to decide.
+        # A hand-off date that is not YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ does not count. A hand-off date and a
+        # recorded_at that both read YYYY-MM-DDTHH:MM:SSZ compare as UTC timestamps, so a revision recorded later
+        # on the hand-off day is newer. Otherwise both days compare as text: a review recorded on a later day is
+        # newer. The same day counts for revision 1 only, so a later revision needs a strictly later hand-off day.
+        case "$hdate" in $tpat|$dpat) ;; *) continue ;; esac
         later=0
         case "$rat" in
           $tpat) case "$hdate" in
@@ -421,18 +427,20 @@ _status_handoff_for() { # <sql_path> <slug>
         if [ "${dated:-0}" = 0 ]; then
           case "$day" in
             $dpat) case "$hday" in
-                     $dpat) [[ "$day" > "$hday" ]] && later=1 ;;
+                     $dpat) if [[ "$day" > "$hday" ]]; then later=1
+                            elif [ "$day" = "$hday" ] && [ "$rn" != 1 ]; then later=1; fi ;;
                    esac ;;
           esac
         fi
         dated=0
         [ "$later" = 0 ] || continue
-        ok=1; break ;;
+        ok=1 ;;
       *) ;;
     esac
   done <<SR_EOF
 ${rev#*"$SR_NL"}
 SR_EOF
+  [ "$none" = 0 ] || ok=0
   SR_HANDOFF="$ok"
 }
 

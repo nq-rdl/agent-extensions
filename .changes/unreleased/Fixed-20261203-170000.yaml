@@ -1,0 +1,3 @@
+kind: Fixed
+body: status reads a review as not handed off when any ticket that records its SQL path has no hand-off yet
+time: 2026-12-03T17:00:00Z
