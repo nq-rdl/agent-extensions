@@ -1,0 +1,3 @@
+kind: Changed
+body: 'data-request: a reviewed SQL file without an -- @extract: marker now stops the hand-off output check (#568)'
+time: 2026-12-03T16:00:04Z

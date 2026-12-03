@@ -110,6 +110,32 @@
 #                            or no live criterion at TAG); live criteria with no scope carrying
 #                            criteria_status hold the table (no-owning-scope). Runs no Python.
 #                            Exit 10 when held.
+#   outputs --runbook FILE --dictionary FILE --uat FILE [--slug SLUG]...
+#                            output coverage before the hand-off (#568). Reads every `-- @extract: <name>
+#                            [file|internal]` marker in the reviewed SQL of each review (the file must be the reviewed
+#                            SQL) and the outputs tables of the three documents: Markdown tables with an Output (or
+#                            Output name) column and a Delivery (or Delivery kind) column. Every marked output must
+#                            appear in each document with its delivery kind: sheet (no flag), file or internal. JSON
+#                            {status, reviews: [{slug, outputs}] (one per review read), outputs: [{name, delivery,
+#                            slugs}], documents: [{role, path, exists, tables, outputs}], problems}. A missing document,
+#                            a document without an outputs table, an omitted, extra or conflicting output, a changed
+#                            delivery kind, SQL that is not the reviewed SQL or SQL with no marker (also when other
+#                            reviews have markers) is a problem: one "coverage stop: ..." line each on stderr and exit
+#                            13. A row whose output cell is not a marker name (a template placeholder) is not read, so a
+#                            generated shell does not prove coverage. Unmarked result sets (extract_NN) are not checked.
+#                            Every review is read unless --slug SLUG (repeatable) names the reviews handed off. With
+#                            --slug, the check reads only the named reviews. An unknown slug is exit 2. A review.json
+#                            that is a symlink, or has no sql_path, is a problem. A malformed review.json is exit 2
+#                            ("cannot read review"), not a coverage problem. A review directory name outside letters,
+#                            digits, _, %, . and - is exit 2. Reading rules: a marker name is case-sensitive and bare
+#                            (as in the SQL). The delivery cell is read as a whole, in any case, without surrounding
+#                            punctuation or emphasis marks: it must be exactly sheet, file or internal. Emphasis marks
+#                            around the output name are ignored, except in a name written as one code span. A table
+#                            needs a leading pipe and an Output and Delivery header. Code fences, raw HTML blocks, HTML
+#                            comments, table lines indented 4 or more spaces and the text of an escaped pipe (\|) are
+#                            not table structure. The SQL must be UTF-8: a UTF-8 BOM is ignored, UTF-16 and line breaks
+#                            that the runner reads but this check cannot (a lone CR, VT, FF, 0x1c-0x1e, NEL, U+2028,
+#                            U+2029) are exit 2.
 #
 # -h or --help (alone or after any subcommand) prints this text and exits 0, also outside a project.
 # Exit codes: 0 ok · 1 usage · 2 error (unknown ref or slug, no jq or git) · 3 not initialised ·
@@ -117,6 +143,7 @@
 # table is held (criteria) · 11 release held by the amend gate (evidence): a part in
 # .sqlreview/amendments/*.json is handed off, empty, malformed or done by a commit outside REF.
 # The JSON is still printed. 11 takes precedence over 10. --no-amend-hold never gives 11.
+# 13 output coverage stops the hand-off (outputs). The JSON is still printed.
 set -u
 SR_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # shellcheck source=sqlreview-lib.sh
@@ -984,6 +1011,319 @@ EOT
   return "$rc"
 }
 
+# --- outputs (#568) ---------------------------------------------------------------------------
+# The marked outputs of one SQL file, one line each: "ok<TAB>name<TAB>delivery" or "bad<TAB>line". A marker is a
+# whole-line `-- @extract: <name> [file|internal]` comment outside block comments, strings and quoted
+# identifiers, as the runner reads it. A trailing word other than file or internal is bad, as in the runner.
+rl_markers() { # <sql file>
+  LC_ALL=C awk '
+    function scan(s,   i, n, c, c2) {
+      n = length(s); i = 1
+      while (i <= n) {
+        c = substr(s, i, 1); c2 = substr(s, i, 2)
+        if (depth > 0) {
+          if (c2 == "/*") { depth++; i += 2; continue }
+          if (c2 == "*/") { depth--; i += 2; continue }
+          i++; continue
+        }
+        if (q != "") {
+          if (c == q) { if (substr(s, i + 1, 1) == q) { i += 2; continue } q = "" }
+          i++; continue
+        }
+        if (c2 == "--") return
+        if (c2 == "/*") { depth = 1; i += 2; continue }
+        if (c == "\047") q = "\047"; else if (c == "\"") q = "\""; else if (c == "[") q = "]"
+        i++
+      }
+    }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (NR == 1 && index(line, "\357\273\277") == 1) line = substr(line, 4)
+      if (depth == 0 && q == "" && tolower(line) ~ /^[ \t]*--[ \t]*@extract:/) {
+        rest = line
+        sub(/^[ \t]*--[ \t]*@[Ee][Xx][Tt][Rr][Aa][Cc][Tt]:[ \t]*/, "", rest); sub(/[ \t]+$/, "", rest)
+        n = split(rest, w, /[ \t]+/); flag = (n >= 2) ? tolower(w[2]) : ""
+        if (n < 1 || n > 2 || w[1] !~ /^[A-Za-z0-9_][A-Za-z0-9_-]*$/ || (flag != "" && flag != "file" && flag != "internal")) {
+          print "bad\t" NR; next
+        }
+        print "ok\t" w[1] "\t" (flag == "" ? "sheet" : flag); next
+      }
+      scan(line)
+    }' "$1"
+}
+
+# Can the check read this SQL file as the runner does? 0 yes, 1 it holds a NUL byte (UTF-16), 2 it holds a line
+# break that the runner honours and awk does not. The checks work on bytes, so they do not depend on the locale.
+rl_sql_readable() { # <sql file>
+  local f="$1" n1 n2 last cr
+  n1="$(LC_ALL=C tr -d '\000' < "$f" | wc -c)"; n2="$(wc -c < "$f")"
+  [ $((n1)) -eq $((n2)) ] || return 1
+  cr="$(printf '\r')"
+  if LC_ALL=C grep -q -e "[$(printf '\013\014\034\035\036')]" -e "$(printf '\302\205')" \
+       -e "$(printf '\342\200\250')" -e "$(printf '\342\200\251')" -e "$cr." "$f"; then return 2; fi
+  last="$(tail -c 1 "$f" | od -An -tx1 | tr -d ' ')"
+  [ "$last" != 0d ] || return 2
+  return 0
+}
+
+# The rows of every outputs table in one Markdown document: a table whose header has an Output (or Output name)
+# column and a Delivery (or Delivery kind) column. One "row<TAB>name<TAB>kind" line per row, then "tables<TAB>N".
+# Backticks and bold marks are removed, and paired emphasis marks around the name. The kind is the whole cell, in lower
+# case, with surrounding punctuation and emphasis marks removed: it must then be sheet, file or internal, else it is
+# "invalid". Raw HTML blocks (the CommonMark block-level tag names, and pre, script, style, textarea) are skipped. A row whose
+# output cell is not a marker name is a template placeholder and is not read, so an empty shell proves nothing.
+rl_doc_outputs() { # <markdown file>
+  # LC_ALL=C: gawk in a UTF-8 locale counts characters, so substr(s, 4) would cut more than the 3 BOM bytes.
+  LC_ALL=C awk '
+    function cell(s) { gsub(/\001/, "|", s); gsub(/`/, "", s); gsub(/\*\*/, "", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    # Paired emphasis marks around a name: *x*, _x_, **x**, __x__. A lone leading mark belongs to the name.
+    function unemph(s, c) {
+      while (length(s) > 2) {
+        c = substr(s, 1, 1)
+        if ((c != "*" && c != "_") || substr(s, length(s), 1) != c) break
+        s = substr(s, 2, length(s) - 2)
+      }
+      return s
+    }
+    function cells(s, a) { gsub(/\\\|/, "\001", s); sub(/^ ? ? ?\|/, "", s); sub(/\|[ \t]*$/, "", s); return split(s, a, /\|/) }
+    # A fence marker: at most 3 spaces of indent, then 3 or more backticks or tildes. Returns the run length, or 0.
+    function fence(s, c, k, t) {
+      t = s; sub(/^ */, "", t)
+      if (length(s) - length(t) > 3) return 0
+      c = substr(t, 1, 1)
+      if (c != "`" && c != "~") return 0
+      k = 1; while (substr(t, k + 1, 1) == c) k++
+      if (k < 3) return 0
+      fch = c; frest = substr(t, k + 1)
+      return k
+    }
+    { sub(/\r$/, ""); if (NR == 1 && index($0, "\357\273\277") == 1) $0 = substr($0, 4) }
+    infence {
+      k = fence($0)
+      if (k >= flen && fch == fc && frest ~ /^[ \t]*$/) infence = 0
+      next
+    }
+    {
+      hadc = 0; out = ""; rest = $0
+      while (rest != "") {
+        if (incomment) {
+          p = index(rest, "-->"); hadc = 1
+          if (p == 0) { rest = ""; break }
+          rest = substr(rest, p + 3); incomment = 0; continue
+        }
+        p = index(rest, "<!--")
+        if (p == 0) { out = out rest; rest = ""; break }
+        out = out substr(rest, 1, p - 1); rest = substr(rest, p + 4); incomment = 1; hadc = 1
+      }
+      $0 = out
+      if (hadc && $0 ~ /^[ \t]*$/) next
+    }
+    {
+      k = fence($0)
+      if (k) { infence = 1; flen = k; fc = fch; st = 0; next }
+    }
+    # A raw HTML block is not table structure. It runs to the next blank line, or for pre, script, style and
+    # textarea to the closing tag.
+    inhtml == 1 { if ($0 ~ /^[ \t]*$/) inhtml = 0; next }
+    inhtml == 2 { if (index(tolower($0), hclose)) inhtml = 0; next }
+    match($0, /^ ? ? ?</) {
+      tl = tolower(substr($0, RLENGTH))
+      if (tl ~ /^<(pre|script|style|textarea)([ \t>]|$)/) {
+        match(tl, /^<[a-z]+/); hclose = "</" substr(tl, 2, RLENGTH - 1) ">"
+        st = 0; if (!index(tl, hclose)) inhtml = 2
+        next
+      }
+      # CommonMark type 6: only the block-level tag names start a block. An inline tag or an autolink is text.
+      if (tl ~ /^<\/?(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)([ \t]|\/?>|$)/) { st = 0; inhtml = 1; next }
+    }
+    st == 1 {
+      if ($0 ~ /^ ? ? ?\|[ \t:|-]+$/) { st = 2; tables++; next }
+      st = 0
+    }
+    st == 2 {
+      if ($0 !~ /^ ? ? ?\|/) { st = 0; next }
+      cells($0, r); name = cell(r[oc]); kind = tolower(cell(r[dc])); sub(/^[^a-z0-9]+/, "", kind); sub(/[^a-z0-9]+$/, "", kind)
+      if (kind !~ /^(sheet|file|internal)$/) kind = "invalid"
+      # A name written as one code span is literal, so its underscores stay.
+      raw = r[oc]; sub(/^[ \t]+/, "", raw); sub(/[ \t]+$/, "", raw)
+      if (raw !~ /^`[^`]*`$/) name = unemph(name)
+      if (name ~ /^[A-Za-z0-9_][A-Za-z0-9_-]*$/) print "row\t" name "\t" kind
+      next
+    }
+    st == 3 { if ($0 !~ /^ ? ? ?\|/) st = 0; else next }
+    st == 0 && /^ ? ? ?\|/ {
+      n = cells($0, h); oc = 0; dc = 0
+      for (i = 1; i <= n; i++) {
+        t = tolower(cell(h[i]))
+        if (t == "output" || t == "output name") oc = i
+        if (t == "delivery" || t == "delivery kind") dc = i
+      }
+      st = (oc && dc) ? 1 : 3
+    }
+    END { print "tables\t" (tables + 0) }' "$1"
+}
+
+cmd_outputs() {
+  local runbook="" dictionary="" uat="" d f slug sql sha role path line rc=0 reviews="" names="" given="" tab
+  tab="$(printf '\t')"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --runbook|--dictionary|--uat|--slug) [ $# -ge 2 ] || usage ;;
+      *) usage ;;
+    esac
+    case "$1" in
+      --runbook) runbook="$2" ;; --dictionary) dictionary="$2" ;; --uat) uat="$2" ;;
+      --slug) given="$given$2
+" ;;
+    esac
+    shift 2
+  done
+  [ -n "$runbook" ] && [ -n "$dictionary" ] && [ -n "$uat" ] || usage
+  sr_need_jq
+  # Each document goes through the shared guard first: no data/, no unreviewed sql/, nothing outside the project.
+  for path in "$runbook" "$dictionary" "$uat"; do sr_guard_input "$path"; done
+  sr_require_root
+  RL_TMP="$(mktemp -d)" || sr_die 2 "cannot create a temporary directory"
+  # The directory goes away on every exit, also when sr_die stops the command.
+  trap 'rm -rf "$RL_TMP"' EXIT
+  trap 'exit 2' HUP INT TERM
+  local tmp="$RL_TMP"
+  : > "$tmp/markers"; : > "$tmp/problems"; : > "$tmp/docs"; : > "$tmp/read"
+  if [ -n "$given" ]; then
+    # Newline-separated and read line by line, so that no slug is split or expanded as a glob.
+    while IFS= read -r slug; do
+      [ -n "$slug" ] || continue
+      sr_safe_slug "$slug"
+      [ -e "$SR_REVIEWS/$slug/review.json" ] || [ -L "$SR_REVIEWS/$slug/review.json" ] ||
+        sr_die 2 "unknown review slug: $slug"
+      case "
+$names" in *"
+$slug
+"*) ;; *) names="$names$slug
+" ;; esac
+    done <<< "$given"
+  else
+    # Every directory, dot-names and names with spaces included, one per line. An unsafe name stops with exit 2,
+    # as an unreadable review does, because a review that is skipped by name could hide an unlisted output.
+    # A symlink is listed too, so that the shared slug guard refuses it.
+    # A name with a newline or another unsafe character would be split or missed below, so it stops first.
+    if [ -n "$(find "$SR_REVIEWS" -mindepth 1 -maxdepth 1 -name '*[!A-Za-z0-9_%.-]*' -print 2>/dev/null | head -n 1)" ]; then
+      sr_die 2 "unsafe review directory name under $SR_DIR/reviews/ (allowed: letters, digits, _, %, . and -): rename or remove it"
+    fi
+    names="$(find "$SR_REVIEWS" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) -exec basename {} \; 2>/dev/null | LC_ALL=C sort)"
+    [ -z "$names" ] || names="$names
+"
+    while IFS= read -r slug; do
+      [ -n "$slug" ] || continue
+      sr_safe_slug "$slug"
+    done <<< "$names"
+  fi
+  # The reviewed SQL of each review. The file must be the reviewed SQL, so a coverage result never describes
+  # SQL that nobody reviewed. A directory with no review.json (a scope only) is skipped. A review.json that
+  # has no usable sql_path is a coverage problem, not a skip. A malformed one is exit 2.
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    f="$SR_REVIEWS/$slug/review.json"
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    sr_safe_slug "$slug"
+    if [ -L "$f" ] || [ ! -f "$f" ]; then
+      printf 'review %s: review.json is a symlink or not a regular file, so the review cannot be read\n' "$slug" >> "$tmp/problems"
+      continue
+    fi
+    sql="$(jq -r 'if (.sql_path | type) == "string" then .sql_path else "" end' "$f" 2>/dev/null)" || sr_die 2 "cannot read review $slug"
+    sha="$(jq -r '.sql_sha256 | strings' "$f" 2>/dev/null)" || sr_die 2 "cannot read review $slug"
+    if [ -z "$sql" ]; then
+      printf 'review %s: review.json has no sql_path (a non-empty string), so its outputs cannot be read\n' "$slug" >> "$tmp/problems"
+      continue
+    fi
+    sr_safe_path "$sql"
+    reviews="$reviews $slug"
+    if [ ! -f "$SR_ROOT/$sql" ]; then
+      printf 'review %s: its SQL is missing, so its outputs cannot be read\n' "$slug" >> "$tmp/problems"; continue
+    fi
+    if [ "$(sr_sha256 "$SR_ROOT/$sql")" != "$sha" ]; then
+      printf 'review %s: the SQL file is not the reviewed SQL (run sqlreview.sh status)\n' "$slug" >> "$tmp/problems"
+      continue
+    fi
+    rl_sql_readable "$SR_ROOT/$sql" && line=0 || line=$?
+    case "$line" in
+      0) ;;
+      1) sr_die 2 "review $slug: the SQL holds a NUL byte (UTF-16?), and the check reads UTF-8 SQL only" ;;
+      *) sr_die 2 "review $slug: the SQL holds a line break the check cannot read (a lone CR, VT, FF, 0x1c-0x1e, NEL, U+2028 or U+2029): use LF or CRLF" ;;
+    esac
+    rl_markers "$SR_ROOT/$sql" > "$tmp/m" || sr_die 2 "cannot read the SQL of review $slug"
+    if grep -q '^bad' "$tmp/m"; then
+      line="$(awk -F"$tab" '$1 == "bad" { print $2; exit }' "$tmp/m")"
+      sr_die 2 "review $slug: the -- @extract: marker on line $line is not '<name>', '<name> file' or '<name> internal', as the runner needs"
+    fi
+    awk -F"$tab" -v s="$slug" '$1 == "ok" { print s "\t" $2 "\t" $3 }' "$tmp/m" >> "$tmp/markers"
+    line="$(grep -c '^ok' "$tmp/m" || true)"
+    printf '%s\t%s\n' "$slug" "$line" >> "$tmp/read"
+    [ "$line" -gt 0 ] ||
+      printf 'review %s: its SQL has no -- @extract: marker, so its outputs cannot be checked\n' "$slug" >> "$tmp/problems"
+  done <<< "$names"
+  [ -n "$reviews" ] || [ -s "$tmp/problems" ] || sr_die 2 "no review in $SR_DIR/reviews/, so no reviewed output can be checked"
+  for role in runbook dictionary uat; do
+    case "$role" in runbook) path="$runbook" ;; dictionary) path="$dictionary" ;; uat) path="$uat" ;; esac
+    sr_path_printable "$path" || path="(a path that is not shown)"
+    case "$role" in runbook) f="$runbook" ;; dictionary) f="$dictionary" ;; uat) f="$uat" ;; esac
+    if [ -f "$f" ]; then
+      rl_doc_outputs "$f" | jq -R --arg role "$role" --arg path "$path" -s '
+        split("\n") | map(select(length > 0) | split("\t")) as $l
+        | {role: $role, path: $path, exists: true,
+           tables: ([$l[] | select(.[0] == "tables") | .[1] | tonumber][0] // 0),
+           rows: [$l[] | select(.[0] == "row") | {name: .[1], delivery: .[2]}]}' > "$tmp/doc.$role" ||
+        sr_die 2 "cannot read the $role"
+    else
+      jq -n --arg role "$role" --arg path "$path" '{role: $role, path: $path, exists: false, tables: 0, rows: []}' > "$tmp/doc.$role"
+    fi
+    cat "$tmp/doc.$role" >> "$tmp/docs"
+  done
+  jq -n --rawfile m "$tmp/markers" --rawfile p "$tmp/problems" --rawfile rd "$tmp/read" --slurpfile docs "$tmp/docs" '
+    ($m | split("\n") | map(select(length > 0) | split("\t") | {slug: .[0], name: .[1], delivery: .[2]})) as $marks
+    | ($marks | group_by(.name) | map({name: .[0].name, deliveries: (map(.delivery) | unique),
+                                       slugs: (map(.slug) | unique)})) as $outs
+    | {runbook: "runbook", dictionary: "data dictionary", uat: "UAT checklist"} as $label
+    | ($p | split("\n") | map(select(length > 0))) as $review_problems
+    | ($outs | map(select(.deliveries | length > 1)
+        | "output \(.name) has more than one delivery in the reviewed SQL: \(.deliveries | join(", "))")) as $sql_problems
+    | ($rd | split("\n") | map(select(length > 0) | split("\t") | {slug: .[0], outputs: (.[1] | tonumber)})) as $read
+    | ([$docs[] | . as $d | "the \($label[$d.role]) \($d.path)" as $w
+        | if $d.exists | not then "\($w) does not exist"
+          elif $d.tables == 0 then "\($w) has no outputs table (a Markdown table with Output and Delivery columns)"
+          else
+            ($d.rows | group_by(.name)) as $g
+            | ($g[] | select(map(.delivery) | unique | length > 1)
+                | "\($w) gives output \(.[0].name) more than one delivery"),
+              ($g[] | select(map(.delivery) | unique | length == 1)
+                | select(.[0].delivery | IN("sheet", "file", "internal") | not)
+                | "\($w) gives output \(.[0].name) a delivery that is not sheet, file or internal"),
+              ($outs[] | select(.deliveries | length == 1) | . as $o
+                | [$d.rows[] | select(.name == $o.name)] as $r
+                | if ($r | length) == 0 then "\($w) omits output \($o.name) (\($o.deliveries[0]))"
+                  elif (($r | map(.delivery) | unique) as $k
+                        | ($k | length) == 1 and ($k[0] | IN("sheet", "file", "internal")) and $k[0] != $o.deliveries[0])
+                  then "\($w) gives output \($o.name) the delivery \($r[0].delivery), the reviewed SQL marks it \($o.deliveries[0])"
+                  else empty end),
+              ($g[] | select($review_problems | length == 0) | .[0].name as $n | select([$outs[] | .name] | index($n) | not)
+                | "\($w) lists output \($n), which no reviewed SQL marks")
+          end]) as $doc_problems
+    | ($review_problems + $sql_problems + $doc_problems) as $problems
+    | {status: (if ($problems | length) == 0 then "covered" else "stop" end),
+       reviews: $read,
+       outputs: [$outs[] | {name, delivery: (if (.deliveries | length) == 1 then .deliveries[0] else .deliveries end), slugs}],
+       documents: [$docs[] | {role, path, exists, tables,
+                              outputs: (.rows | map(.delivery |= (if IN("sheet", "file", "internal") then . else "invalid" end)) | unique)}],
+       problems: $problems}' > "$tmp/out" || sr_die 2 "cannot assemble the coverage result"
+  cat "$tmp/out"
+  if jq -e '.status == "stop"' "$tmp/out" >/dev/null; then
+    jq -r '.problems[] | "coverage stop: " + .' "$tmp/out" >&2
+    printf '%s\n' "next: make each named document list every marked output with its delivery kind, then run outputs again" >&2
+    rc=13
+  fi
+  return "$rc"
+}
+
 cmd="${1:-}"
 [ -n "$cmd" ] || usage
 shift
@@ -1005,5 +1345,6 @@ case "$cmd" in
   check) cmd_check "$@" ;;
   render) cmd_render "$@" ;;
   criteria) cmd_criteria "$@" ;;
+  outputs) cmd_outputs "$@" ;;
   *) usage ;;
 esac
