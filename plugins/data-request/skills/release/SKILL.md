@@ -140,6 +140,8 @@ JSON. Run it again only after the ref or an amendment record changed:
 bash "$S/release.sh" evidence "<tag>"   # exit 0 every review applies · 10 at least one does not · 11 amend hold · 2 unknown ref
 ```
 
+The separate `release.sh environment` check in step 0 exits 12 for an environment hold. It is not an `evidence` exit code.
+
 For each slug, load `bash "$S/sqlreview.sh" questions "$SLUG" review`: `questions.json`
 is the authoritative current handoff question status; `release.sh evidence` includes its
 structured rows and open-only compatibility list. Closed legacy strings in scope/review
