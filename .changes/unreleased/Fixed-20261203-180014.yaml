@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: release.sh check refuses an approved record when no project is found for it (#570)'
+time: 2026-12-03T18:00:14Z

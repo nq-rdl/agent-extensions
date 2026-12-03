@@ -110,7 +110,7 @@ Example entry (the same shape is returned as text; convert to JSON for ``set``):
    next_action: 'engineer-handle: validate'
    handoff:                 # optional until review handoff exists
      pr: rdl-service-desk/THHSAQUIRE-9903#4
-     head_sha: commit-the-gate-was-checked-on
+     head_sha: '<40 lowercase hex characters>'   # the PR head the gate was checked on
      reviewer: reviewer-handle
      board_state: In-Review
      date: '2026-09-29'
@@ -188,6 +188,10 @@ that the waiver applies to. ``issue`` is the known-failure issue as ``owner/repo
 ``by`` is the human login that waived the check. Agent and bot logins are refused.
 ``source`` is the link to the waiver comment or review that the human wrote on GitHub. One check
 has at most one waiver for each head. A new head needs a new waiver.
+An entry that holds any ``gate_waivers`` needs a ``handoff`` whose ``head_sha`` is the full
+40-character lowercase SHA. The ledger refuses a shorter, uppercase or padded head. An entry without
+waivers keeps any ``head_sha`` that is not empty. The release check refuses an entry that holds
+``gate_waivers`` and has no ``handoff``.
 
 Decisions use #434/#437's independent ``decided: {by,role,at,source}`` origin;
 ``role`` is a display label, ``by`` a human handle, not a confirmer inferred from
