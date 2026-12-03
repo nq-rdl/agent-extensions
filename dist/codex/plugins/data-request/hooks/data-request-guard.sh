@@ -31,13 +31,14 @@
 set -u
 # Claude Code stops this hook after 10 seconds and then lets the tool call run, so a slow check would fail open.
 # The Grep and Glob root walk therefore has its own time budget (SQLREVIEW_GUARD_BUDGET seconds, default 3, digits
-# only). When the walk or a link resolution runs past it, the guard denies. SECONDS is a shell builtin, so the
-# count costs no process.
+# only, at most 7). When the walk or a link resolution runs past it, the guard denies. SECONDS is a shell builtin,
+# so the count costs no process. It counts whole wall-clock seconds, so real time can be up to 1 s more, and the
+# late read after the walk adds 1 s: the worst case is the budget + 2 s, about 9 s at the cap of 7.
 SECONDS=0
 budget="${SQLREVIEW_GUARD_BUDGET:-3}"
 case "$budget" in ''|*[!0-9]*) budget=3 ;; esac
-[ "${#budget}" -le 4 ] || budget=8
-budget=$((10#$budget)); [ "$budget" -le 8 ] || budget=8
+[ "${#budget}" -le 4 ] || budget=7
+budget=$((10#$budget)); [ "$budget" -le 7 ] || budget=7
 command -v jq >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || {
   printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SQL Review guard requires jq; no event parser is available. Install jq before writing."}}'
   exit 0
@@ -238,11 +239,13 @@ resolve_phys() {
   done
   RPHYS="$p"
 }
-# <find arguments>: runs find inside what is left of the time budget and prints its NUL-separated entries, then
-# the entry :budget when the time ran out (a name from find starts with /, so it cannot be mistaken). A timeout
-# command, when it works, stops find itself. Without one the reader gives up on its own, and find ends on the
-# closed pipe or finishes unseen. Call it only inside a process substitution: it drops stdin and stderr for good, so a
-# straggler holds no pipe of the hook open.
+# <find arguments>: runs find inside what is left of the time budget and prints its NUL-separated entries. Then it
+# prints the record :end when find exited with a status below 124, or the record :budget when the time ran out. A name
+# from find starts with the root, so it can never equal :end or :budget. The reader finishes a walk only on :end,
+# because an old Bash may return the same status for a read timeout and for the end of the file. A timeout command,
+# when it works, stops find itself. Without one the reader gives up on its own, and find ends on the closed pipe or
+# finishes unseen. Call it only inside a process substitution: it drops stdin and stderr for good, so a straggler
+# holds no pipe of the hook open.
 bounded_find() {
   local rem=$((budget - SECONDS)) rc
   exec 2>/dev/null </dev/null
@@ -253,7 +256,8 @@ bounded_find() {
     find "$@"
   fi
   rc=$?
-  [ "$rc" -lt 124 ] || printf ':budget\0'
+  # A find status of 1 (an unreadable subdirectory) still gets :end. That gap is tracked separately.
+  if [ "$rc" -lt 124 ]; then printf ':end\0'; else printf ':budget\0'; fi
 }
 under() { case "$1/" in "${2%/}/"*) return 0 ;; esac; return 1; }  # <path> <dir>: the path is the dir or is below it
 case "$tool" in Read|Grep|Glob)
@@ -340,7 +344,21 @@ EOF
     # hook that runs past the Claude Code timeout lets the tool call through.
     if [ -d "$raw_physical" ]; then
       links=0
-      while rem=$((budget - SECONDS)); [ "$rem" -gt 0 ] && IFS= read -r -d '' -t "$rem" entry; do
+      walk_done=false
+      while :; do
+        rem=$((budget - SECONDS)); late=false
+        # Budget spent: one last 1 s read (whole seconds only, for Bash 3.2) to see an end of list that already
+        # arrived. SECONDS has whole-second steps, so the last ordinary read can end up to 1 s after the budget and
+        # this read adds 1 s: budget + 2 s at worst. The budget cap of 7 keeps that at about 9 s, inside the 10 s
+        # hook timeout. Only the record :end then means the walk is done.
+        if [ "$rem" -le 0 ]; then rem=1; late=true; fi
+        IFS= read -r -d '' -t "$rem" entry; read_rc=$?
+        # The walk is finished only by the record :end, read with status 0. Any other way out leaves walk_done false:
+        # a failed read (end of file or timeout, which an old Bash cannot tell apart), a half record, or a late read
+        # that returns anything else.
+        if [ "$read_rc" -ne 0 ]; then break; fi
+        if [ "$entry" = :end ]; then walk_done=true; break; fi
+        if [ "$late" = true ]; then break; fi
         case "$entry" in :budget) decide deny "$budget_denied" ;; esac
         case "$entry" in */[dD][aA][tT][aA]/00_[rR][aA][wW]) decide deny "$above_denied" ;; esac
         links=$((links + 1))
@@ -358,8 +376,9 @@ EOF
 $raws
 EOF
       done < <(bounded_find "$raw_physical" -maxdepth 6 \( -name .git -o -name node_modules \) -prune -o \( \( -iname 00_raw -ipath '*/data/00_raw' \) -o -type l \) -print0)
-      # The loop also ends when the reader timed out, so a spent budget here means the walk is unfinished.
-      [ "$SECONDS" -lt "$budget" ] || decide deny "$budget_denied"
+      # The loop also ends on a spent budget or a failed read. Only the :end record counts as a finished walk, so a
+      # walk that completed just as the clock ticked over is not denied (SECONDS has whole-second steps).
+      [ "$walk_done" = true ] || decide deny "$budget_denied"
     fi
   fi
   # A wildcard-only glob such as **/* passes when the root walk above found no data/00_raw entry or link and
@@ -368,11 +387,15 @@ EOF
   if [ "$soft_glob" = true ] && [ -d "$raw_physical" ]; then
     rem=$((budget - SECONDS))
     [ "$rem" -gt 0 ] || decide deny "$budget_denied"
-    if IFS= read -r -d '' -t "$rem" _deep < <(bounded_find "$raw_physical" -mindepth 7 -maxdepth 7 ! -path '*/.git/*' ! -path '*/node_modules/*' -print0); then
-      case "$_deep" in :budget) decide deny "$budget_denied" ;; esac
-      decide deny "$deep_denied"
-    fi
-    [ "$SECONDS" -lt "$budget" ] || decide deny "$budget_denied"
+    IFS= read -r -d '' -t "$rem" _deep < <(bounded_find "$raw_physical" -mindepth 7 -maxdepth 7 ! -path '*/.git/*' ! -path '*/node_modules/*' -print0); read_rc=$?
+    # Nothing at depth 7 only if the first record is :end. :budget or a failed read (end of file or timeout, which an
+    # old Bash cannot tell apart) is unfinished. Any other first record is a real path at depth 7.
+    [ "$read_rc" -eq 0 ] || decide deny "$budget_denied"
+    case "$_deep" in
+      :end) ;;
+      *:budget) decide deny "$budget_denied" ;;  # also half a path joined to :budget: a deny either way, with the time message
+      *) decide deny "$deep_denied" ;;
+    esac
   fi
   exit 0 ;;
 esac
