@@ -2,11 +2,9 @@
 name: data-request-release
 license: CC-BY-4.0
 description: >-
-  Draft the researcher-facing Extraction Summary and Extraction Assumptions / Important
-  limitations for a release from the release tag's own pipeline, outputs and validation,
-  checked against the confirmed scope and .sqlreview reviews. A stale review or conflicting
-  source holds its claim; the analyst accepts, rewords or rejects each claim, and the record
-  keeps wording and provenance. It never publishes. Use when an analyst prepares a release body.
+  Draft a release's researcher-facing Extraction Summary and assumptions and limitations
+  from the release tag's pipeline, outputs and validation, checked against scope and
+  reviews. The analyst accepts, rewords or rejects each claim. It never publishes.
 argument-hint: '<release tag or candidate ref>'
 user-invocable: true
 compatibility: >-

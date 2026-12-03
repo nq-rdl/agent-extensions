@@ -2,11 +2,10 @@
 name: data-request-analyse
 license: CC-BY-4.0
 description: >-
-  Review a finished SQL file for handoff: read it against its scope, record purpose, inputs,
-  outputs, logic steps, assumptions and limitations in .sqlreview/reviews/<slug>/review.json,
-  with every assumption and limitation confirmed by the human, and render the standardised
-  review.md. Re-running on reviewed SQL diffs against the reviewed commit in git, walks the human through
-  the change, and reassesses every item the change touches. Use when SQL is ready to hand to the Data Analyst.
+  Review finished SQL for handoff to the Data Analyst: record purpose, inputs, outputs,
+  logic steps and human-confirmed assumptions and limitations in
+  .sqlreview/reviews/<slug>/review.json, and render review.md. Re-running walks through the
+  diff against the reviewed commit.
 argument-hint: '<sql path> [--update]'
 user-invocable: true
 compatibility: >-

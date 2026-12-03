@@ -1,10 +1,9 @@
 ---
 name: lift
 license: CC-BY-4.0
-description: 'Close out request pipelines: inspect the pinned library, classify lift
-  candidates with the human, file reusable work on the owning library, and record
-  delivered hand-SQL limitations. Revisit released lifts for recurring extracts and
-  candidates in builds not yet delivered, without automatic adoption.'
+description: 'Close out request pipelines: classify reusable hand SQL with the human,
+  file lift candidates on the owning library and record delivered limitations. Also
+  revisits released lifts for recurring extracts.'
 compatibility: '.sqlreview schema 2 (schema 1 remains readable); Bash 3.2+, jq >=
   1.6. record_limitation API floor: query-builder 0.6.0; source resolvers live under
   resolvers/iemr and resolvers/hbcis from 0.5.0; inspect the enquiry''s actual framework_ref

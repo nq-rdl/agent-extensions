@@ -1,10 +1,9 @@
 ---
 license: CC-BY-4.0
 description: >-
-  Close out request pipelines: inspect the pinned library, classify lift candidates
-  with the human, file reusable work on the owning library, and record delivered
-  hand-SQL limitations. Revisit released lifts for recurring extracts and candidates
-  in builds not yet delivered, without automatic adoption.
+  Close out request pipelines: classify reusable hand SQL with the human, file lift
+  candidates on the owning library and record delivered limitations. Also revisits released
+  lifts for recurring extracts.
 argument-hint: '<pipeline path>'
 user-invocable: true
 compatibility: >-
