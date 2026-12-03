@@ -93,6 +93,8 @@ esac
 raw_denied="Reading or searching data/00_raw/ is denied: a researcher-supplied cohort file holds identifiers, and the runner loads it into a temp table at run time. Never read or search it, copy a value from it, or print one. For its shape read conf/base/supplied/<name>.template.csv (header only); for a load problem use the reason codes, row numbers and column names the runner reports (no value appears in them). Only a genuine small DVC pointer (*.dvc) or .gitignore file can be Read."
 above_denied="A Grep or Glob rooted at or above data/00_raw/ (or above a project that holds it, or holding a link into it) can reach researcher-supplied identifiers, so it is denied. Pass a path inside one project that excludes data/, such as skills/ or src/. Never search data/00_raw/."
 budget_denied="The raw-data check for this Grep or Glob root did not finish inside its time budget or hit a size cap, so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project, such as skills/ or src/."
+walk_error_denied="The raw-data check for this Grep or Glob root could not read every directory beneath it (find reported an error, such as an unreadable directory), so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project that you can read, such as skills/ or src/."
+newline_denied="A path below this Grep or Glob root contains a newline, so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project, such as skills/ or src/."
 deep_denied="A Grep glob or Glob pattern made only of wildcards, such as **/*, could reach data/00_raw/ here, because this root is deeper than the guard searches. Pass a narrower path inside the project, or a plain filter such as *.py."
 lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 NL='
@@ -240,12 +242,13 @@ resolve_phys() {
   RPHYS="$p"
 }
 # <find arguments>: runs find inside what is left of the time budget and prints its NUL-separated entries. Then it
-# prints the record :end when find exited with a status below 124, or the record :budget when the time ran out. A name
-# from find starts with the root, so it can never equal :end or :budget. The reader finishes a walk only on :end,
-# because an old Bash may return the same status for a read timeout and for the end of the file. A timeout command,
-# when it works, stops find itself. Without one the reader gives up on its own, and find ends on the closed pipe or
-# finishes unseen. Call it only inside a process substitution: it drops stdin and stderr for good, so a straggler
-# holds no pipe of the hook open.
+# prints the record :end when find exited with status 0, :budget when the time ran out (status 124 or above), or
+# :error for any other status. find exits 1 when it cannot read a directory and skips that subtree, so only status 0
+# proves that the walk read every directory. A name from find starts with the root, so it can never equal a record.
+# The reader finishes a walk only on :end, because an old Bash may return the same status for a read timeout and for
+# the end of the file. A timeout command, when it works, stops find itself. Without one the reader gives up on its
+# own, and find ends on the closed pipe or finishes unseen. Call it only inside a process substitution: it drops
+# stdin and stderr for good, so a straggler holds no pipe of the hook open.
 bounded_find() {
   local rem=$((budget - SECONDS)) rc
   exec 2>/dev/null </dev/null
@@ -256,8 +259,7 @@ bounded_find() {
     find "$@"
   fi
   rc=$?
-  # A find status of 1 (an unreadable subdirectory) still gets :end. That gap is tracked separately.
-  if [ "$rc" -lt 124 ]; then printf ':end\0'; else printf ':budget\0'; fi
+  if [ "$rc" -eq 0 ]; then printf ':end\0'; elif [ "$rc" -ge 124 ]; then printf ':budget\0'; else printf ':error\0'; fi
 }
 under() { case "$1/" in "${2%/}/"*) return 0 ;; esac; return 1; }  # <path> <dir>: the path is the dir or is below it
 case "$tool" in Read|Grep|Glob)
@@ -358,8 +360,10 @@ EOF
         # that returns anything else.
         if [ "$read_rc" -ne 0 ]; then break; fi
         if [ "$entry" = :end ]; then walk_done=true; break; fi
+        case "$entry" in :budget) decide deny "$budget_denied" ;; :error) decide deny "$walk_error_denied" ;; esac
         if [ "$late" = true ]; then break; fi
-        case "$entry" in :budget) decide deny "$budget_denied" ;; esac
+        # resolve_phys and normalize_path work line by line, so a name with a newline cannot be resolved. Fail closed.
+        case "$entry" in *$'\n'*) decide deny "$newline_denied" ;; esac
         case "$entry" in */[dD][aA][tT][aA]/00_[rR][aA][wW]) decide deny "$above_denied" ;; esac
         links=$((links + 1))
         [ "$links" -le 200 ] || decide deny "$budget_denied"
@@ -388,12 +392,13 @@ EOF
     rem=$((budget - SECONDS))
     [ "$rem" -gt 0 ] || decide deny "$budget_denied"
     IFS= read -r -d '' -t "$rem" _deep < <(bounded_find "$raw_physical" -mindepth 7 -maxdepth 7 ! -path '*/.git/*' ! -path '*/node_modules/*' -print0); read_rc=$?
-    # Nothing at depth 7 only if the first record is :end. :budget or a failed read (end of file or timeout, which an
-    # old Bash cannot tell apart) is unfinished. Any other first record is a real path at depth 7.
+    # Nothing at depth 7 only if the first record is :end. :budget, :error or a failed read (end of file or timeout,
+    # which an old Bash cannot tell apart) is unfinished. Any other first record is a real path at depth 7.
     [ "$read_rc" -eq 0 ] || decide deny "$budget_denied"
     case "$_deep" in
       :end) ;;
-      *:budget) decide deny "$budget_denied" ;;  # also half a path joined to :budget: a deny either way, with the time message
+      *:budget) decide deny "$budget_denied" ;;  # also half a path joined to :budget: a deny either way
+      :error) decide deny "$walk_error_denied" ;;  # exact: a path that ends in :error is a real path, not a record
       *) decide deny "$deep_denied" ;;
     esac
   fi
