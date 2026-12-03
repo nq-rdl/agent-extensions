@@ -471,7 +471,7 @@ class Coverage(unittest.TestCase):
         self.assertIn("unsafe", r.stderr)
 
     def test_a_dot_named_review_dir_is_read(self):
-        d = self.review_dir(".hid", **{"review.json": json.dumps({"sql_path": ""})})
+        self.review_dir(".hid", **{"review.json": json.dumps({"sql_path": ""})})
         self.stop(self.outputs(), "review .hid:")
 
     def test_rows_in_html_blocks_do_not_count(self):
