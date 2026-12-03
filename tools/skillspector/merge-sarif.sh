@@ -20,6 +20,14 @@
 # "owasp-ast10/<id>" tag; rules gain the same tag and a helpUri to the OWASP
 # risk page, so code scanning can filter alerts by OWASP risk.
 #
+# The scanner's message.text is only the rule's category label (for example
+# "Tool Parameter Abuse"), which is all code scanning shows. The detail is kept in
+# the result's properties, where the alert UI never reads it, so each result's
+# message is rebuilt from explanation, code_snippet and remediation (message.markdown
+# for code scanning, message.text as the plain form) and each OWASP-mapped rule gets
+# the mapping's one-line reason as its fullDescription. A result with none of those
+# properties keeps its message exactly.
+#
 # The merged run keeps the scanner's columnKind (SkillSpector reports columns in
 # Unicode code points; SARIF otherwise assumes UTF-16 code units) and every
 # skill's invocations, tagged with properties.skill and with notification
@@ -86,6 +94,22 @@ for name in "$@"; do
   # is still surfaced by the terminal scan (the lefthook pre-push hook) and
   # reflected in this script's aggregate exit code.
   jq -c --arg p "skills/$name/" --arg skill "$name" '
+    def one_line: if type == "string" then gsub("[\\r\\n\\t ]+"; " ") | sub("^ "; "") | sub(" $"; "") else "" end;
+    def clip($n): if length > $n then .[0:$n] + "…" else . end;
+    def enriched:
+      (.properties // {}) as $p
+      | ($p.explanation | one_line | clip(400)) as $why
+      | ($p.code_snippet | one_line | gsub("`"; "\u0027") | clip(300)) as $snip
+      | ($p.remediation | one_line | clip(300)) as $fix
+      | ((.message.text // .ruleId) + (if ($p.confidence | type) == "number" then " (confidence \($p.confidence))" else "" end)) as $head
+      | if $why == "" and $snip == "" and $fix == "" then .
+        else .message = {
+          text: ([ $head, (if $why != "" then $why else empty end),
+                   (if $snip != "" then "Matched: " + $snip else empty end),
+                   (if $fix != "" then "Fix: " + $fix else empty end) ] | join("\n")),
+          markdown: ([ "**" + $head + "**", (if $why != "" then $why else empty end),
+                       (if $snip != "" then "Matched: `" + $snip + "`" else empty end),
+                       (if $fix != "" then "Fix: " + $fix else empty end) ] | join("\n\n")) } end;
     def prefixed: (. // [])
       | map( if (.physicalLocation.artifactLocation.uri | type) == "string"
              then .physicalLocation.artifactLocation.uri = ($p + .physicalLocation.artifactLocation.uri)
@@ -95,6 +119,7 @@ for name in "$@"; do
     rules: [ .runs[].tool.driver.rules[]? ],
     results: [ .runs[].results[]?
       | .level = "note"
+      | enriched
       | .locations |= prefixed ],
     invocations: ([ .runs[].invocations[]?
       | .properties = ((.properties // {}) + { skill: $skill })
@@ -121,6 +146,7 @@ jq -n --arg schema "$schema" --arg version "$version" \
   | def owasp($id):
       ($m.rules[$id] // $m.families[$id | sub("[0-9]+$"; "")]) as $hit
       | if $hit then $hit.risk else "unmapped" end;
+    def why($id): ($m.rules[$id] // $m.families[$id | sub("[0-9]+$"; "")]).why;
     def tagged($risk): ((.properties.tags // []) + ["owasp-ast10/" + $risk]) | unique;
   ([ $parts[].results[] ] | map(owasp(.ruleId) as $r
       | .properties = ((.properties // {}) + { "owasp-ast10": $r })
@@ -132,7 +158,8 @@ jq -n --arg schema "$schema" --arg version "$version" \
       | map(owasp(.id) as $r
           | .properties.tags = tagged($r)
           | if $r == "unmapped" then .
-            else .helpUri = ($m.source.pages + "/" + ($r | ascii_downcase)) end)) as $rules
+            else .helpUri = ($m.source.pages + "/" + ($r | ascii_downcase))
+              | if .fullDescription then . else .fullDescription = { text: why(.id) } end end)) as $rules
   | ([ $parts[].columnKind // empty ] | first) as $columnKind
   | { "$schema": $schema, version: $version,
       runs: [ { tool: ($tool | .driver.rules = $rules), results: $results }
