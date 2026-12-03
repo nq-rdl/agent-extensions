@@ -374,6 +374,8 @@ class Acceptance(AcceptanceBase):
         r = self.c.environment()
         self.assertEqual(r.returncode, 12, r.stderr)
         self.assertIn("ledger", r.stderr)
+        self.assertIn("repair the ledger first", r.stderr)
+        self.assertIn("sqlreview.sh ledger check", r.stderr)
 
 
 UNPARSED_FORMS = {
@@ -466,6 +468,74 @@ class UnparsedPins(unittest.TestCase):
         r = c.environment()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["status"], "not-pinned")
+
+
+TASKS = (
+    '[tool.pixi.tasks]\n'
+    'check = {{ cmd = "echo ok", description = "Check the pinned rdl-extract and query-builder versions" }}\n'
+    'show = {{ cmd = "echo rdl-extract", description = "Show rdl-extract" }}\n'
+)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class NameMentions(unittest.TestCase):
+    """Only a key at line start or a PEP 508 string that starts with the name is a pin."""
+
+    def child(self, body):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c = Child(tmp.name, pinned=False)
+        c.write("pyproject.toml", body.format(rev="v1"))
+        c.commit("pin")
+        c.run_commit = c.head()
+        return c
+
+    def test_a_mention_in_a_task_description_is_not_an_unreadable_pin(self):
+        body = TASKS + '[tool.pixi.pypi-dependencies]\nrdl-extract = {{ git = "x", rev = "{rev}" }}\n'
+        c = self.child(body)
+        c.write("pyproject.toml", body.replace("Show rdl-extract", "Show it").format(rev="v1"))
+        c.commit("edit a description")
+        r = c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["changes"], [])
+        c.write("pyproject.toml", body.format(rev="v2"))
+        c.commit("move the pin")
+        r = c.environment()
+        self.assertEqual(r.returncode, 12, r.stderr)
+        self.assertEqual([ch["kind"] for ch in json.loads(r.stdout)["changes"]], ["runtime_pin"])
+
+    def test_a_pep_508_string_that_starts_with_the_name_is_a_pin(self):
+        body = TASKS + '[project]\ndependencies = [\n  "rdl-extract @ git+https://example.invalid/x@{rev}",\n]\n'
+        c = self.child(body)
+        c.write("pyproject.toml", body.format(rev="v9"))
+        c.commit("move")
+        self.assertEqual(c.environment().returncode, 12)
+
+    def test_the_same_pin_line_under_another_table_holds(self):
+        line = 'rdl-extract = {{ git = "x", rev = "{rev}" }}\n'
+        c = self.child("[tool.pixi.pypi-dependencies]\n" + line)
+        c.write("pyproject.toml", ("[tool.pixi.feature.x.pypi-dependencies]\n" + line).format(rev="v1"))
+        c.commit("move the line")
+        r = c.environment()
+        self.assertEqual(r.returncode, 12, r.stderr)
+        self.assertEqual([ch["kind"] for ch in json.loads(r.stdout)["changes"]], ["runtime_pin"])
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class NullSpellings(unittest.TestCase):
+    def test_every_yaml_null_spelling_reads_as_the_empty_value(self):
+        for spelling in ("~", "null", "Null", "NULL", "~ # none"):
+            with self.subTest(spelling=spelling):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                c = Child(tmp.name)
+                c.write(".copier-answers.yml", ANSWERS.format(runtime="v0.5.11", framework=""))
+                c.commit("empty")
+                c.run_commit = c.head()
+                c.write(".copier-answers.yml", ANSWERS.format(runtime="v0.5.11", framework=spelling))
+                c.commit("null spelling")
+                r = c.environment()
+                self.assertEqual(r.returncode, 0, r.stderr)
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")

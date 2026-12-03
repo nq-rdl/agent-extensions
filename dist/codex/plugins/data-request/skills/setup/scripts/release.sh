@@ -784,34 +784,43 @@ EOF
 # answers, the rdl-extract and query-builder pin lines of pyproject.toml and pixi.toml, and the blob id of pixi.lock.
 # A file or key that is absent is null. Paths are read from git, relative to the project root, never the work tree.
 # One manifest (raw text on stdin) to {runtime, framework, unparsed}. A recognised pin is one complete line:
-# the key rdl-extract or query-builder, an equals sign and a value whose braces and brackets balance. A line that
-# names either package in any other way sets unparsed. A comment-only line is ignored.
+# the key rdl-extract or query-builder at the start of the line, an equals sign and a value whose braces and
+# brackets balance. A table header that names a package is unparsed too. It is recorded with the TOML table header above it. A key line that is not complete, or a
+# quoted PEP 508 string that starts with a package name, sets unparsed. A mention inside the value of another
+# key, such as a description, does not count. A comment-only line is ignored.
 RL_PIN_JQ='
 def clean: sub("[[:space:]]+#[^\"\u0027]*$"; "") | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
 def balanced: (split("{") | length) == (split("}") | length) and (split("[") | length) == (split("]") | length);
-def key($k): test("^[\"\u0027]?" + $k + "[\"\u0027]? ?="; "i") and balanced;
+def keyline($k): test("^[\"\u0027]?" + $k + "[\"\u0027]? ?="; "i");
+def key($k): keyline($k) and balanced;
 def rx: "rdl[-_.]+extract|query[-_.]+builder";
-def names: test(rx; "i");
+def depstr: test("(^|[\\[,])[[:space:]]*[\"\u0027][[:space:]]*(" + rx + ")"; "i");
+def header: test("^\\[[^=]*\\]$");
+def names: keyline(rx) or depstr or (header and test(rx; "i"));
 def isr: key("rdl[-_.]+extract");
 def isq: key("query[-_.]+builder");
 def joined: if length == 0 then null else join(" | ") end;
+def tagged: reduce .[] as $x ({h: "", out: []};
+  if ($x | header) then .h = $x else .out += [{h: .h, l: $x}] end) | .out;
+def at(f): [tagged[] | select(.l | f) | (if .h == "" then "" else .h + " " end) + .l];
 split("\n") | map(select(test("^[[:space:]]*#") | not) | clean | select(length > 0)) as $l
 | ($l | join("\n") | gsub("\\\\\n"; "") | split("\n")) as $j
 | ($l | join("") | [scan(rx; "i")] | length) as $glued
+| ($j | join("") | [scan(rx; "i")] | length) as $jglued
 | ([$l[] | [scan(rx; "i")] | length] | add // 0) as $whole
-| [$l[] | select(isr)] as $r | [$l[] | select(isq)] as $q
+| ($l | at(isr)) as $r | ($l | at(isq)) as $q
 | {runtime: ($r | joined), framework: ($q | joined),
    unparsed: (([$j[] | select(names and ((isr or isq) | not))] | length > 0)
-     or (($l | join("\n") | test("\"\"\"|\u0027\u0027\u0027")) and $glued > $whole))}'
+     or (($l | join("\n") | test("\"\"\"|\u0027\u0027\u0027")) and ($glued > $whole or $jglued > $whole)))}'
 # The text of .copier-answers.yml on stdin to the value of the top-level key $k, as PyYAML reads it: the last line
 # wins. A value that starts with a block, anchor, alias, tag, flow or other marker is true, which no string value can be. An empty
-# value is null.
+# value, or an unquoted ~ or null in any of its YAML spellings, is null.
 RL_ANSWER_JQ='
 split("\n") | map(select(startswith($k + ":"))) | if length == 0 then null else
   (.[-1] | .[($k | length + 1):] | sub("^[[:space:]]+"; "")) as $v
   | if ($v | test("^[|>&*!\\[{]")) then true
     else ($v | sub("[[:space:]]+#[^\"\u0027]*$"; "") | sub("[[:space:]]+$"; "") | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
-            | if length > 0 then . else null end) end end'
+            | if test("^(~|null|Null|NULL)$") or length == 0 then null else . end) end end'
 # The text of .copier-answers.yml on stdin to true when a line names runtime_ref or framework_ref in any form but
 # an exact top-level key line (a quoted key, a space before the colon, a flow mapping, an indented key), or when the line
 # after an exact key line continues it with more indentation (a multi-line plain scalar). A comment line is ignored.
@@ -958,6 +967,7 @@ EOA
         "$(printf '%s' "$run" | cut -c1-12)" "$(printf '%s' "$head" | cut -c1-12)" "$kinds" >&2
       [ "$needticket" = 0 ] || printf 'environment note: the ledger has several entries, so no acceptance is read: pass --ticket TICKET\n' >&2
       [ "${lapsed:-0}" = 0 ] || printf 'environment note: an acceptance for this run names another environment, so it lapsed\n' >&2
+      [ "$ledger_ok" != false ] || printf 'next: repair the ledger first (sqlreview.sh ledger check), then read the acceptance again\n' >&2
       printf 'next: a new authorised operator run at the head, or a human acceptance recorded in the ledger (environment_acceptances) for run %s and environment %s\n' \
         "$(printf '%s' "$run" | cut -c1-12)" "$(printf '%s' "$fp" | cut -c1-12)" >&2
       return 12 ;;
