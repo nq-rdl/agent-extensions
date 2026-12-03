@@ -943,6 +943,18 @@ class GuardUnreadable(unittest.TestCase):
             with self.subTest(tool=tool):
                 self._assert_walk_error(decide(self._event(tool, path="src", pattern="**/*"), self._env()))
 
+    def test_a_depth_7_file_named_like_an_error_record_gets_the_wildcard_message(self):
+        # A real path ending in :error is not an :error record, because find only joins a record to a path on a cut off.
+        deep = self.root / "src" / "a" / "b" / "c" / "d" / "e" / "f"
+        deep.mkdir(parents=True)
+        (deep / "run:error").write_text("x = 1\n")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                decision, reason = decide(self._event(tool, path="src", pattern="**/*"))
+                self.assertEqual(decision, "deny")
+                self.assertIn("made only of wildcards", reason)
+                self.assertNotIn("could not read every directory", reason)
+
 
 class Wiring(unittest.TestCase):
     def test_hooks_json_routes_read_to_the_guard(self):

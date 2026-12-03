@@ -243,8 +243,9 @@ resolve_phys() {
 # <find arguments>: runs find inside what is left of the time budget and prints its NUL-separated entries. Then it
 # prints the record :end when find exited with status 0, :budget when the time ran out (status 124 or above), or
 # :error for any other status. find exits 1 when it cannot read a directory and skips that subtree, so only status 0
-# proves that the walk read every directory. A name from find starts with the root, so it can never equal a record. The reader finishes a walk only on :end,
-# because an old Bash may return the same status for a read timeout and for the end of the file. A timeout command,
+# proves that the walk read every directory. A name from find starts with the root, so it can never equal a record.
+# The reader finishes a walk only on :end, because an old Bash may return the same status for a read timeout and for
+# the end of the file. A timeout command,
 # when it works, stops find itself. Without one the reader gives up on its own, and find ends on the closed pipe or
 # finishes unseen. Call it only inside a process substitution: it drops stdin and stderr for good, so a straggler
 # holds no pipe of the hook open.
@@ -394,8 +395,8 @@ EOF
     [ "$read_rc" -eq 0 ] || decide deny "$budget_denied"
     case "$_deep" in
       :end) ;;
-      *:budget) decide deny "$budget_denied" ;;  # also half a path joined to :budget: a deny either way, with the time message
-      *:error) decide deny "$walk_error_denied" ;;  # also half a path joined to :error
+      *:budget) decide deny "$budget_denied" ;;  # also half a path joined to :budget: a deny either way
+      :error) decide deny "$walk_error_denied" ;;  # exact: a path that ends in :error is a real path, not a record
       *) decide deny "$deep_denied" ;;
     esac
   fi
