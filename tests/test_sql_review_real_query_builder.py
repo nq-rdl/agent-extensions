@@ -89,7 +89,7 @@ def launcher_env(scratch):
     """
     root = Path(scratch) / "qb-python"
     (root / "bin").mkdir(parents=True)
-    interpreter = Path(QB_PYTHON)
+    interpreter = Path(QB_PYTHON).absolute()
     (root / "bin" / "python3").symlink_to(interpreter)
     venv = interpreter.parent.parent
     if (venv / "pyvenv.cfg").is_file():
@@ -200,15 +200,17 @@ class MeaningChange(RealBase):
         scope_text = (self.d / "scope.json").read_text()
         for name, text in (("literal", MEANING_LITERAL), ("operator", MEANING_OPERATOR)):
             with self.subTest(name):
-                self.change_layout(text, name)
-                self.assertNotIn(self.status_row()["state"], ("layout-only", "scoped-layout-only"))
-                self.assertEqual(self.status_row()["state"], "stale")
-                r = self.sr("rebind", self.slug, "--confirmed-by", "engineer-login")
-                self.assertEqual(r.returncode, 10, r.stderr)
-                self.assertIn("not a layout-only change", r.stderr)
-                self.assertEqual((self.d / "review.json").read_text(), review_text)
-                self.assertEqual((self.d / "scope.json").read_text(), scope_text)
-                self.change_layout(BASE, "restore")
+                try:
+                    self.change_layout(text, name)
+                    self.assertNotIn(self.status_row()["state"], ("layout-only", "scoped-layout-only"))
+                    self.assertEqual(self.status_row()["state"], "stale")
+                    r = self.sr("rebind", self.slug, "--confirmed-by", "engineer-login")
+                    self.assertEqual(r.returncode, 10, r.stderr)
+                    self.assertIn("not a layout-only change", r.stderr)
+                    self.assertEqual((self.d / "review.json").read_text(), review_text)
+                    self.assertEqual((self.d / "scope.json").read_text(), scope_text)
+                finally:
+                    self.change_layout(BASE, "restore")
 
 
 class HeaderAgreement(RealBase):
