@@ -115,7 +115,7 @@ Before the delta/unchanged-SQL path, read guardrails `references/performance.rst
 **Pre-run plausibility**. Compare the population answers in scope with the current SQL;
 carry unresolved or contradicted limits into the review and analyst questions without
 inventing restrictions. Return the inventory and a proposed verdict probe (`PASS` or `FAIL`) for **each label
-column** across all final outputs, including expected labels/format, SQL location, bounds/cost and suppression.
+column** across all final outputs. Include the expected labels and format, the SQL location, the bounds and cost, and suppression.
 Propose a count-only probe only where the Data Engineer recorded a `count_exception` for it.
 For expensive requests only, propose an age-band probe with the scoped age anchor and cost evidence.
 This check runs **no SQL**: mark proposals **proposed, not executed**, not OBSERVED findings.
@@ -132,10 +132,13 @@ missing place), for the human to confirm like any other limitation. A gap does n
 which the engineer confirmed, and the criterion stays out of the assumptions. If the SQL body changed
 after the scope was published, send the engineer to bootstrap's update path. There, `carryforward` walks
 only the rows that the change touches. A located row whose lines are unchanged carries.
+A row with no location goes into the one carry question as a fresh confirmation. A marker-only or other change puts every untouched
+row in that question, never in a skip. Bootstrap's update path has the full rule.
 
 The operator needs explicit authorisation to run approved probes before the delivery run.
-A probe returns a verdict, `PASS` or `FAIL`, by default. A count returns only through a `count_exception`
-that the Data Engineer approves and records before that probe runs. Never assume one. Follow guardrails
+A probe returns a verdict, `PASS` or `FAIL`, by default. A count returns only through a `count_exception`.
+The Data Engineer approves it in writing before that probe runs. The Data Engineer or the operator writes the field.
+The agent never writes the field. Never assume one. Follow guardrails
 `references/release.rst`, **Default and count exception** and **Probe disclosure control**. Verdicts
 inform UAT and the data dictionary. A `FAIL` goes to the analyst, not to an automatic cohort filter.
 Apply *After review* below for the separate authorised run and handoff.
