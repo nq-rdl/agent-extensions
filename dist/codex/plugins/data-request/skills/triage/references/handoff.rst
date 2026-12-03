@@ -156,9 +156,14 @@ prepares and publishes the release. Never direct the engineer to release.
    instruction.
    Then check output coverage. Every output that an ``-- @extract:`` marker names in the
    reviewed SQL must appear in the runbook outputs, the data dictionary and the UAT
-   checklist.
-   Each must show its delivery kind (sheet, file or internal). A missing or extra output stops
-   the hand-off. Name each such output and the document that omits it.
+   checklist, each with its delivery kind (sheet, file or internal). Run
+   ``bash "$S/release.sh" outputs --runbook <runbook> --dictionary <data dictionary> --uat <UAT checklist>``
+   with the paths of the request's three documents. Each document needs a Markdown table with
+   an Output column and a Delivery column. An exit 13 stops the hand-off. Report each
+   ``coverage stop:`` line: it names the output and the document. A missing or extra output stops
+   the hand-off. A missing document and a changed delivery kind also stop it. A generated shell does
+   not prove coverage, because a placeholder row names no marked output. Fix the documents in
+   the same change as the SQL, then run the check again.
 3. **Record** the hand-off in the ledger before the comment: PR, the checked head SHA,
    reviewer, board state ``pending`` and date, with ``stage: handoff``. Commit and push the
    ledger on the agreed branch. The ledger commit moves the PR head. Confirm with

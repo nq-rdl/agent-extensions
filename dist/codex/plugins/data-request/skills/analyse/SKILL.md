@@ -476,3 +476,9 @@ Its *Communication channel* section applies: no hand-off on the child issue, no 
 complete the hand-off. Require the request runbook's **Delivery** section to point to this
 same triage hand-off and name the analyst's next step; flag a missing section for the engineer.
 Do not run the extract or write to GitHub without the procedure's explicit authorisation.
+
+Before the operator run, check output coverage (#568). Run
+`bash "$S/release.sh" outputs --runbook <runbook> --dictionary <data dictionary> --uat <UAT checklist>`.
+For each `coverage stop:` line, tell the engineer which document to update and for which output.
+Each document lists every marked output with its delivery kind (sheet, file or internal).
+The hand-off stops on the same check, so fix the documents before the hand-off.

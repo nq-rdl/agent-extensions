@@ -78,7 +78,10 @@ with the SQL, in the same change. This includes a renamed validation or UAT outp
 search the runbook, UAT checklist, validation SQL and tests for each old name and update
 every live reference (queries, checklist items, expected-output tables). A changelog or
 history line that records the rename may keep the old name. An SQL change without its runbook and UAT checklist changes is incomplete;
-report it as a blocker. If the repository has no runbook or UAT checklist, say so. Do not
+report it as a blocker. A change that adds, removes or renames an output, or changes its
+delivery kind, also changes the data dictionary. Run
+`bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/release.sh" outputs --runbook <runbook> --dictionary <data dictionary> --uat <UAT checklist>`
+and report each `coverage stop:` line as a blocker. If the repository has no runbook or UAT checklist, say so. Do not
 add an `AMD-` entry to `specs/amendments.md`, which records changes to released extracts;
 put the decision and its reason in the pull request.
 

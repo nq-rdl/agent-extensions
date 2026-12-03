@@ -86,6 +86,11 @@ Record row/cell-limit risks and near-limit (within 10%) uncertainty as limitatio
 at the affected logic; put the delivery choice to the engineer, flagged for the
 analyst. Do not silently change grain or cut requested text to fit Excel.
 
+When the draft adds, removes or renames an output, or changes a server or a delivery kind, list the
+runbook, the data dictionary and the UAT checklist as files to change in the same change. Name each
+output with its `-- @extract:` delivery kind (sheet, file or internal). The hand-off runs
+`release.sh outputs` and stops on a document that does not match the marked outputs.
+
 Write the requested SQL, preserving unrelated edits. Keep indexed filter columns
 bare, transform verified anchors, and use verified encounter/event join keys. Trace
 the resulting grain through joins and exclusions. Keep unresolved placeholders out
