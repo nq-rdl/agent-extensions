@@ -68,11 +68,16 @@
 #                            ledger_ok (true or false: the ledger at HEAD passes its check, null: no ledger), acceptance, hold}. The acceptance is read only from the ledger entry of TICKET. Without
 #                            --ticket it is read only when the ledger has exactly one entry.
 #                            kind: runtime_ref or framework_ref (.copier-answers.yml), answers_unparsed (a value of one of
-#                            them that the single-line rule cannot read: the blob id of the file),
+#                            them that the single-line rule cannot read, such as a quoted or indented key, a flow
+#                            mapping or a multi-line value: the blob id of the file),
 #                            runtime_pin or framework_pin (the rdl-extract or query-builder line of pyproject.toml
 #                            or pixi.toml), pin_unparsed (a manifest that names rdl-extract or query-builder in a
 #                            form that the single-line rule cannot read, such as a split or dotted table or a
-#                            PEP 508 string: the blob id of that manifest, so any change to it holds),
+#                            PEP 508 string: the blob id of that manifest, so any change to it holds). A manifest
+#                            that names a pinned package outside a key line, such as in a description string
+#                            or a PEP 508 string, is compared as a whole file, so any edit to it holds. The
+#                            acceptance path applies. Names match as pip does: case is ignored and a run of
+#                            hyphens, underscores or dots is one separator,
 #                            lock (pixi.lock, by blob id). Only pyproject.toml and pixi.toml at the project root,
 #                            the root pixi.lock and .copier-answers.yml are compared.
 #                            from or to is null where the file or key is absent at that commit. status:
@@ -784,13 +789,20 @@ EOF
 RL_PIN_JQ='
 def clean: sub("[[:space:]]+#[^\"\u0027]*$"; "") | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
 def balanced: (split("{") | length) == (split("}") | length) and (split("[") | length) == (split("]") | length);
-def key($k): test("^[\"\u0027]?" + $k + "[\"\u0027]? ?=") and balanced;
-def names: test("rdl[-_]extract|query[-_]builder"; "i");
+def key($k): test("^[\"\u0027]?" + $k + "[\"\u0027]? ?="; "i") and balanced;
+def rx: "rdl[-_.]+extract|query[-_.]+builder";
+def names: test(rx; "i");
+def isr: key("rdl[-_.]+extract");
+def isq: key("query[-_.]+builder");
 def joined: if length == 0 then null else join(" | ") end;
 split("\n") | map(select(test("^[[:space:]]*#") | not) | clean | select(length > 0)) as $l
-| [$l[] | select(key("rdl-extract"))] as $r | [$l[] | select(key("query-builder"))] as $q
+| ($l | join("\n") | gsub("\\\\\n"; "") | split("\n")) as $j
+| ($l | join("") | [scan(rx; "i")] | length) as $glued
+| ([$l[] | [scan(rx; "i")] | length] | add // 0) as $whole
+| [$l[] | select(isr)] as $r | [$l[] | select(isq)] as $q
 | {runtime: ($r | joined), framework: ($q | joined),
-   unparsed: ([$l[] | select(names and ((key("rdl-extract") or key("query-builder")) | not))] | length > 0)}'
+   unparsed: (([$j[] | select(names and ((isr or isq) | not))] | length > 0)
+     or (($l | join("\n") | test("\"\"\"|\u0027\u0027\u0027")) and $glued > $whole))}'
 # The text of .copier-answers.yml on stdin to the value of the top-level key $k, as PyYAML reads it: the last line
 # wins. A value that starts with a block, anchor, alias, tag, flow or other marker is true, which no string value can be. An empty
 # value is null.
@@ -800,13 +812,26 @@ split("\n") | map(select(startswith($k + ":"))) | if length == 0 then null else
   | if ($v | test("^[|>&*!\\[{]")) then true
     else ($v | sub("[[:space:]]+#[^\"\u0027]*$"; "") | sub("[[:space:]]+$"; "") | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
             | if length > 0 then . else null end) end end'
+# The text of .copier-answers.yml on stdin to true when a line names runtime_ref or framework_ref in any form but
+# an exact top-level key line (a quoted key, a space before the colon, a flow mapping, an indented key), or when the line
+# after an exact key line continues it with more indentation (a multi-line plain scalar). A comment line is ignored.
+RL_ANSWER_FORMS_JQ='
+def names: test("runtime_ref|framework_ref");
+def exact: test("^(runtime_ref|framework_ref):");
+def comment: test("^[[:space:]]*#");
+split("\n") as $l
+| any(range(0; $l | length); . as $i | $l[$i] as $x
+    | ($x | comment | not) and ($x | names)
+      and (($x | exact | not)
+        or ($l[$i + 1] != null and ($l[$i + 1] | test("^[[:space:]]+[^[:space:]#]")))))'
 rl_env_at() { # <commit>
   local c="$1" answers="" au=null rt=null fw=null f pins='{}' line pin rp fp up lock=null
   if answers="$(git -C "$SR_ROOT" show "$c:./.copier-answers.yml" 2>/dev/null)"; then
     rt="$(printf '%s\n' "$answers" | jq -Rsc --arg k runtime_ref "$RL_ANSWER_JQ")" || return 2
     fw="$(printf '%s\n' "$answers" | jq -Rsc --arg k framework_ref "$RL_ANSWER_JQ")" || return 2
     # A value form that the single-line rule cannot read fails closed: the blob id of the file stands in.
-    if [ "$rt" = true ] || [ "$fw" = true ]; then
+    if [ "$rt" = true ] || [ "$fw" = true ] ||
+       [ "$(printf '%s\n' "$answers" | jq -Rsr "$RL_ANSWER_FORMS_JQ")" = true ]; then
       au="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$c:./.copier-answers.yml" 2>/dev/null)" && au="\"$au\"" || return 2
       [ "$rt" != true ] || rt=null
       [ "$fw" != true ] || fw=null

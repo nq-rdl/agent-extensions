@@ -178,7 +178,9 @@ only the ledger. It lapses when the runtime, framework, pins or lock change agai
 human login that accepted it, and ``source`` is the link to that person's comment on GitHub. Agent
 and bot logins are refused. The ``by`` rule refuses known agent logins only, so the reviewer opens
 the ``source`` comment and confirms its author, as for a waiver. One run and fingerprint have at most one
-acceptance. The command reads
+acceptance. A manifest that names a pinned package outside a key line, such as in a
+description string or a PEP 508 string, is compared as a whole file. Any edit to that manifest holds
+the release, and the acceptance path applies. The command reads
 acceptances only from the ledger committed at the head. A CI waiver in ``gate_waivers`` never
 accepts a changed environment, and an acceptance never waives a CI check.
 

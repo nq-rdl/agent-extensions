@@ -146,7 +146,9 @@ prepares and publishes the release. Never direct the engineer to release.
    ``bash "$S/release.sh" environment --ticket "$TICKET" "<run commit>" "$PR_HEAD"`` after the evidence
    check. It reads an acceptance only from the ledger entry of that ticket. It
    compares ``runtime_ref`` and ``framework_ref``, the ``rdl-extract`` and ``query-builder`` pins in
-   ``pyproject.toml`` or ``pixi.toml``, and ``pixi.lock``. Exit 0 is no hold: ``unchanged`` (a
+   ``pyproject.toml`` or ``pixi.toml``, and ``pixi.lock``. A manifest that names a pinned package
+   outside a key line (a description string or a PEP 508 string) is compared as a whole file, so any
+   edit to it holds and the acceptance path applies. Exit 0 is no hold: ``unchanged`` (a
    docs-only change, for example), ``accepted`` or ``not-pinned``. Say which one in the hand-off.
    An exit 12 is the hold. It stops the hand-off. Give the compared commits and each changed kind from
    its stderr. The next step is a new authorised operator run at the head. The other way is an

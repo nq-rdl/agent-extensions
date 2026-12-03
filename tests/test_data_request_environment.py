@@ -385,10 +385,20 @@ UNPARSED_FORMS = {
         "rev = \"{rev}\"\n"),
     "PEP 508 string": (
         "pyproject.toml", "[project]\ndependencies = [\n  \"rdl-extract @ git+https://example.invalid/x@{rev}\",\n]\n"),
-    "underscore name": (
-        "pyproject.toml", "[tool.pixi.pypi-dependencies]\nrdl_extract = {{ git = \"x\", rev = \"{rev}\" }}\n"),
     "query-builder dotted table": (
         "pixi.toml", "[pypi-dependencies.query-builder]\ngit = \"x\"\nrev = \"{rev}\"\n"),
+    "dotted name in a PEP 508 string": (
+        "pyproject.toml", "[project]\ndependencies = [\n  \"rdl.extract @ git+https://example.invalid/x@{rev}\",\n]\n"),
+    "dotted name in a PEP 508 string, mixed case": (
+        "pyproject.toml", "[project]\ndependencies = [\n  \"Query.Builder @ git+https://example.invalid/x@{rev}\",\n]\n"),
+    "repeated separator in a table key": (
+        "pyproject.toml", "[tool.pixi.pypi-dependencies]\n\"rdl--extract\" = {{ git = \"x\",\n  rev = \"{rev}\" }}\n"),
+    "name split by a backslash continuation": (
+        "pyproject.toml", "[project]\ndescription = \"\"\"rdl-\\\n  extract @ git+https://example.invalid/x@{rev}\"\"\"\n"),
+    "name split by a continuation after the separator": (
+        "pixi.toml", "[project]\ndescription = \"\"\"query-b\\\nuilder @ x@{rev}\"\"\"\n"),
+    "name split across a multi-line string": (
+        "pixi.toml", "[project]\ndescription = \"\"\"query-\nbuilder @ x@{rev}\"\"\"\n"),
 }
 
 
@@ -417,6 +427,22 @@ class UnparsedPins(unittest.TestCase):
                 doc = json.loads(r.stdout)
                 self.assertEqual([(ch["kind"], ch["path"]) for ch in doc["changes"]], [("pin_unparsed", path)])
                 self.assertRegex(doc["changes"][0]["to"], "^[0-9a-f]{40}$")
+
+    def test_a_normalised_name_on_a_key_line_is_read_as_a_pin(self):
+        for key in ("rdl_extract", "RDL.Extract", "rdl--extract"):
+            with self.subTest(key=key):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                c = Child(tmp.name, pinned=False)
+                text = '[tool.pixi.pypi-dependencies]\n"%s" = {{ git = "x", rev = "{rev}" }}\n' % key
+                c.write("pyproject.toml", text.format(rev="v1"))
+                c.commit("pin")
+                c.run_commit = c.head()
+                c.write("pyproject.toml", text.format(rev="v9"))
+                c.commit("move")
+                r = c.environment()
+                self.assertEqual(r.returncode, 12, r.stderr)
+                self.assertEqual([ch["kind"] for ch in json.loads(r.stdout)["changes"]], ["runtime_pin"])
 
     def test_an_unchanged_manifest_with_an_unreadable_form_does_not_hold(self):
         for name in UNPARSED_FORMS:
@@ -494,6 +520,33 @@ class AnswersForms(unittest.TestCase):
         self.c.run_commit = self.c.head()
         self.c.write("README.md", "docs\n")
         self.c.commit("docs")
+        self.assertEqual(self.verdict(0)["status"], "unchanged")
+
+    def test_an_unreadable_key_form_holds_when_the_file_changes(self):
+        forms = (
+            '"{key}": {rev}\n',
+            "'{key}': {rev}\n",
+            "{key} : {rev}\n",
+            "{{{key}: {rev}}}\n",
+            "extra:\n  {key}: {rev}\n",
+            "  {key}: {rev}\n",
+            "{key}: first\n  {rev}\n",
+            "{key}: first\n    {rev}\nother: x\n",
+        )
+        for form in forms:
+            for key in ("runtime_ref", "framework_ref"):
+                with self.subTest(form=form, key=key):
+                    self.answers(form.format(key=key, rev="v1"))
+                    self.c.run_commit = self.c.head()
+                    self.answers(form.format(key=key, rev="v9"))
+                    doc = self.verdict(12)
+                    self.assertIn(("answers_unparsed", ".copier-answers.yml"),
+                                  [(ch["kind"], ch["path"]) for ch in doc["changes"]])
+
+    def test_a_comment_that_names_a_key_and_a_plain_key_line_are_readable(self):
+        self.answers("# runtime_ref: v1\nruntime_ref: v1\nproject_slug: x\n")
+        self.c.run_commit = self.c.head()
+        self.answers("# runtime_ref: v2 changed comment\nruntime_ref: v1\nproject_slug: x\n")
         self.assertEqual(self.verdict(0)["status"], "unchanged")
 
 
