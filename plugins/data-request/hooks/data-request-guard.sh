@@ -503,7 +503,11 @@ case "$rel" in
     command -v jq >/dev/null 2>&1 || decide deny "Release records are validated with jq, which is not installed. Install jq (>= 1.6) before writing $rel."
     content="$(field .tool_input.content)"
     # The check compares each cited review revision with the current records of this record's own project (#589).
-    out="$(printf '%s' "$content" | SQLREVIEW_ROOT="${abs%/.sqlreview/*}" bash "$(dirname "$checker")/release.sh" check --stdin 2>&1)" ||
+    # The root is the part before the FIRST /.sqlreview/, so a nested .sqlreview segment cannot move it.
+    release_root="${abs%%/.sqlreview/*}"
+    [ -d "$release_root/.sqlreview" ] ||
+      decide deny "$rel has no project root: $release_root has no .sqlreview directory, so release.sh cannot compare the claims with the reviews. Write the record under the project that holds .sqlreview/reviews/."
+    out="$(printf '%s' "$content" | SQLREVIEW_ROOT="$release_root" bash "$(dirname "$checker")/release.sh" check --stdin 2>&1)" ||
       decide deny "$rel rejected by release.sh check: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//'). Put each claim to the analyst via AskUserQuestion and record decided_by and decided_at only from an answered question; keep status draft while any claim is pending or any question is open."
     expected_tag="${rel#releases/}"; expected_tag="${expected_tag%/*}"
     printf '%s' "$content" | jq -e --arg t "$expected_tag" '.tag == $t' >/dev/null ||

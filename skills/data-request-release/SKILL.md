@@ -356,10 +356,16 @@ the finding: only the claim's own source counts. A rejected claim can keep its o
 A review or scope file that cannot be read as a plain file with a whole-number revision is not
 skipped. It is a violation of an approved record (`has a current record that cannot be read`) and a
 `held:` line for a draft. If `check` cannot read the current revisions at all, an approved record
-fails. Three `note:` lines mean that nothing was compared for that source. One names a source that
-has no current record here. One says that the check ran outside a `.sqlreview` project: say that
-the revisions were not compared. The third says that the record commit is not in this clone, so the
-working-tree reviews were used.
+fails. An approved record with a resolvable commit reads the review files committed at that commit.
+A cited review or scope with no record at that commit is a violation: `approved: <claim>: review
+<slug> has no record at the record commit`. Commit the reviews before approval. A draft keeps a
+`note:` line for such a slug. Four `note:` lines mean that nothing was compared for that source.
+One names a source that has no current record here. One says that the check ran outside a
+`.sqlreview` project: say that the revisions were not compared. One says that the current review
+revisions could not be read, so claim revisions are not compared. One says that the record commit
+is not in this clone, so the working-tree reviews were compared. A fifth `note:` line says that the record
+commit is not an ancestor of `HEAD`, so it may come from another branch. That line does not fail
+the check, but ask the analyst which branch holds the reviews.
 
 When a record already exists for the tag, run `check` on it at step 0, before you reuse any claim.
 

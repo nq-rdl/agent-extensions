@@ -250,6 +250,84 @@ class StaleClaims(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("note: C2: review sql__v1__other has no current record here", r.stderr)
 
+    def test_an_approved_record_citing_a_review_absent_at_its_commit_fails(self):
+        # The "draft sql" commit holds no reviews at all.
+        r = self.check(record(commit=self.p.review_commit))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn(f"approved: C1: review {SLUG} has no record at the record commit", r.stdout)
+        self.assertNotIn("note: C1", r.stderr)
+    def test_an_approved_record_citing_another_missing_slug_fails(self):
+        doc = record(commit=self.base)
+        doc["claims"][1]["sources"] = [{"kind": "scope", "slug": "sql__v1__other", "item": "A1", "revision": 1}]
+        r = self.check(doc)
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("approved: C2: scope sql__v1__other has no record at the record commit", r.stdout)
+
+    def test_a_record_commit_that_is_not_an_ancestor_of_head_is_noted(self):
+        git(self.p.root, "checkout", "-q", "-b", "side")
+        self.p.write("side.txt", "x")
+        self.p.commit("side work")
+        side = git(self.p.root, "rev-parse", "HEAD")
+        git(self.p.root, "checkout", "-q", "main")
+        r = self.check(record(commit=side))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("note: the record commit is not an ancestor of HEAD", r.stderr)
+        r = self.check(record(commit=self.base))
+        self.assertNotIn("ancestor", r.stderr)
+
+    def test_a_newer_approved_citation_says_to_commit_the_reviews_first(self):
+        doc = record(commit=self.base)
+        doc["claims"][0]["sources"][0]["revision"] = 5
+        doc["evidence"][0]["revision"] = 5
+        r = self.check(doc)
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("is newer than the current revision 2 (the record is compared with the reviews committed at its commit, so commit the reviews before approval)", r.stdout)
+        doc["status"] = "draft"
+        r = self.check(doc)
+        self.assertIn("same branch", r.stderr)
+
+    def test_check_from_an_unrelated_cwd_takes_the_root_from_the_path(self):
+        self.publish_revision_3()
+        self.p.write(RECORD, json.dumps(record(commit=self.head)))
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run(RELEASE, ["check", str(self.p.root / RECORD)], tmp)
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+            self.assertIn("older than the current revision 3", r.stdout)
+            r = run(RELEASE, ["check", str(self.p.root / RECORD)], tmp, env={"SQLREVIEW_ROOT": tmp})
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+            r = run(RELEASE, ["render", str(self.p.root / RECORD)], tmp)
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+
+    def test_check_from_another_project_uses_the_record_project(self):
+        self.publish_revision_3()
+        self.p.write(RECORD, json.dumps(record(commit=self.head)))
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Project(tmp)
+            r = run(RELEASE, ["check", str(self.p.root / RECORD)], other.root)
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+
+    def guard_raw(self, path, doc):
+        event = {"tool_name": "Write", "cwd": str(self.p.root),
+                 "tool_input": {"file_path": str(path), "content": json.dumps(doc)}}
+        r = subprocess.run(["bash", str(GUARD)], input=json.dumps(event), text=True, capture_output=True,
+                           env=clean_env(), timeout=60, cwd="/")
+        out = json.loads(r.stdout)["hookSpecificOutput"]
+        return out["permissionDecision"], out["permissionDecisionReason"]
+
+    def test_the_guard_uses_the_first_sqlreview_segment_for_a_nested_path(self):
+        self.publish_revision_3()
+        nested = self.p.root / ".sqlreview/releases/x/.sqlreview/releases/v1.0.0/release.json"
+        decision, reason = self.guard_raw(nested, record(commit=self.head))
+        self.assertEqual(decision, "deny")
+        self.assertIn("older than the current revision 3", reason)
+
+    def test_the_guard_denies_when_the_derived_root_has_no_sqlreview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".sqlreview/releases/v1.0.0/release.json"
+            decision, reason = self.guard_raw(path, record(status="draft"))
+            self.assertEqual(decision, "deny")
+            self.assertIn("no .sqlreview directory", reason)
+
     def guard(self, doc):
         event = {"tool_name": "Write", "cwd": str(self.p.root),
                  "tool_input": {"file_path": str(self.p.root / RECORD), "content": json.dumps(doc)}}

@@ -218,11 +218,20 @@ def stale_sources($cur):
          hint: "re-derive or reword the claim"}
       else
         {msg: "\($cid): \(.kind) \(.slug | safe_slug) revision \(.revision) is newer than the current revision \($now)",
-         hint: "check that the record and the reviews come from the same branch"}
+         hint: "check that the record and the reviews come from the same branch",
+         approved_hint: "the record is compared with the reviews committed at its commit, so commit the reviews before approval"}
       end
   end;
+# An approved record is compared at its own commit ($cur.at_commit). A cited slug with no record there is a violation.
+def missing_at_commit($cur):
+  if $cur == null or $cur.at_commit != true or .decision == "rejected" then empty else
+    (.id | safe_id("^C[1-9][0-9]*$")) as $cid
+    | .sources | arr | .[] | objects | select(.kind == "review" or .kind == "scope")
+    | select((.slug | str) and (.revision | type) == "number" and $cur[.kind][.slug] == null)
+    | "\($cid): \(.kind) \(.slug | safe_slug) has no record at the record commit"
+  end;
 def cur_missing($cur):
-  if $cur == null or .decision == "rejected" then empty else
+  if $cur == null or $cur.at_commit == true or .decision == "rejected" then empty else
     .id as $cid
     | .sources | arr | .[] | objects | select(.kind == "review" or .kind == "scope")
     | select((.slug | str) and (.revision | type) == "number" and $cur[.kind][.slug] == null)
@@ -259,7 +268,9 @@ def release_errors($cur):
       (.questions | arr | map(objects | .id) | group_by(.)[] | select(length > 1) | "duplicate question id \(.[0] | safe_id("^Q[1-9][0-9]*$"))"),
       (if .status != "approved" then empty else
          (.claims | arr | .[] | objects | select(.decision == "pending") | "approved: \(.id | safe_id("^C[1-9][0-9]*$")) is pending"),
-         (.claims | arr | .[] | objects | stale_sources($cur) | "approved: \(.msg)"),
+         (.claims | arr | .[] | objects | stale_sources($cur)
+            | "approved: \(.msg)\(if .approved_hint then " (" + .approved_hint + ")" else "" end)"),
+         (.claims | arr | .[] | objects | missing_at_commit($cur) | "approved: \(.)"),
          (.questions | arr | .[] | objects | select(.resolution == null) | "approved: \(.id | safe_id("^Q[1-9][0-9]*$")) is unresolved"),
          (((.criteria | type) == "object") as $itemised
           | ("summary", "assumptions") as $s
@@ -317,7 +328,7 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
 # whose commit is not in this clone, read the working tree (the newest records). $1 is the record file. $2 "quiet"
 # prints no note. Prints null with a note outside a project (status 0), and null with status 1 when the map fails.
 rl_current_revisions() {
-  local root commit="" out='{"review":{},"scope":{}}' quiet="${2:-}"
+  local root commit="" crc=0 out='{"review":{},"scope":{},"at_commit":false}' quiet="${2:-}"
   root="$(sr_find_root 2>/dev/null)" || {
     [ "$quiet" = quiet ] || printf 'note: not in a .sqlreview project, so claim revisions are not compared\n' >&2
     printf 'null'; return 0
@@ -326,7 +337,10 @@ rl_current_revisions() {
   case "$commit" in ""|*[!0-9a-f]*) commit="" ;; esac
   if [ -n "$commit" ]; then
     if command -v git >/dev/null 2>&1 && commit="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)"; then
-      :
+      out='{"review":{},"scope":{},"at_commit":true}'
+      git -C "$root" merge-base --is-ancestor "$commit" HEAD 2>/dev/null || crc=$?
+      # Status 1 means not an ancestor. Other statuses (no HEAD yet) say nothing useful.
+      [ "${crc:-0}" -ne 1 ] || [ "$quiet" = quiet ] || printf 'note: the record commit is not an ancestor of HEAD, so it may come from another branch\n' >&2
     else
       [ "$quiet" = quiet ] || printf 'note: the record commit is not in this clone, so claims are compared with the working-tree reviews\n' >&2
       commit=""
@@ -409,6 +423,19 @@ rl_check_file() {
   return 4
 }
 
+# A record file under <root>/.sqlreview/releases/<tag>/release.json is compared with the reviews of that project,
+# whatever the cwd. The root is the part before the FIRST /.sqlreview/ and must hold a .sqlreview directory.
+# It replaces SQLREVIEW_ROOT, which would otherwise point at another project. Other paths change nothing.
+rl_root_from_path() { # <record file>
+  local abs root rest
+  abs="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)/$(basename "$1")" || return 0
+  case "$abs" in */.sqlreview/releases/*/release.json) ;; *) return 0 ;; esac
+  root="${abs%%/.sqlreview/*}"; rest="${abs#"$root"/.sqlreview/}"
+  case "$rest" in releases/*/release.json) ;; *) return 0 ;; esac
+  [ -n "$root" ] && [ -d "$root/$SR_DIR" ] || return 0
+  SQLREVIEW_ROOT="$root"; export SQLREVIEW_ROOT
+}
+
 cmd_check() {
   sr_need_jq
   local f tmp rc
@@ -421,6 +448,7 @@ cmd_check() {
     "") usage ;;
     *) [ $# -eq 1 ] || usage
       f="$1"; [ -f "$f" ] || sr_die 2 "no such file: $f"
+      rl_root_from_path "$f"
       rl_check_file "$f"; rc=$? ;;
   esac
   [ "$rc" -eq 0 ] && printf 'ok\n'
@@ -431,6 +459,7 @@ cmd_render() {
   sr_need_jq
   [ $# -eq 1 ] || usage
   [ -f "$1" ] || sr_die 2 "no such file: $1"
+  rl_root_from_path "$1"
   local errs
   errs="$(rl_check_file "$1")" || { printf '%s\n' "$errs" >&2; exit 4; }
   local cur
