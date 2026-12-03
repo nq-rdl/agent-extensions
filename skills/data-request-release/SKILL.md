@@ -347,11 +347,14 @@ fetch the commit, then check again. If git is not installed, `check` says that g
 `check` never falls back to the working tree for an approved record. The reviews are read from the
 commit, not the working tree, so commit the reviews before approval.
 
-When you approve a record, the guard also requires `commit` to be the release candidate `HEAD`. The
-guard applies the same HEAD rule to any write that changes the `commit` or `claims` of a record that
-is already approved. A write that keeps both unchanged keeps only the ancestor rule. A release
-branch must keep the record commit in the history of the branch where `check` runs. A squash merge
-or a rebase removes that commit from the history, and then `check` fails.
+When you approve a record, the guard also checks `commit`. It must be `HEAD`, the commit of the
+record's own tag when that tag already exists (`refs/tags/<tag>`), or the tip of a remote-tracking
+branch. This lets you approve the ref that evidence read, such as a tag followed by a docs-only
+commit, without a checkout. An older commit that none of these names is refused, because it could
+hide a stale claim. The guard applies the same rule to any write that changes the `commit` or `claims`
+of a record that is already approved. A write that keeps both unchanged keeps only the ancestor rule.
+A release branch must keep the record commit in the history of the branch where `check` runs. A
+squash merge or a rebase removes that commit from the history, and then `check` fails.
 
 A claim that cites an older revision describes the old review. In a draft, `check` prints
 `held: <claim>: review <slug> revision <n> is older than the current revision <m>; re-derive or

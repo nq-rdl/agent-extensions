@@ -396,6 +396,65 @@ class StaleClaims(unittest.TestCase):
         doc["evidence"][0]["revision"] = 3
         self.assertEqual(self.guard(doc)[0], "allow")
 
+    def current_record(self, commit, **over):
+        doc = record(commit=commit, **over)
+        doc["claims"][0]["sources"][0]["revision"] = 3
+        doc["evidence"][0]["revision"] = 3
+        return doc
+
+    def tag_revision_3_then_commit_docs(self, tag="v1.0.0"):
+        self.publish_revision_3()
+        git(self.p.root, "tag", tag)
+        self.tagged = self.head
+        self.p.write("docs/notes.md", "A docs-only change after the tag.")
+        self.p.commit("docs only")
+        self.docs_head = git(self.p.root, "rev-parse", "HEAD")
+        self.assertNotEqual(self.docs_head, self.tagged)
+
+    def test_the_guard_allows_approval_at_the_commit_of_the_records_own_existing_tag(self):
+        self.tag_revision_3_then_commit_docs()
+        doc = self.current_record(self.tagged)
+        # The guard runs first: check writes the record, and an approved file on disk would take the ancestor rule.
+        self.assertEqual(self.guard(doc)[0], "allow")
+        r = self.check(doc)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok", r.stdout)
+
+    def test_the_guard_allows_a_new_claim_set_at_the_tag_commit_when_the_file_is_approved(self):
+        self.tag_revision_3_then_commit_docs()
+        self.p.write(RECORD, json.dumps(self.current_record(self.tagged)))
+        doc = self.current_record(self.tagged)
+        doc["claims"][1]["final"] = "Age is the age in years on the day of arrival."
+        self.assertEqual(self.guard(doc)[0], "allow")
+
+    def test_the_guard_denies_an_older_commit_that_is_no_tag_and_not_head(self):
+        self.tag_revision_3_then_commit_docs()
+        decision, reason = self.guard(record(commit=self.base))
+        self.assertEqual(decision, "deny")
+        self.assertIn("release candidate HEAD", reason)
+
+    def test_the_guard_denies_a_tag_commit_when_the_commit_field_names_another_commit(self):
+        self.tag_revision_3_then_commit_docs()
+        decision, reason = self.guard(record(commit=self.base))
+        self.assertEqual(decision, "deny")
+        self.assertIn(self.docs_head, reason)
+        self.assertIn(self.tagged, reason)
+
+    def test_the_guard_denies_the_commit_of_a_tag_that_is_not_the_records_tag(self):
+        self.tag_revision_3_then_commit_docs(tag="v0.9.0")
+        decision, reason = self.guard(self.current_record(self.tagged))
+        self.assertEqual(decision, "deny")
+        self.assertIn("release candidate HEAD", reason)
+
+    def test_the_guard_allows_the_tip_of_a_remote_tracking_branch(self):
+        self.publish_revision_3()
+        git(self.p.root, "update-ref", "refs/remotes/origin/release", self.head)
+        self.p.write("docs/notes.md", "A docs-only change after the fetch.")
+        self.p.commit("docs only")
+        self.assertEqual(self.guard(self.current_record(self.head))[0], "allow")
+        git(self.p.root, "update-ref", "refs/remotes/origin/release", self.base)
+        self.assertEqual(self.guard(self.current_record(self.head))[0], "deny")
+
     def test_the_guard_keeps_the_ancestor_rule_for_a_record_already_approved_on_disk(self):
         self.p.write(RECORD, json.dumps(record(commit=self.base)))
         self.publish_revision_3()
