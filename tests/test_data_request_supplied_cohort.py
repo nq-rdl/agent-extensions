@@ -788,6 +788,40 @@ class GuardBudget(unittest.TestCase):
                 self.assertEqual(len(limits), 3)
                 self.assertEqual(max(limits), 7)
 
+    def _writer_dies_before_the_end_marker(self, entries):
+        # A stub timeout lists the given entries and then kills the process that runs it (the bounded_find
+        # subshell), so the pipe closes without the :end record. The reader sees a plain end of file, which is what
+        # an old Bash returns for a read timeout too. The guard must not call that a finished walk.
+        lines = "".join(f'printf \'%s\\0\' "$3/{e}"\n' for e in entries)
+        self._script("timeout", f'if [ "$2" = true ]; then exit 0; fi\n{lines}kill -KILL $PPID\nexit 0\n')
+        self._script("find", "exit 0\n")
+
+    def test_a_walk_that_ends_without_the_end_marker_is_denied(self):
+        self._writer_dies_before_the_end_marker(["src/pkg/a.py"])
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                decision, reason = self.search(tool=tool, env=self._env("3"))
+                self.assertEqual(decision, "deny")
+                self.assertIn("narrower path inside the project", reason)
+
+    def test_a_depth_7_check_that_ends_without_the_end_marker_is_denied_for_time(self):
+        self._writer_dies_before_the_end_marker([])
+        for tool, key in (("Grep", "glob"), ("Glob", "pattern")):
+            with self.subTest(tool=tool):
+                tool_input = {"path": "src", key: "**/*"}
+                if tool == "Grep":
+                    tool_input["pattern"] = "x"
+                event = {"tool_name": tool, "cwd": str(self.root), "tool_input": tool_input}
+                decision, reason = decide(event, self._env("3"))
+                self.assertEqual(decision, "deny")
+                self.assertIn("did not finish inside its time budget", reason)
+
+    def test_a_walk_with_the_end_marker_and_nothing_else_is_allowed(self):
+        self._script("find", "exit 0\n")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.search(tool=tool, env=self._env("3")), ("allow", ""))
+
     def test_a_half_record_at_the_end_of_the_list_is_not_a_finished_walk(self):
         # find prints half a path with no NUL and exits cleanly. read returns status 1 with a non-empty entry, which
         # is not the end of the list.
