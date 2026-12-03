@@ -1521,7 +1521,11 @@ def shared_project():
     """One project for tests that only need a project to exist: an approved record is checked inside one (#570)."""
     if not _SHARED:
         tmp = tempfile.TemporaryDirectory()
-        _SHARED.append((tmp, Project(tmp.name)))
+        project = Project(tmp.name)
+        # The default record cites the scope at revision 2, and an approved record is compared at its commit (#589).
+        CriteriaProject.scope(project, None, revision=2)
+        project.commit("scope")
+        _SHARED.append((tmp, project))
     return _SHARED[0][1]
 
 
