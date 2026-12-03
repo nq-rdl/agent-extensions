@@ -870,6 +870,80 @@ class GuardBudget(unittest.TestCase):
                 self.assertIn("did not finish inside its time budget", reason)
 
 
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class GuardUnreadable(unittest.TestCase):
+    """A root walk that find could not fully read is not a finished walk. find exits 1 when it cannot read a
+    subdirectory and continues with the rest, so an unread subtree could hold data/00_raw. The guard must refuse."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.top = Path(self._tmp.name).resolve()
+        self.root = self.top / "proj"
+        for d in ("src/pkg", "skills", "locked/data/00_raw"):
+            (self.root / d).mkdir(parents=True)
+        (self.root / "locked" / "data" / "00_raw" / "sample_cohort.csv").write_text("study_id\nZZTEST-001\n")
+        (self.root / "src" / "pkg" / "a.py").write_text("x = 1\n")
+        self.stubs = self.top / "stubs"
+        self.stubs.mkdir()
+
+    def _lock(self):
+        locked = self.root / "locked"
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)  # runs before the directory cleanup, which needs to read it
+
+    def _script(self, name, body):
+        path = self.stubs / name
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+
+    def _env(self):
+        return {"SQLREVIEW_GUARD_BUDGET": "3", "PATH": f"{self.stubs}:{os.environ['PATH']}"}
+
+    def _event(self, tool, path=".", pattern="*.py"):
+        if tool == "Glob":
+            tool_input = {"path": path, "pattern": pattern}
+        else:
+            tool_input = {"path": path, "pattern": "x", "glob": pattern}
+        return {"tool_name": tool, "cwd": str(self.root), "tool_input": tool_input}
+
+    def _assert_walk_error(self, verdict):
+        decision, reason = verdict
+        self.assertEqual(decision, "deny")
+        self.assertIn("could not read every directory", reason)
+        self.assertIn("narrower path inside the project", reason)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory without read permission")
+    def test_a_root_walk_with_an_unreadable_subdirectory_is_denied(self):
+        self._lock()
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self._assert_walk_error(decide(self._event(tool)))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory without read permission")
+    def test_a_readable_path_inside_the_project_still_passes(self):
+        self._lock()
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(decide(self._event(tool, path="src")), ("allow", ""))
+
+    def test_any_nonzero_find_status_below_the_timeout_codes_is_an_unfinished_walk(self):
+        # A stub find lists nothing and exits with an error status. This runs as root too.
+        for status in (1, 2, 123):
+            self._script("find", f"exit {status}\n")
+            for tool in ("Grep", "Glob"):
+                with self.subTest(status=status, tool=tool):
+                    self._assert_walk_error(decide(self._event(tool, path="src"), self._env()))
+
+    def test_a_depth_7_check_that_find_could_not_finish_is_denied(self):
+        # The first walk finishes cleanly. Only the depth-7 check for a wildcard-only glob gets an error status.
+        real_find = shutil.which("find")
+        self._script("find", f'case "$*" in *-mindepth*) exit 1 ;; esac\nexec "{real_find}" "$@"\n')
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self._assert_walk_error(decide(self._event(tool, path="src", pattern="**/*"), self._env()))
+
+
 class Wiring(unittest.TestCase):
     def test_hooks_json_routes_read_to_the_guard(self):
         for root in (REPO / "hooks" / "data-request", REPO / "plugins" / "data-request" / "hooks"):  # Codex has no Read tool
