@@ -187,29 +187,46 @@ def question_errors:
 # ci_human keeps the agent list of sqlreview-ledger.jq human: a test checks that the two lists are equal.
 def ci_human: type == "string" and test("\\S") and (contains("@") | not) and (test("\\[bot\\]$") | not) and
   (ascii_downcase | IN("claude", "codex", "copilot", "github-actions", "agent") | not);
+def ci_one($w):
+  if type != "object" then "\($w): every waiver must be an object"
+  elif keys != ["at", "by", "check", "head_sha", "issue", "source"] then
+    "\($w): keys must be at, by, check, head_sha, issue and source"
+  elif any(.[]; type != "string") then "\($w): every field must be a string"
+  elif any(.[]; test("[\\t\\r\\n]")) then "\($w): no field may hold a tab or a line break"
+  else
+    (if .check | test("\\S") then empty else "\($w): check is empty" end),
+    (if .at | test("\\S") then empty else "\($w): at is empty" end),
+    (if .head_sha | test("^[0-9a-f]{40}$") then empty else "\($w): head_sha must be a full commit hash" end),
+    (if .issue | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$") then empty
+     else "\($w): issue must be owner/repo#n" end),
+    (if .by | ci_human then empty else "\($w): by must be a human login, not an agent, a bot or an email" end),
+    (if .source | test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/[1-9][0-9]*#(issuecomment-[0-9]+|pullrequestreview-[0-9]+|discussion_r[0-9]+)$")
+     then empty else "\($w): source must be a GitHub comment URL" end)
+  end;
 def ci_waiver_errors:
   if has("ci_waivers") | not then empty
   elif (.ci_waivers | type) != "array" then "ci_waivers must be an array"
   else
-    (.ci_waivers | to_entries[] | "ci_waivers[\(.key)]" as $w | .value
-     | if type != "object" then "\($w): every waiver must be an object"
-       elif keys != ["at", "by", "check", "head_sha", "issue", "source"] then
-         "\($w): keys must be at, by, check, head_sha, issue and source"
-       elif any(.[]; type != "string") then "\($w): every field must be a string"
-       elif any(.[]; test("[\\t\\r\\n]")) then "\($w): no field may hold a tab or a line break"
-       else
-         (if .check | test("\\S") then empty else "\($w): check is empty" end),
-         (if .at | test("\\S") then empty else "\($w): at is empty" end),
-         (if .head_sha | test("^[0-9a-f]{40}$") then empty else "\($w): head_sha must be a full commit hash" end),
-         (if .issue | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$") then empty
-          else "\($w): issue must be owner/repo#n" end),
-         (if .by | ci_human then empty else "\($w): by must be a human login, not an agent, a bot or an email" end),
-         (if .source | test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/[1-9][0-9]*#(issuecomment-[0-9]+|pullrequestreview-[0-9]+|discussion_r[0-9]+)$")
-          then empty else "\($w): source must be a GitHub comment URL" end)
-       end),
-    (if [.ci_waivers[] | objects | [.check, .head_sha]] | (length != (unique | length))
-     then "ci_waivers: a check and head appear twice" else empty end)
+    (.ci_waivers | to_entries | map(.key as $k | {v: .value, e: [.value | ci_one("ci_waivers[\($k)]")]})) as $rows
+    | $rows[].e[],
+      # A duplicate is looked for only among the entries that pass the shape rules.
+      (if [$rows[] | select(.e == []) | .v | [.check, .head_sha]] | (length != (unique | length))
+       then "ci_waivers: a check and head appear twice" else empty end)
   end;
+# The waivers the ledger holds at the record commit, compared with the record ($ledger is the validated store).
+# Each ci_waivers entry must be one of the gate_waivers of the ledger, and every waiver of a hand-off head must be named.
+def ci_ident: {check, head_sha, issue, by, at, source};
+def ci_ledger_errors($ledger):
+  ([$ledger.entries[] | (.gate_waivers // [])[] | ci_ident]) as $known
+  | ((.ci_waivers | if type == "array" then . else [] end)) as $cw
+  | ([$cw[] | select(type == "object") | ci_ident]) as $named
+  | ($cw | to_entries[] | select(.value | type == "object") | select(.value | ci_ident as $x | any($known[]; . == $x) | not)
+     | "approved: ci_waivers[\(.key)]: no matching waiver in the ledger at the record commit"),
+    ($ledger.entries[] | select(.handoff | type == "object") | .handoff.head_sha as $h
+     | (.gate_waivers // [])[] | select(.head_sha == $h)
+     | select(ci_ident as $x | any($named[]; . == $x) | not)
+     | (if .check | test("[[:cntrl:]]") then "a check" else "check \(.check)" end) as $c
+     | "approved: the hand-off waived \($c), and ci_waivers does not name it");
 def release_errors:
   if type != "object" then "not a JSON object"
   else
@@ -286,14 +303,49 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
   return 4
 }
 
+# An approved record checked inside its project (same conditions as rl_itemised_without_table) is compared
+# with the ledger at its commit: every ci_waivers entry is a ledger waiver, and every waiver of the hand-off head
+# is named (#570). Prints the violations and returns 4 when found. Elsewhere only the shape rules run, and a
+# note says that the waivers were not compared.
+rl_ledger_waivers() { # <record file>
+  local commit root status led out n
+  n="$(jq -r 'select(type == "object") | (.ci_waivers | if type == "array" then length else 0 end)' "$1" 2>/dev/null)"
+  status="$(jq -r 'select(type == "object") | .status | strings' "$1" 2>/dev/null)"
+  [ "$status" = draft ] && return 0
+  commit="$(jq -r 'select(type == "object" and .status == "approved") | .commit | strings' "$1" 2>/dev/null)"
+  root=""
+  case "$commit" in ""|*[!0-9a-f]*) ;; *)
+    if command -v git >/dev/null 2>&1 && root="$(sr_find_root)"; then
+      commit="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)" || root=""
+    else root=""; fi ;;
+  esac
+  if [ -z "$root" ]; then
+    [ "${n:-0}" -gt 0 ] && printf 'note: ci_waivers were not compared with the ledger\n' >&2
+    return 0
+  fi
+  led="$(mktemp)" || return 0
+  if git -C "$root" show "$commit:./.sqlreview/ledger.json" > "$led" 2>/dev/null &&
+     jq -e --arg mode store -f "$SR_SCRIPT_DIR/sqlreview-ledger.jq" "$led" >/dev/null 2>&1; then
+    out="$(jq -r -L "$SR_SCRIPT_DIR" --slurpfile ledger "$led" "$RL_JQ"' ci_ledger_errors($ledger[0])' "$1" 2>/dev/null)"
+  elif [ "${n:-0}" -gt 0 ]; then
+    out='approved: ci_waivers cannot be checked: no valid ledger at the record commit'
+  else out=''; fi
+  rm -f -- "$led"
+  [ -z "$out" ] && return 0
+  printf '%s\n' "$out"
+  return 4
+}
+
 # Validate a record read from $1 (a file) and print its violations; returns 4 when any.
 rl_check_file() {
-  local out more
+  local out more waivers
   out="$(jq -r -L "$SR_SCRIPT_DIR" "$RL_JQ"' release_errors' "$1" 2>/dev/null)" || { printf 'not valid JSON\n'; return 4; }
   more="$(rl_itemised_without_table "$1")"
-  [ -z "$out" ] && [ -z "$more" ] && return 0
+  waivers="$(rl_ledger_waivers "$1")"
+  [ -z "$out" ] && [ -z "$more" ] && [ -z "$waivers" ] && return 0
   [ -z "$out" ] || printf '%s\n' "$out"
   [ -z "$more" ] || printf '%s\n' "$more"
+  [ -z "$waivers" ] || printf '%s\n' "$waivers"
   return 4
 }
 

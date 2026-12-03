@@ -143,19 +143,24 @@ do not silently update `answers.yaml` or convert engineer choices into analyst a
 
 An evidence item with `not_implemented: true` is not implemented by this SQL. Say so wherever the notes show it.
 
-Then read the CI waivers of the hand-off (#570). Set `TICKET` to the ticket of the request's ledger entry. Read
-the hand-off head from `bash "$S/sqlreview.sh" ledger get "$TICKET"` (`handoff.head_sha`). Then run:
+Then read the CI waivers of the hand-off (#570). Set `TICKET` to the ticket of the request's ledger entry. Run
+`bash "$S/sqlreview.sh" ledger get "$TICKET"`. The hand-off head is `handoff.head_sha` of that entry. If the entry has
+no `handoff`, there is no hand-off head, so no waiver applies. Leave `ci_waivers` out of the record and tell the
+analyst that the hand-off record is missing. Then run:
 
 ```bash
 bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row per waiver: waived or lapsed
 ```
 
-A `waived` row is a red check that a human accepted at the hand-off head. Copy each one into the
-record as `ci_waivers` (check, head_sha, issue, by, at and source, from `ledger get`). A `lapsed` row
-names another head. It does not pass the release, so do not copy it. Name each waiver to the analyst
+A `waived` row is a red check that a human accepted at the hand-off head. The row prints the check, `by`, `at` and
+source only. It does not print `issue` or `head_sha`. Take those two from the matching item of `gate_waivers` in the
+`ledger get` entry. Copy each waiver into the record as `ci_waivers` (check, head_sha, issue, by, at and source).
+A `lapsed` row names another head. It does not pass the release, so do not copy it. Name each waiver to the analyst
 with its check, `by`, date and source comment. A waiver does not accept a changed execution environment
 or missing output coverage. Those gates keep their own checks. The researcher-facing body does not show
-the waivers.
+the waivers. When `release.sh check` runs inside the project on an approved record, it compares `ci_waivers` with the
+ledger at the record commit. Each entry must match a waiver of the ledger, and every waiver of the hand-off head must
+be named.
 
 A claim that needs a missing manifest, schema or validation result is a question, not a fact.
 Say which source is missing.
