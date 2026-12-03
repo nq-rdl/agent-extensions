@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: release.sh check no longer falls back to the working-tree ledger when the record commit is missing (#570)'
+time: 2026-12-03T18:00:02Z

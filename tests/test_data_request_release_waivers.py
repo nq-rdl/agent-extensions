@@ -190,11 +190,16 @@ class LedgerCrossCheck(unittest.TestCase):
         self.assertEqual(code, 4, out)
         self.assertIn("approved: ci_waivers cannot be checked: no valid ledger at the record commit", out)
 
-    def test_an_invalid_ledger_with_waivers_is_refused(self):
-        self.commit_ledger([{"ticket": LEDGER_ISSUE}])
-        code, out = self.check([self.named()])
-        self.assertEqual(code, 4, out)
-        self.assertIn("ci_waivers cannot be checked: no valid ledger at the record commit", out)
+    def test_an_invalid_ledger_is_refused_even_without_waivers(self):
+        message = "approved: the ledger at the record commit is not valid, so ci_waivers cannot be checked"
+        for text in (json.dumps({"schemaVersion": 1, "entries": [{"ticket": LEDGER_ISSUE}]}), "{not json"):
+            self.project.write(".sqlreview/ledger.json", text)
+            self.project.commit("ledger")
+            for waivers in (None, [], [self.named()]):
+                with self.subTest(text=text[:12], waivers=waivers):
+                    code, out = self.check(waivers)
+                    self.assertEqual(code, 4, out)
+                    self.assertIn(message, out)
 
     def test_no_ledger_and_no_waivers_is_valid(self):
         for waivers in (None, []):
@@ -202,31 +207,22 @@ class LedgerCrossCheck(unittest.TestCase):
                 code, out = self.check(waivers)
                 self.assertEqual(code, 0, out)
 
-    def test_an_unresolvable_commit_compares_with_the_working_tree_ledger(self):
+    def test_an_unresolvable_commit_is_refused_and_the_working_tree_ledger_is_not_used(self):
         missing = "d" * 40
         self.project.write(".sqlreview/ledger.json", json.dumps(
-            {"schemaVersion": 1, "entries": [ledger_entry([ledger_waiver(), ledger_waiver(check="Lint")])]}))
-        code, out = self.check([self.named()], commit=missing)
-        self.assertEqual(code, 4, out)
-        self.assertIn("the hand-off waived check Lint, and ci_waivers does not name it", out)
-        self.assertIn("note: the record commit is not in this clone, so the working-tree ledger was used", out)
-        code, out = self.check([self.named(), self.named(check="Lint")], commit=missing)
-        self.assertEqual(code, 0, out)
-        self.assertIn("working-tree ledger was used", out)
-
-    def test_an_unresolvable_commit_refuses_a_fabricated_waiver(self):
-        self.project.write(".sqlreview/ledger.json", json.dumps(
             {"schemaVersion": 1, "entries": [ledger_entry([ledger_waiver()])]}))
-        code, out = self.check([self.named(by="other-login")], commit="d" * 40)
-        self.assertEqual(code, 4, out)
-        self.assertIn("approved: ci_waivers[0]: no matching waiver in the ledger at the record commit", out)
+        for waivers in (None, [], [self.named()]):
+            with self.subTest(waivers=waivers):
+                code, out = self.check(waivers, commit=missing)
+                self.assertEqual(code, 4, out)
+                self.assertIn("approved: the record commit is not in this clone, so ci_waivers cannot be checked", out)
+                self.assertIn("git fetch --unshallow", out)
+                self.assertNotIn("working-tree ledger", out)
 
-    def test_an_unresolvable_commit_without_a_ledger_refuses_waivers(self):
-        code, out = self.check([self.named()], commit="d" * 40)
-        self.assertEqual(code, 4, out)
-        self.assertIn("approved: ci_waivers cannot be checked: no valid ledger at the record commit", out)
+    def test_an_unresolvable_commit_without_a_ledger_is_refused(self):
         code, out = self.check(commit="d" * 40)
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 4, out)
+        self.assertIn("the record commit is not in this clone", out)
 
     def test_a_failing_comparison_fails_closed(self):
         self.commit_ledger([ledger_entry([ledger_waiver()])])
@@ -261,6 +257,55 @@ class LedgerCrossCheck(unittest.TestCase):
         self.commit_ledger([ledger_entry([ledger_waiver()])])
         code, out = self.check([self.named()])
         self.assertEqual(code, 0, out)
+
+    def test_an_unknown_ticket_is_refused_when_the_ledger_holds_waivers(self):
+        message = "approved: the record ticket is not in the ledger"
+        unknown = "example-org/other-repo#99"
+        self.commit_ledger([ledger_entry([ledger_waiver()])])
+        for waivers in (None, [], [self.named()]):
+            with self.subTest(single=True, waivers=waivers):
+                code, out = self.check(waivers, ticket=unknown)
+                self.assertEqual(code, 4, out)
+                self.assertIn(message, out)
+        other = "example-org/other-repo#8"
+        self.commit_ledger([ledger_entry([ledger_waiver()]), ledger_entry([], ticket=other)])
+        code, out = self.check(ticket=unknown)
+        self.assertEqual(code, 4, out)
+        self.assertIn(message, out)
+        # The ticket of the waiver-free entry is fine, because that entry holds no waivers.
+        code, out = self.check(ticket=other)
+        self.assertEqual(code, 0, out)
+        # A waiver named under the waiver-free entry matches nothing in it.
+        code, out = self.check([self.named()], ticket=other)
+        self.assertEqual(code, 4, out)
+        self.assertIn("ci_waivers[0]: no matching waiver in the ledger", out)
+
+    def test_an_unknown_ticket_needs_no_comparison_when_nothing_is_waived(self):
+        self.commit_ledger([ledger_entry([])])
+        code, out = self.check(ticket="example-org/other-repo#99")
+        self.assertEqual(code, 0, out)
+
+    def test_a_waiver_at_another_head_is_not_accepted(self):
+        other_head = "c" * 40
+        self.commit_ledger([ledger_entry([ledger_waiver(), ledger_waiver(head_sha=other_head)])])
+        code, out = self.check([self.named(), self.named(head_sha=other_head)])
+        self.assertEqual(code, 4, out)
+        self.assertIn("approved: ci_waivers[1]: not a waiver at the hand-off head", out)
+        self.assertNotIn("ci_waivers[0]", out)
+        self.assertNotIn("does not name it", out)
+
+    def test_the_root_comes_from_the_record_path(self):
+        self.commit_ledger([ledger_entry([ledger_waiver(), ledger_waiver(check="Lint")])])
+        rel = ".sqlreview/releases/v1.0.0/release.json"
+        doc = record(commit=git(self.project.root, "rev-parse", "HEAD"), ci_waivers=[self.named()])
+        self.project.write(rel, json.dumps(doc))
+        parent = Path(self.project.root).parent
+        r = run(RELEASE, ["check", str(Path(self.project.root).name) + "/" + rel], parent)
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("the hand-off waived check Lint, and ci_waivers does not name it", r.stdout)
+        r = run(RELEASE, ["check", str(Path(self.project.root) / rel)], parent,
+                env={"SQLREVIEW_ROOT": str(parent)})
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
 
     def test_several_entries_need_a_ticket_when_a_comparison_is_needed(self):
         other = "example-org/other-repo#8"

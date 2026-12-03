@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: release.sh check accepts only ci_waivers that are ledger waivers at the hand-off head (#570)'
+time: 2026-12-03T18:00:05Z
