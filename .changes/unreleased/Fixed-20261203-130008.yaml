@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: a dotted pin such as query-builder.rev now holds the environment, and a bare name or task table does not'
+time: 2026-12-03T13:00:08.000000000Z

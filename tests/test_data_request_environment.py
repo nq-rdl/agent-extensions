@@ -636,18 +636,129 @@ class TrailingComments(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["changes"], [])
 
-    def test_a_hash_inside_a_value_or_a_quoted_comment_is_not_stripped(self):
-        self.c.write(".copier-answers.yml", ANSWERS.format(runtime="v0.5.11 # it's new", framework="v0.10.0"))
-        self.c.commit("quoted comment")
+    def test_a_hash_inside_a_quoted_value_or_without_a_space_is_not_stripped(self):
+        for value in ("'v0.5.11 # new'", "v0.5.11#new"):
+            with self.subTest(value=value):
+                self.c.write(".copier-answers.yml", ANSWERS.format(runtime=value, framework="v0.10.0"))
+                self.c.commit("hash in value")
+                r = self.c.environment()
+                self.assertEqual(r.returncode, 12, r.stderr)
+                self.assertEqual([ch["kind"] for ch in json.loads(r.stdout)["changes"]], ["runtime_ref"])
+
+    def test_a_comment_with_an_apostrophe_is_stripped_from_an_answer_and_a_pin(self):
+        self.c.write(".copier-answers.yml", ANSWERS.format(runtime="v0.5.11 # it's the tested one", framework="v0.10.0"))
+        self.c.write("pyproject.toml", PYPROJECT.format(runtime="v0.5.11", framework="v0.10.0").replace(
+            'subdirectory = "packages/rdl-extract" }', 'subdirectory = "packages/rdl-extract" } # it\'s tested'))
+        self.c.commit("apostrophe comments")
         r = self.c.environment()
-        self.assertEqual(r.returncode, 12, r.stderr)
-        self.assertEqual([ch["kind"] for ch in json.loads(r.stdout)["changes"]], ["runtime_ref"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["changes"], [])
 
     def test_a_changed_rev_still_holds_when_a_comment_follows(self):
         self.c.write("pyproject.toml", PYPROJECT.format(runtime="v0.5.12", framework="v0.10.0").replace(
             'subdirectory = "packages/rdl-extract" }', 'subdirectory = "packages/rdl-extract" } # moved'))
         self.c.commit("move")
         self.assertEqual(self.c.environment().returncode, 12)
+
+
+DOTTED_PINS = {
+    "dotted rev": 'query-builder.rev = "{rev}"\n',
+    "underscore name": 'query_builder.rev = "{rev}"\n',
+    "spaces around the dot": 'query-builder . rev = "{rev}"\n',
+    "dotted git": 'query-builder.git = "{rev}"\n',
+    "rdl-extract rev": 'rdl-extract.rev = "{rev}"\n',
+    "quoted name": '"rdl-extract".rev = "{rev}"\n',
+    "full dotted path": 'tool.pixi.pypi-dependencies.rdl-extract.rev = "{rev}"\n',
+}
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class DottedKeysAndBareNames(unittest.TestCase):
+    """Review of #602: dotted keys on a package name are never ignored, and a bare name is not a pin."""
+
+    def child(self, body, rev="v1"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c = Child(tmp.name, pinned=False)
+        if body is not None:
+            c.write("pixi.toml", body.format(rev=rev))
+        c.commit("start")
+        c.run_commit = c.head()
+        return c
+
+    def test_a_changed_dotted_key_holds_with_and_without_a_header(self):
+        for name, line in DOTTED_PINS.items():
+            for head in ("", "[pypi-dependencies]\n"):
+                with self.subTest(form=name, header=head):
+                    c = self.child(head + line)
+                    c.write("pixi.toml", (head + line).format(rev="v9"))
+                    c.commit("move")
+                    r = c.environment()
+                    self.assertEqual(r.returncode, 12, r.stderr)
+
+    def test_an_unchanged_dotted_key_does_not_hold(self):
+        c = self.child('[workspace]\nname = "x"\n[pypi-dependencies]\nquery-builder.rev = "{rev}"\n')
+        c.write("README.md", "docs\n")
+        c.commit("docs")
+        self.assertEqual(c.environment().returncode, 0)
+
+    UNRELATED = (
+        '[workspace]\nname = "{rev}"\nkeywords = ["rdl-extract", "query-builder"]\n'
+        '[tasks]\nrun = {{ cmd = ["rdl-extract", "run"], depends-on = ["rdl-extract"] }}\n'
+        '[environments]\nextract = ["rdl-extract"]\n'
+        '[project.optional-dependencies]\nextras = ["rdl-extract"]\n'
+    )
+
+    def test_a_bare_name_in_a_list_is_neither_a_pin_nor_unreadable(self):
+        c = self.child(self.UNRELATED)
+        c.write("pixi.toml", self.UNRELATED.format(rev="v2"))
+        c.commit("edit an unrelated key")
+        r = c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["changes"], [])
+
+    def test_a_specifier_after_the_name_makes_it_a_pin(self):
+        body = '[project]\nname = "x"\ndependencies = [\n  "rdl-extract @ git+https://example.invalid/x@{rev}",\n]\n'
+        c = self.child(body)
+        c.write("pixi.toml", body.format(rev="v2"))
+        c.commit("move")
+        self.assertEqual(c.environment().returncode, 12)
+
+    def test_each_specifier_form_is_a_pin(self):
+        for spec in ("==1", ">=1", "<=1", "~=1", "!=1", "<2", ">0", "===1", "[extra]", " ; python_version>'3'", " (>=1)"):
+            with self.subTest(spec=spec):
+                body = '[project]\ndependencies = ["rdl-extract%s", "x{rev}"]\n' % spec
+                c = self.child(body)
+                c.write("pixi.toml", body.format(rev="v2"))
+                c.commit("edit")
+                self.assertEqual(c.environment().returncode, 12)
+
+    def test_a_dependency_added_with_a_specifier_holds(self):
+        c = self.child('[project]\nname = "x"\n')
+        c.write("pixi.toml", '[project]\nname = "x"\ndependencies = ["rdl-extract>=1"]\n')
+        c.commit("add")
+        self.assertEqual(c.environment().returncode, 12)
+
+    def test_a_task_table_that_names_a_package_is_not_unreadable(self):
+        body = '[feature.rdl-extract.tasks]\nrun = "echo {rev}"\n[tasks.query-builder-docs]\ncmd = "echo {rev}"\n'
+        c = self.child(body)
+        c.write("pixi.toml", body.format(rev="v2"))
+        c.commit("edit tasks")
+        r = c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["changes"], [])
+
+    def test_a_dependency_table_form_that_names_a_package_stays_unreadable(self):
+        for header in ("[tool.pixi.pypi-dependencies.rdl-extract]", "[feature.x.dependencies.query-builder]",
+                       "[target.linux-64.pypi-dependencies.rdl-extract]", "[tool.uv.sources.query-builder]",
+                       "[project.optional-dependencies.rdl-extract]", "[dependency-groups.rdl-extract]"):
+            with self.subTest(header=header):
+                body = header + '\ngit = "x"\nrev = "{rev}"\n'
+                c = self.child(body)
+                c.write("pixi.toml", body.format(rev="v9"))
+                c.commit("move")
+                r = c.environment()
+                self.assertEqual(r.returncode, 12, r.stderr)
 
 
 OTHER_TICKET = "example-org/service-desk#90211"

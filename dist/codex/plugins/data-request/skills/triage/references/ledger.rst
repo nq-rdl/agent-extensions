@@ -178,9 +178,12 @@ only the ledger. It lapses when the runtime, framework, pins or lock change agai
 human login that accepted it, and ``source`` is the link to that person's comment on GitHub. Agent
 and bot logins are refused. The ``by`` rule refuses known agent logins only, so the reviewer opens
 the ``source`` comment and confirms its author, as for a waiver. One run and fingerprint have at most one
-acceptance. A manifest that names a pinned package outside a key line, such as in a
-description string or a PEP 508 string, is compared as a whole file. Any edit to that manifest holds
-the release, and the acceptance path applies. The command reads
+acceptance. A key line that starts with a package name is a pin, also in a dotted
+form such as ``query-builder.rev``. A manifest that names a pinned package in another pin form is compared as
+a whole file. These forms are a dependency table header or dotted key with the name as a whole part, and a quoted PEP 508
+string where the name is followed by a specifier or marker. Any edit to that manifest holds
+the release, and the acceptance path applies. A bare quoted name in a task, a list of extras or a task table
+header is not a pin. The command reads
 acceptances only from the ledger committed at the head. A CI waiver in ``gate_waivers`` never
 accepts a changed environment, and an acceptance never waives a CI check.
 

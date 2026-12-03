@@ -783,22 +783,43 @@ EOF
 # The execution dependencies of the project at one commit, as one JSON object: the runtime_ref and framework_ref
 # answers, the rdl-extract and query-builder pin lines of pyproject.toml and pixi.toml, and the blob id of pixi.lock.
 # A file or key that is absent is null. Paths are read from git, relative to the project root, never the work tree.
+# A trailing comment is cut at the first hash that follows a space and sits outside a quoted value. A quote opens only
+# at the start of a token, so an apostrophe inside a word, or inside the comment itself, never hides the comment.
+RL_COMMENT_JQ='
+def uncomment: . as $s | explode as $c
+  | reduce range(0; $c | length) as $i ({q: 0, esc: false, cut: null};
+      if .cut != null then .
+      else $c[$i] as $ch | (if $i == 0 then 32 else $c[$i - 1] end) as $p
+        | if .q != 0 then
+            (if .esc then .esc = false
+             elif $ch == 92 and .q == 34 then .esc = true
+             elif $ch == .q then .q = 0 else . end)
+          elif ($ch == 34 or $ch == 39) and ([32, 9, 61, 91, 123, 44, 58, 40, 46] | index($p)) != null then .q = $ch
+          elif $ch == 35 and ([32, 9] | index($p)) != null then .cut = $i
+          else . end end)
+  | .cut as $k | if $k == null then $s else $s[0:$k] end;
+'
 # One manifest (raw text on stdin) to {runtime, framework, unparsed}. A recognised pin is one complete line:
-# the key rdl-extract or query-builder at the start of the line, an equals sign and a value whose braces and
-# brackets balance. A table header that names a package is unparsed too. It is recorded with the TOML table header above it. A key line that is not complete, or a
-# quoted PEP 508 string that starts with a package name, sets unparsed. A mention inside the value of another
-# key, such as a description, does not count. A comment-only line is ignored.
-RL_PIN_JQ='
-def clean: sub("[[:space:]]+#[^\"\u0027]*$"; "") | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
+# a key that starts with rdl-extract or query-builder, alone or followed by dotted parts, an equals sign and a value
+# whose braces and brackets balance. It is recorded with the TOML table header above it. These forms set unparsed:
+# a key line that is not complete, a dotted key that holds a package name after a dependency word, a table header
+# that holds a package name after a dependency word, and a quoted PEP 508 string that starts with a package name and
+# a specifier or marker. A bare quoted name in a list, a table header such as a task table, and a mention inside the
+# value of another key do not count. A comment-only line is ignored.
+RL_PIN_JQ="$RL_COMMENT_JQ"'
+def clean: uncomment | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
 def balanced: (split("{") | length) == (split("}") | length) and (split("[") | length) == (split("]") | length);
-def keyline($k): test("^[\"\u0027]?" + $k + "[\"\u0027]? ?="; "i");
-def key($k): keyline($k) and balanced;
-def rx: "rdl[-_.]+extract|query[-_.]+builder";
-def depstr: test("(^|[\\[,])[[:space:]]*[\"\u0027][[:space:]]*(" + rx + ")"; "i");
+def rx: "(rdl[-_.]+extract|query[-_.]+builder)";
+def keyed: test("^[A-Za-z0-9_.\"\u0027 -]+ ?=");
+def kp: if keyed then sub(" ?=.*$"; "") else "" end;
+def keyname($k): kp | test("^[\"\u0027]?(" + $k + ")[\"\u0027]?( ?\\. ?.*)?$"; "i");
+def depword: "(^|[.\\[ \"\u0027])((pypi-|optional-)?dependencies|dependency-groups|sources)[\"\u0027]? ?\\. ?";
+def depcomp($t): $t | test(depword + "(.*[.\"\u0027 ])?" + rx + "([.\"\u0027 \\]]|$)"; "i");
+def depstr: test("(^|[\\[,])[[:space:]]*[\"\u0027][[:space:]]*" + rx + "[[:space:]]*(===|==|>=|<=|~=|!=|<|>|@|\\[|;|\\()"; "i");
 def header: test("^\\[[^=]*\\]$");
-def names: keyline(rx) or depstr or (header and test(rx; "i"));
-def isr: key("rdl[-_.]+extract");
-def isq: key("query[-_.]+builder");
+def names: keyname(rx) or depcomp(kp) or depstr or (header and depcomp(.));
+def isr: keyname("rdl[-_.]+extract") and balanced;
+def isq: keyname("query[-_.]+builder") and balanced;
 def joined: if length == 0 then null else join(" | ") end;
 def tagged: reduce .[] as $x ({h: "", out: []};
   if ($x | header) then .h = $x else .out += [{h: .h, l: $x}] end) | .out;
@@ -815,11 +836,11 @@ split("\n") | map(select(test("^[[:space:]]*#") | not) | clean | select(length >
 # The text of .copier-answers.yml on stdin to the value of the top-level key $k, as PyYAML reads it: the last line
 # wins. A value that starts with a block, anchor, alias, tag, flow or other marker is true, which no string value can be. An empty
 # value, or an unquoted ~ or null in any of its YAML spellings, is null.
-RL_ANSWER_JQ='
+RL_ANSWER_JQ="$RL_COMMENT_JQ"'
 split("\n") | map(select(startswith($k + ":"))) | if length == 0 then null else
   (.[-1] | .[($k | length + 1):] | sub("^[[:space:]]+"; "")) as $v
   | if ($v | test("^[|>&*!\\[{]")) then true
-    else ($v | sub("[[:space:]]+#[^\"\u0027]*$"; "") | sub("[[:space:]]+$"; "") | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
+    else ($v | uncomment | sub("[[:space:]]+$"; "") | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
             | if test("^(~|null|Null|NULL)$") or length == 0 then null else . end) end end'
 # The text of .copier-answers.yml on stdin to true when a line names runtime_ref or framework_ref in any form but
 # an exact top-level key line (a quoted key, a space before the colon, a flow mapping, an indented key), or when the line
