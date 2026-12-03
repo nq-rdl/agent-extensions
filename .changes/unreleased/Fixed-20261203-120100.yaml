@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: the raw-data guard now denies a Grep or Glob root that holds a path with a newline in its name'
+time: 2026-12-03T12:01:00.000000000Z

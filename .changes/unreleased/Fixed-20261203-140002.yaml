@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: release.sh check compares an approved record with the reviews at its own commit, so it stays valid'
+time: 2026-12-03T14:00:02.000000000Z

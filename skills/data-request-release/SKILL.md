@@ -372,6 +372,49 @@ bash "$S/release.sh" check ".sqlreview/releases/<tag>/release.json"    # exit 4 
 bash "$S/release.sh" render ".sqlreview/releases/<tag>/release.json" > ".sqlreview/releases/<tag>/release.md"
 ```
 
+Inside the project, `check` also compares each claim's review or scope source with the current
+record. Two rules say what "current" means. A draft is compared with the working-tree reviews, the
+newest records. An approved record is compared with the reviews in git at its own commit, so a
+published record stays valid after a later review revision. The record commit must be an ancestor
+of `HEAD`, or `HEAD` itself. Otherwise the approved record fails (exit 4). If the commit is not in
+this clone, as in a shallow clone, the approved record also fails. Run `git fetch --unshallow` or
+fetch the commit, then check again. If git is not installed, `check` says that git is needed.
+`check` never falls back to the working tree for an approved record. The reviews are read from the
+commit, not the working tree, so commit the reviews before approval.
+
+When you approve a record, the guard also checks `commit`. It must be `HEAD`, the commit of the
+record's own tag when that tag already exists (`refs/tags/<tag>`), or the tip of a remote-tracking
+branch. This lets you approve the ref that evidence read, such as a tag followed by a docs-only
+commit, without a checkout. An older commit that none of these names is refused, because it could
+hide a stale claim. The guard applies the same rule to any write that changes the `commit` or `claims`
+of a record that is already approved. A write that keeps both unchanged keeps only the ancestor rule.
+A release branch must keep the record commit in the history of the branch where `check` runs. A
+squash merge or a rebase removes that commit from the history, and then `check` fails.
+
+A claim that cites an older revision describes the old review. In a draft, `check` prints
+`held: <claim>: review <slug> revision <n> is older than the current revision <m>; re-derive or
+reword the claim` on stderr, and `render` shows the claim as `[held]`. A claim that cites a newer
+revision gets `is newer than the current revision <m>` and a hint to check that the record and the
+reviews come from the same branch. Show each held claim to the analyst as held. Re-derive it from
+the current review and the release files, or reword it, and put the new wording to the analyst as in
+step 5. In an approved record the same finding is a violation (exit 4), so the guard refuses the
+record and `render` refuses to render it. Updating the record's `evidence` revision does not clear
+the finding: only the claim's own source counts. A rejected claim can keep its old source.
+
+A review or scope file that cannot be read as a plain file with a whole-number revision is not
+skipped. It is a violation of an approved record (`has a current record that cannot be read`) and a
+`held:` line for a draft. If `check` cannot read the current revisions at all, an approved record
+fails. An approved record with a resolvable commit reads the review files committed at that commit.
+A cited review or scope with no record at that commit is a violation: `approved: <claim>: review
+<slug> has no record at the record commit`. Commit the reviews before approval. A draft keeps a
+`note:` line for such a slug. Three `note:` lines mean that nothing was compared for that source.
+One names a source that has no current record here. One says that the check ran outside a
+`.sqlreview` project, so the revisions were not compared. One says that the current review
+revisions could not be read, so claim revisions are not compared. A record commit that is missing
+or not an ancestor is not a `note:` line. It is a violation of an approved record.
+
+When a record already exists for the tag, run `check` on it after the amend gate and before step 1. Do this before you reuse any claim.
+
 Show the rendered body. It is paste-ready for the release: each claim carries its sources in an
 HTML comment, which GitHub does not display. The confirmed technical review is not changed; a
 disagreement with a review item goes to the engineer through `/data-request:analyse --update`.

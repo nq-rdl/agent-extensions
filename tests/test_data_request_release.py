@@ -1703,8 +1703,14 @@ class Guard(unittest.TestCase):
             return out["permissionDecision"], out["permissionDecisionReason"]
 
     def test_valid_record_passes(self):
-        decision, reason = self.decide("Write", "releases/v1.0.0/release.json", json.dumps(record()))
-        self.assertEqual(decision, "allow", reason)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Project(tmp).root  # an approved record needs reviews at HEAD, its release candidate commit
+            event = {"tool_name": "Write", "cwd": tmp,
+                     "tool_input": {"file_path": f"{tmp}/.sqlreview/releases/v1.0.0/release.json",
+                                    "content": json.dumps(record(commit=git(root, "rev-parse", "HEAD")))}}
+            r = subprocess.run(["bash", str(GUARD)], input=json.dumps(event), text=True,
+                               capture_output=True, env=clean_env(), timeout=60)
+            self.assertEqual(r.stdout.strip(), "", r.stdout)
 
     def test_invalid_record_is_denied_with_its_violations(self):
         doc = record()
