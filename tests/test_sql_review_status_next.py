@@ -909,6 +909,58 @@ class HandoffBinding(unittest.TestCase):
                 self.write_ledger(ledger_entry(handoff=self.handoff(date=bad)))
                 self.assertEqual(self.row()["next"], OPERATOR_NEXT)
 
+    def test_a_legacy_hand_off_needs_a_readable_recorded_at(self):
+        # A review time that cannot be read cannot show that the hand-off came later, for any revision.
+        self.sql(SQL_V1)
+        self.review()
+        for bad in (None, "", "garbage", 5):
+            for revision in (1, 2):
+                for date in ("2026-12-31", "2026-12-31T00:00:00Z"):
+                    with self.subTest(recorded_at=bad, revision=revision, date=date):
+                        self.write_ledger(ledger_entry(handoff=self.handoff(date=date)))
+                        self.rerecord(bad, revision=revision)
+                        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_a_timestamp_hand_off_needs_a_later_day_when_recorded_at_is_not_a_strict_timestamp(self):
+        self.sql(SQL_V1)
+        self.review()
+        for recorded in ("2026-09-15T12:00:00.5Z", "2026-09-15T12:00:00+10:00"):
+            with self.subTest(recorded_at=recorded):
+                self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-09-15T01:00:00Z")))
+                self.rerecord(recorded, revision=1)
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+                self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-09-16T01:00:00Z")))
+                self.assertEqual(self.row()["next"], self.EXPLAIN)
+                self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-09-15")))
+                self.assertEqual(self.row()["next"], self.EXPLAIN)
+
+    def test_a_date_outside_the_calendar_ranges_does_not_count(self):
+        self.sql(SQL_V1)
+        self.review()
+        for bad in ("9999-99-99", "2026-13-01", "2026-00-10", "2026-10-00", "2026-10-32",
+                    "9999-99-99T00:00:00Z", "2026-10-02T24:00:00Z", "2026-10-02T00:60:00Z", "2026-10-02T00:00:60Z"):
+            with self.subTest(date=bad):
+                self.write_ledger(ledger_entry(handoff=self.handoff(date=bad)))
+                self.rerecord("2026-10-01T00:00:00Z", revision=1)
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+        for bad in ("9999-99-99", "2026-13-01", "2026-10-01T24:00:00Z", "2026-10-32T00:00:00Z"):
+            with self.subTest(recorded_at=bad):
+                self.write_ledger(ledger_entry(handoff=self.handoff(date="9999-12-31")))
+                self.rerecord(bad, revision=1)
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_a_hand_off_object_with_no_fields_counts_as_no_hand_off(self):
+        self.sql(SQL_V1)
+        self.review()
+        path = self.p.root / ".sqlreview" / "ledger.json"
+        bound = ledger_entry(ticket="example-org/service-desk#1", stage_evidence=self.evidence(SQL),
+                             handoff=self.handoff(reviews=self.bound()))
+        empty = dict(ledger_entry(ticket="example-org/service-desk#2", stage_evidence=self.evidence(SQL)), handoff={})
+        for entries in ([dict(ledger_entry(), handoff={})], [bound, empty]):
+            with self.subTest(entries=len(entries)):
+                path.write_text(json.dumps({"schemaVersion": 1, "entries": entries}))
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
     def test_reviews_that_is_not_an_array_reads_as_unbound(self):
         self.sql(SQL_V1)
         self.review()

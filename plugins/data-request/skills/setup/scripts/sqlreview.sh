@@ -364,14 +364,16 @@ _status_handoffs() {
 # is ignored. An entry with no hand-off means that work is not handed off. A hand-off binds the review when:
 #   - a handoff with a reviews list names the review's slug, revision and sql_sha256 (the record of the hand-off);
 #   - an older handoff without that list counts only when its head_sha is a commit here that contains the review's
-#     git_commit, its date reads as YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ, and the review was not recorded later. For a
+#     git_commit, its date reads as a real YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ, and the review has a readable recorded_at
+#     that is not later. A handoff object with no head_sha, date or reviews counts as no hand-off. For a
 #     revision above 1 a hand-off on the recorded day does not count, because it cannot show it covers that revision.
 # A newer review revision or changed SQL therefore names the operator run, UAT and the hand-off again. The handoff
 # object stays in the ledger as the record of the earlier hand-off.
 _status_handoff_for() { # <sql_path> <slug>
-  local path="$1" slug="$2" hs="" line rev doc gc rat rn head ok=0 none=0 legacy day hday hdate later dated=0
-  local dpat='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
-  local tpat='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
+  local path="$1" slug="$2" hs="" line rev doc gc rat rn head ok=0 none=0 legacy day hday hdate later
+  local rre='^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+  local dre='^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+  local tre='^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$'
   SR_HANDOFF=0
   if [ -n "$path" ]; then
     case "$SR_HANDOFF_MAP" in
@@ -391,7 +393,7 @@ _status_handoff_for() { # <sql_path> <slug>
     . as $r
     | ([.git_commit | select(plain)][0] // "") + "\t" + ([.recorded_at | select(plain)][0] // "") + "\t"
       + ([.revision | select(type == "number" and . == floor)][0] // "" | tostring),
-      ($hs[] | if type != "object" then "none"
+      ($hs[] | if type != "object" or (has("head_sha") or has("date") or has("reviews") | not) then "none"
                elif has("reviews") then
                  (if (.reviews | type) == "array" and any(.reviews[]; type == "object" and .slug == $slug
                          and .revision == $r.revision and .sql_sha256 == $r.sql_sha256)
@@ -412,27 +414,24 @@ _status_handoff_for() { # <sql_path> <slug>
         case "$gc" in ""|*[!0-9a-f]*) continue ;; esac
         case "$head" in ""|*[!0-9a-f]*) continue ;; esac
         git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$head" >/dev/null 2>&1 || continue
-        # A hand-off date that is not YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ does not count. A hand-off date and a
-        # recorded_at that both read YYYY-MM-DDTHH:MM:SSZ compare as UTC timestamps, so a revision recorded later
-        # on the hand-off day is newer. Otherwise both days compare as text: a review recorded on a later day is
-        # newer. The same day counts for revision 1 only, so a later revision needs a strictly later hand-off day.
-        case "$hdate" in $tpat|$dpat) ;; *) continue ;; esac
+        # A hand-off date that is not a real YYYY-MM-DD day or YYYY-MM-DDTHH:MM:SSZ timestamp does not count. Month
+        # runs 01-12, day 01-31, hour 00-23, minute and second 00-59. A review recorded_at that is missing or does
+        # not start with a real day, or a real day, "T" and a real time, cannot show that the hand-off came later, so it
+        # blocks the hand-off for every revision. A hand-off date and a recorded_at that both read as strict
+        # timestamps compare as UTC times, so a revision recorded later on the hand-off day is newer. A recorded_at
+        # that is neither a bare day nor a strict timestamp (fractional seconds or an offset) is compared only with
+        # a timestamp hand-off on a strictly later day. Otherwise both days compare as text: a review recorded on a
+        # later day is newer. The same day counts for revision 1 only, so a later revision needs a later day.
+        [[ "$hdate" =~ $dre ]] || [[ "$hdate" =~ $tre ]] || continue
+        [[ "$day" =~ $dre ]] || continue
+        [[ "$rat" =~ $dre ]] || [[ "$rat" =~ $rre ]] || continue
         later=0
-        case "$rat" in
-          $tpat) case "$hdate" in
-                   $tpat) [[ "$rat" > "$hdate" ]] && later=1
-                          dated=1 ;;
-                 esac ;;
-        esac
-        if [ "${dated:-0}" = 0 ]; then
-          case "$day" in
-            $dpat) case "$hday" in
-                     $dpat) if [[ "$day" > "$hday" ]]; then later=1
-                            elif [ "$day" = "$hday" ] && [ "$rn" != 1 ]; then later=1; fi ;;
-                   esac ;;
-          esac
-        fi
-        dated=0
+        if [[ "$rat" =~ $tre ]] && [[ "$hdate" =~ $tre ]]; then
+          [[ "$rat" > "$hdate" ]] && later=1
+        elif [[ "$hdate" =~ $tre ]] && ! [[ "$rat" =~ $dre ]]; then
+          [[ "$hday" > "$day" ]] || later=1
+        elif [[ "$day" > "$hday" ]]; then later=1
+        elif [ "$day" = "$hday" ] && [ "$rn" != 1 ]; then later=1; fi
         [ "$later" = 0 ] || continue
         ok=1 ;;
       *) ;;
