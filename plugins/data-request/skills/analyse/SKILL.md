@@ -224,8 +224,10 @@ bash "$S/sqlreview.sh" rebind "$SLUG" --confirmed-by "<engineer login>"
 ```
 
 `rebind` keeps every confirmation exactly as it was. It never refreshes one. It records the old and new
-fingerprints and the library versions in `layout_rebinds`. Item `location.lines` still use the previous
-layout's line numbers, so re-locate them in the next update. Exit 10 means the normalised hash differs or is
+fingerprints and the library versions in `layout_rebinds`. It moves each line range the diff can prove to the new
+layout. An item whose range it cannot prove loses its `location` (the next carry asks about it), and a logic step it
+cannot place keeps the previous layout's lines and is listed as `logic_unplaced`: re-locate those in the next
+update. Exit 10 means the normalised hash differs or is
 absent: this is not layout-only, so continue below as a changed SQL. A record with no normalised value is
 never treated as layout-only. Commit the `.sqlreview/` records after a re-bind.
 

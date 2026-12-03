@@ -25,6 +25,7 @@ STAND_IN = (
 
 TALL = "WITH stays AS (\n  SELECT * FROM adm.stays\n  WHERE discharge_date IS NOT NULL\n)\nSELECT month, COUNT(*) AS n\nFROM stays\nGROUP BY month;\n"
 FLAT = "WITH stays AS ( SELECT * FROM adm.stays WHERE discharge_date IS NOT NULL )\nSELECT month, COUNT(*) AS n\nFROM stays\nGROUP BY month;\n"
+BLANK_INSIDE = TALL.replace("\n", "\n\n", 1)  # a blank line after the first line moves every later line down one
 MEANING = FLAT.replace("IS NOT NULL", "IS NULL")
 
 
@@ -174,6 +175,57 @@ class Status(Base):
         r = self.sr("check", str(self.d / "bad.json"))
         self.assertEqual(r.returncode, 4)
         self.assertIn("sql_normalised_sha256", r.stdout + r.stderr)
+
+
+class RebindLocations(Base):
+    """A rebind moves or drops the line ranges, so a later carry never reads old line numbers against new text."""
+
+    def located(self):
+        fp = self.fingerprint()
+        for kind, make in (("scope", scope_doc), ("review", review_doc)):
+            doc = make(self.slug, **fp)
+            doc["assumptions"][0]["location"] = {"lines": [3, 3]}  # the discharge-date filter
+            self.assertEqual(self.publish(doc).returncode, 0)
+        self.assertEqual(self.sr("snapshot", self.slug, self.path).returncode, 0)
+
+    def stored(self, kind="review"):
+        return json.loads((self.d / f"{kind}.json").read_text())
+
+    def test_a_provable_move_re_locates_the_ranges(self):
+        self.located()
+        self.change_layout(BLANK_INSIDE, "blank line inside the body")
+        self.assertEqual(self.sr("rebind", self.slug, "--confirmed-by", "engineer-login").returncode, 0)
+        doc = self.stored()
+        self.assertEqual(doc["assumptions"][0]["location"]["lines"], [4, 4])
+        self.assertEqual(doc["logic"][0]["lines"], [4, 6])
+        self.assertEqual(doc["layout_rebinds"][0]["locations"], {"relocated": 2, "dropped": [], "logic_unplaced": []})
+
+    def test_an_unprovable_move_drops_the_item_location_and_reports_the_logic_step(self):
+        self.located()
+        self.change_layout(FLAT, "reflowed")
+        self.assertEqual(self.sr("rebind", self.slug, "--confirmed-by", "engineer-login").returncode, 0)
+        doc = self.stored()
+        self.assertIsNone(doc["assumptions"][0]["location"])
+        self.assertEqual(doc["assumptions"][0]["status"], "confirmed")  # the confirmation itself is untouched
+        self.assertEqual(doc["layout_rebinds"][0]["locations"]["dropped"], ["assumptions:A1"])
+        self.assertEqual(doc["layout_rebinds"][0]["locations"]["logic_unplaced"], [1])
+        self.assertEqual(self.stored("scope")["assumptions"][0]["location"], None)
+
+    def test_a_change_to_the_governed_line_after_a_rebind_is_walked_not_carried(self):
+        self.located()
+        self.change_layout(BLANK_INSIDE, "blank line inside the body")
+        self.assertEqual(self.sr("rebind", self.slug, "--confirmed-by", "engineer-login").returncode, 0)
+        self.p.commit("rebound records")
+        self.change_layout(BLANK_INSIDE.replace("IS NOT NULL", "IS NULL"), "the filter changes")
+        fp = self.fingerprint()
+        doc = dict(self.stored(), revision=2, **{k: fp[k] for k in ("sql_sha256", "sql_body_sha256", "git_commit")})
+        draft = self.d / "review.rev2.json"
+        draft.write_text(json.dumps(doc))
+        r = self.sr("carryforward", self.slug, "review", str(draft))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertNotIn("A1", [x["id"] for x in out["carry"]])
+        self.assertIn("A1", [x["id"] for x in out["walk"]])
 
 
 class NormCache(Base):
@@ -645,8 +697,9 @@ class CrossDirectory(Base):
 
         self.assertEqual(check(1, 1)[0], 0)             # first revision: the predecessor's own numbers
         self.assertEqual(check(1, 4, confirmed_revision=3)[0], 0)
+        self.assertEqual(check(1, 1, confirmed_revision=5)[0], 0)  # carried on to a third directory: made under 5, from 1
         self.assertEqual(check(2, 1)[0], 0)             # carried on from revision 1
-        for args in ((2, 5), (3, 1), (1, 1, 2)):         # not revision - 1, stale, below the confirmation
+        for args in ((2, 5), (3, 1), (1, 0)):            # not revision - 1, stale, not a revision number
             code, out = check(*args)
             self.assertEqual(code, 4, args)
             self.assertIn("carried_from_revision", out)

@@ -54,8 +54,9 @@ def items($kind; $rev):
            elif .carried_from_slug != null then
              (if (.carried_from_slug | type) != "string" or (.carried_from_slug | test("^[A-Za-z0-9_%.-]+$") | not) or .carried_from_slug == "." or .carried_from_slug == ".."
               then "\($id): carried_from_slug must be a review slug"
-              elif ($cf | integer | not) then "\($id): carried_from_revision must be an integer"
-              elif $rev == 1 and $cf < $cr then "\($id): carried_from_revision \($cf) must be >= confirmed_revision \($cr), the predecessor's own numbers"
+              # At revision 1 both numbers are the predecessor's own, and a confirmation that has crossed several version
+              # directories keeps the number it was made under, so confirmed_revision may exceed the predecessor's revision.
+              elif ($cf | integer | not) or $cf < 1 then "\($id): carried_from_revision must be an integer >= 1"
               elif $rev > 1 and $cf != $rev - 1 then "\($id): carried_from_revision must be revision - 1 (\($rev - 1)) when a later revision carries a cross-directory item on"
               else empty end)
            elif $cr > $rev then "\($id): confirmed_revision \($cr) != revision \($rev) — re-confirm for this revision"

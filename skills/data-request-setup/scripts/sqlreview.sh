@@ -1199,7 +1199,26 @@ cmd_rebind() (
     old_ver="$(jq -r '.fingerprint_library_version // "" | strings' "$doc")"
     new_sha="$(sr_sha256 "$work/$kind.current.sql")" || exit 2
     new_body="$(sr_body_sha256 "$work/$kind.current.sql" || true)"
-    jq --arg at "$at" --arg who "$who" --arg sha "$new_sha" --arg body "$new_body" --arg head "$head" \
+    # The record's line ranges point into the layout it was reviewed against, and the baseline is about to become the
+    # new layout. A range left as it is would be read against the wrong text by every later remap and carry, so each
+    # one is re-located by the same diff rule remap uses, or dropped when the diff cannot prove it: an item's
+    # location becomes null (the next carry asks about it), and a logic step is reported, as its lines are required.
+    jq -e -L "$SR_SCRIPT_DIR" 'include "sqlreview-remap"; remap_valid' "$doc" >/dev/null ||
+      sr_die 4 "$kind.json has line ranges the line map cannot read; reassess with /data-request:analyse --update"
+    LC_ALL=C diff -U 0 "$work/$kind.recorded.sql" "$work/$kind.current.sql" > "$work/$kind.diff"
+    [ $? -le 1 ] || sr_die 2 "diff failed"
+    grep -q '^@@ ' "$work/$kind.diff" || sr_die 2 "diff has no text line map (binary SQL is unsupported)"
+    jq -L "$SR_SCRIPT_DIR" --slurpfile prior "$doc" --rawfile base "$work/$kind.recorded.sql" \
+      --rawfile cur "$work/$kind.current.sql" --rawfile delta "$work/$kind.diff" '
+      include "sqlreview-remap"; remap_result' "$doc" > "$work/$kind.remap.json" || sr_die 2 "cannot compute the line map"
+    jq '.report.walk as $walk | .draft
+        | reduce $walk[] as $w (.;
+            if $w.kind == "assumptions" or $w.kind == "limitations" then
+              .[$w.kind] |= map(if .id == $w.id then .location = null else . end)
+            elif $w.kind == "criteria_status" then
+              .criteria_status |= map(if .criterion == $w.id then .location = null else . end)
+            else . end)' "$work/$kind.remap.json" > "$work/$kind.relocated.json" || sr_die 2 "cannot apply the line map"
+    jq --slurpfile rm "$work/$kind.remap.json" --arg at "$at" --arg who "$who" --arg sha "$new_sha" --arg body "$new_body" --arg head "$head" \
       --arg oldver "$old_ver" --arg newver "$new_ver" --arg norm "$rec" '
       def nul: if . == "" then null else . end;
       .layout_rebinds = ((.layout_rebinds // []) + [{
@@ -1207,9 +1226,12 @@ cmd_rebind() (
         from: {sql_sha256, sql_body_sha256: (.sql_body_sha256 // null), sql_normalised_sha256: $norm, git_commit,
                library_version: ($oldver | nul)},
         to: {sql_sha256: $sha, sql_body_sha256: ($body | nul), sql_normalised_sha256: $norm, git_commit: $head,
-             library_version: ($newver | nul)}}])
+             library_version: ($newver | nul)},
+        locations: {relocated: ($rm[0].report.remapped | length),
+                    dropped: [$rm[0].report.walk[] | select(.kind != "logic") | "\(.kind):\(.id)"],
+                    logic_unplaced: [$rm[0].report.walk[] | select(.kind == "logic") | .id]}}])
       | .sql_sha256 = $sha | .sql_body_sha256 = ($body | nul) | .git_commit = $head | .git_dirty = false
-      | .fingerprint_library_version = ($newver | nul)' "$doc" > "$work/$kind.rebound.json" || sr_die 2 "cannot build the re-bound $kind record"
+      | .fingerprint_library_version = ($newver | nul)' "$work/$kind.relocated.json" > "$work/$kind.rebound.json" || sr_die 2 "cannot build the re-bound $kind record"
     cmd_check "$work/$kind.rebound.json" >/dev/null || sr_die 4 "the re-bound $kind record is invalid"
     staged="$staged $kind"
     count=$((count + 1))
@@ -1225,7 +1247,7 @@ cmd_rebind() (
     printf 'rebound\t%s\t%s\t%s\n' "$slug" "$kind" "$(jq -r '.layout_rebinds[-1] | "\(.from.sql_sha256) -> \(.to.sql_sha256)"' "$dest")"
     cmd_render "$slug" "$kind" >/dev/null || printf 'warning: could not re-render %s.md\n' "$kind" >&2
   done
-  printf 'note: every confirmation is unchanged. Item locations still use the line numbers of the previous layout; re-locate them in the next /data-request:analyse --update.\n'
+  printf 'note: every confirmation is unchanged. Line ranges the diff could prove moved to the new layout; an item whose range it could not prove lost its location (the next carry asks about it), and logic steps listed as logic_unplaced keep the previous layout'"'"'s lines. Re-locate both in the next /data-request:analyse --update.\n'
 )
 
 # ---------------------------------------------------------------------------------------------
