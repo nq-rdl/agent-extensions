@@ -463,6 +463,36 @@ class AnswersForms(unittest.TestCase):
         self.assertEqual(self.verdict(0)["status"], "unchanged")
 
 
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class TrailingComments(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.c = Child(self._tmp.name)
+
+    def test_a_trailing_comment_on_an_answer_or_a_pin_does_not_hold(self):
+        self.c.write(".copier-answers.yml", ANSWERS.format(runtime="v0.5.11  # the tested runtime", framework="'v0.10.0' # note"))
+        self.c.write("pyproject.toml", PYPROJECT.format(runtime="v0.5.11", framework="v0.10.0").replace(
+            'subdirectory = "packages/rdl-extract" }', 'subdirectory = "packages/rdl-extract" }   # tested'))
+        self.c.commit("comments")
+        r = self.c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["changes"], [])
+
+    def test_a_hash_inside_a_value_or_a_quoted_comment_is_not_stripped(self):
+        self.c.write(".copier-answers.yml", ANSWERS.format(runtime="v0.5.11 # it's new", framework="v0.10.0"))
+        self.c.commit("quoted comment")
+        r = self.c.environment()
+        self.assertEqual(r.returncode, 12, r.stderr)
+        self.assertEqual([ch["kind"] for ch in json.loads(r.stdout)["changes"]], ["runtime_ref"])
+
+    def test_a_changed_rev_still_holds_when_a_comment_follows(self):
+        self.c.write("pyproject.toml", PYPROJECT.format(runtime="v0.5.12", framework="v0.10.0").replace(
+            'subdirectory = "packages/rdl-extract" }', 'subdirectory = "packages/rdl-extract" } # moved'))
+        self.c.commit("move")
+        self.assertEqual(self.c.environment().returncode, 12)
+
+
 OTHER_TICKET = "example-org/service-desk#90211"
 
 
