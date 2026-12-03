@@ -111,6 +111,7 @@ Example entry (the same shape is returned as text; convert to JSON for ``set``):
    handoff:                 # optional until review handoff exists
      pr: rdl-service-desk/THHSAQUIRE-9903#4
      head_sha: commit-the-gate-was-checked-on
+     run_commit: 89abcdef0123456789abcdef0123456789abcdef   # optional; full SHA of the operator run
      reviewer: reviewer-handle
      board_state: In-Review
      date: '2026-09-29'
@@ -123,6 +124,14 @@ Example entry (the same shape is returned as text; convert to JSON for ``set``):
        at: '2026-09-29'
        source: 'https://github.com/<owner>/<repo>/pull/4#issuecomment-1001'
        reason: Known scaffold test failure, not caused by this request
+   environment_acceptances: # optional; only a human accepts a changed environment
+     - run_commit: 89abcdef0123456789abcdef0123456789abcdef
+       environment_sha256: fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210  # from release.sh environment
+       head_sha: 0123456789abcdef0123456789abcdef01234567
+       by: engineer-handle
+       at: '2026-09-29'
+       source: 'https://github.com/<owner>/<repo>/pull/4#issuecomment-1002'
+       reason: The relock changes only a test-only dependency
    verification: {status: partial, commands: ['mapping check: pass'], at: '2026-09-29'}
 
 Rules
@@ -156,6 +165,20 @@ that the waiver applies to. ``issue`` is the known-failure issue as ``owner/repo
 ``by`` is the human login that waived the check. Agent and bot logins are refused.
 ``source`` is the link to the waiver comment or review that the human wrote on GitHub. One check
 has at most one waiver for each head. A new head needs a new waiver.
+
+``handoff.run_commit`` is optional, so older entries stay valid. When present it is the full SHA
+of the operator run. ``release.sh environment`` compares it with the release head.
+
+``environment_acceptances`` is optional. Each acceptance has exactly the fields ``run_commit``,
+``environment_sha256``, ``head_sha``, ``by``, ``at``, ``source`` and ``reason``. It accepts the
+execution environment at one head for one operator run. ``run_commit`` and ``head_sha`` are full
+SHAs. ``environment_sha256`` is the fingerprint that ``release.sh environment`` printed for that head.
+The acceptance holds for every later head with the same fingerprint, such as a commit that changes
+only the ledger. It lapses when the runtime, framework, pins or lock change again. ``by`` is the
+human login that accepted it, and ``source`` is the link to that person's comment on GitHub. Agent
+and bot logins are refused. One run and fingerprint have at most one acceptance. The command reads
+acceptances only from the ledger committed at the head. A CI waiver in ``gate_waivers`` never
+accepts a changed environment, and an acceptance never waives a CI check.
 
 Decisions use #434/#437's independent ``decided: {by,role,at,source}`` origin;
 ``role`` is a display label, ``by`` a human handle, not a confirmer inferred from

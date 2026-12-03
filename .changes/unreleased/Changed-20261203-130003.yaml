@@ -1,0 +1,3 @@
+kind: Changed
+body: 'data-request: triage hand-off and release now stop on an environment change after the run unless a human accepts it'
+time: 2026-12-03T13:00:03.000000000Z

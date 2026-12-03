@@ -140,6 +140,25 @@ prepares and publishes the release. Never direct the engineer to release.
    changed, recheck the gate on the new SHA. Without ``gh``, reading CI runs can need
    the GitHub MCP Actions toolset; if it is not enabled, say so.
 
+   **Execution environment.** The run commit and the checked head are different commits. A later
+   commit can move the extract runtime, the framework or the lock, and then the delivered data rests
+   on an environment that the head no longer pins. Run
+   ``bash "$S/release.sh" environment "<run commit>" "$PR_HEAD"`` after the evidence check. It
+   compares ``runtime_ref`` and ``framework_ref``, the ``rdl-extract`` and ``query-builder`` pins in
+   ``pyproject.toml`` or ``pixi.toml``, and ``pixi.lock``. Exit 0 is no hold: ``unchanged`` (a
+   docs-only change, for example), ``accepted`` or ``not-pinned``. Say which one in the hand-off.
+   An exit 12 is the hold. It stops the hand-off. Give the compared commits and each changed kind from
+   its stderr. The next step is a new authorised operator run at the head. The other way is an
+   accepted exception. Only a human can accept it, in a comment on the deliverable PR that names
+   the run commit and the change. Then record it in the ledger's ``environment_acceptances`` with
+   the ``environment_sha256`` that the command printed, commit the ledger and run the command again.
+   Never write that comment or the acceptance on your own. A CI waiver does not accept a changed
+   environment, whatever its check or head. Keep three facts separate in the hand-off: the reviewed
+   SQL applies to the run (evidence), the operator run happened at the run commit, and the
+   environment at the checked head is the one that ran (this command). ``not-pinned`` means that
+   neither commit pins a runtime: say that the comparison had nothing to read. Never call that a
+   match.
+
    **Known CI failure.** A red check passes the gate only when a waiver in the
    ``gate_waivers`` of the ledger names it for the checked head. Read the waivers with
    ``bash "$S/sqlreview.sh" ledger waivers "$TICKET" "$PR_HEAD"``, with ``TICKET`` set
@@ -159,8 +178,9 @@ prepares and publishes the release. Never direct the engineer to release.
    checklist.
    Each must show its delivery kind (sheet, file or internal). A missing or extra output stops
    the hand-off. Name each such output and the document that omits it.
-3. **Record** the hand-off in the ledger before the comment: PR, the checked head SHA,
-   reviewer, board state ``pending`` and date, with ``stage: handoff``. Commit and push the
+3. **Record** the hand-off in the ledger before the comment: PR, the checked head SHA, the
+   full run commit as ``run_commit``, reviewer, board state ``pending`` and date, with
+   ``stage: handoff``. The release reads ``run_commit`` to compare the environment again. Commit and push the
    ledger on the agreed branch. The ledger commit moves the PR head. Confirm with
    ``git diff --name-only "$PR_HEAD" "$NEW_HEAD"``, with ``NEW_HEAD`` set to the new head
    SHA, that it changed only ``.sqlreview/ledger.json``. If it did, the gate result and
@@ -186,6 +206,8 @@ prepares and publishes the release. Never direct the engineer to release.
    List agent-applied technical defaults separately, never as human decisions.
    Include offered extras (not built), not additional unrequested extracts.
    List each waiver in the hand-off comment with its check, ``by``, date, issue and source.
+   Give the environment verdict with the run commit and the checked head. For an ``accepted``
+   verdict, name each changed kind, ``by``, date and source.
    Keep row-level data, identifiers and small cell counts out. This PR comment is the
    hand-off. Do not post it on the child issue or the service-desk issue. Draft it for
    the human, or post it when the human authorises that post.

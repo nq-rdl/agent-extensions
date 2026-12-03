@@ -1,0 +1,423 @@
+"""Execution-environment evidence after an operator run (#602).
+
+`release.sh environment RUN HEAD` compares the commit of the operator run with the checked hand-off or
+release head. It reports a change to runtime_ref or framework_ref (`.copier-answers.yml`), to their
+effective dependency pins (`pyproject.toml` or `pixi.toml`) and to `pixi.lock`, and it holds (exit 12).
+A docs-only change does not hold. Only a human acceptance in the ledger's `environment_acceptances`,
+bound to the run commit and to the environment fingerprint at the head, lifts the hold. A CI waiver
+does not. The triage hand-off and the release skill use the same command.
+
+All fixtures are synthetic. The runner strips GIT_* and SQLREVIEW_* variables.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPTS = REPO / "skills" / "data-request-setup" / "scripts"
+SQLREVIEW = SCRIPTS / "sqlreview.sh"
+RELEASE = SCRIPTS / "release.sh"
+TICKET = "example-org/service-desk#90210"
+PR = "example-org/THHSRDLENQ-99186#4"
+
+
+def clean_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "SQLREVIEW_"))}
+    env.pop("CLAUDE_PLUGIN_ROOT", None)
+    return env
+
+
+def run(script, args, cwd):
+    return subprocess.run(["bash", str(script), *args], cwd=cwd, env=clean_env(), capture_output=True,
+                          text=True, timeout=60)
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True,
+                          env=clean_env()).stdout.strip()
+
+
+ANSWERS = "_commit: v0.5.11\nruntime_ref: {runtime}\nframework_ref: {framework}\nproject_slug: sample_cohort\n"
+PYPROJECT = """[project]
+name = "sample-cohort"
+
+[tool.pixi.pypi-dependencies]
+query-builder = {{ git = "https://github.com/example-org/query-builder.git", rev = "{framework}", extras = ["harness"] }}
+
+[tool.pixi.feature.extract.pypi-dependencies]
+rdl-extract = {{ git = "https://github.com/example-org/scaffold.git", rev = "{runtime}", subdirectory = "packages/rdl-extract" }}
+"""
+
+
+def ledger(entries):
+    return json.dumps({"schemaVersion": 1, "entries": entries}, indent=2)
+
+
+def entry(**extra):
+    base = {"ticket": TICKET, "enquiry": "THHSRDLENQ-99186", "stage": "handoff", "stages_done": [],
+            "evidence_revision": {}, "stage_evidence": {}, "decisions": [], "blockers": [], "depends_on": [],
+            "next_action": "engineer-handle: hand off",
+            "verification": {"status": "unverified", "commands": [], "at": "2026-12-03"}}
+    base.update(extra)
+    return base
+
+
+class Child:
+    """A synthetic child with an initialised .sqlreview/, pinned runtime and framework, and a lock."""
+
+    def __init__(self, tmp, pinned=True):
+        self.root = Path(tmp)
+        git(self.root, "init", "-q", "-b", "main")
+        git(self.root, "config", "user.email", "t@example.org")
+        git(self.root, "config", "user.name", "t")
+        r = run(SQLREVIEW, ["init"], self.root)
+        assert r.returncode == 0, r.stderr
+        self.write("README.md", "# sample cohort\n")
+        if pinned:
+            self.pin("v0.5.11", "v0.10.0")
+            self.write("pixi.lock", "version: 6\npackages: [one]\n")
+        self.commit("render")
+        self.run_commit = self.head()
+
+    def write(self, rel, text):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+    def pin(self, runtime, framework, answers=True, pyproject=True):
+        if answers:
+            self.write(".copier-answers.yml", ANSWERS.format(runtime=runtime, framework=framework))
+        if pyproject:
+            self.write("pyproject.toml", PYPROJECT.format(runtime=runtime, framework=framework))
+
+    def commit(self, msg):
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", msg)
+
+    def head(self):
+        return git(self.root, "rev-parse", "HEAD")
+
+    def environment(self, run_ref=None, head_ref="HEAD"):
+        return run(RELEASE, ["environment", run_ref or self.run_commit, head_ref], self.root)
+
+
+def kinds(doc):
+    return sorted(c["kind"] for c in doc["changes"])
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class Verdict(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.c = Child(self._tmp.name)
+
+    def verdict(self, *args, code):
+        r = self.c.environment(*args)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return json.loads(r.stdout), r.stderr
+
+    def test_a_docs_only_change_after_the_run_does_not_hold(self):
+        self.c.write("README.md", "# sample cohort\n\nRunbook moved.\n")
+        self.c.write("docs/runbook.md", "Outputs\n")
+        self.c.commit("docs")
+        doc, err = self.verdict(code=0)
+        self.assertEqual(doc["status"], "unchanged")
+        self.assertEqual(doc["changes"], [])
+        self.assertFalse(doc["hold"])
+        self.assertEqual(doc["run"]["commit"], self.c.run_commit)
+        self.assertEqual(doc["head"]["commit"], self.c.head())
+        self.assertTrue(doc["run_in_head"])
+        self.assertNotIn("environment hold", err)
+
+    def test_a_runtime_change_holds_and_names_the_commits_and_dependencies(self):
+        self.c.pin("v0.5.12", "v0.10.0")
+        self.c.write("pixi.lock", "version: 6\npackages: [two]\n")
+        self.c.commit("move the runtime")
+        doc, err = self.verdict(code=12)
+        self.assertEqual(doc["status"], "changed")
+        self.assertTrue(doc["hold"])
+        self.assertEqual(kinds(doc), ["lock", "runtime_pin", "runtime_ref"])
+        ref = next(c for c in doc["changes"] if c["kind"] == "runtime_ref")
+        self.assertEqual((ref["path"], ref["from"], ref["to"]), (".copier-answers.yml", "v0.5.11", "v0.5.12"))
+        pin = next(c for c in doc["changes"] if c["kind"] == "runtime_pin")
+        self.assertEqual(pin["path"], "pyproject.toml")
+        self.assertIn("v0.5.11", pin["from"])
+        self.assertIn("v0.5.12", pin["to"])
+        self.assertIn("environment hold", err)
+        self.assertIn(self.c.run_commit[:12], err)
+        self.assertIn(self.c.head()[:12], err)
+        for name in ("runtime_ref", "runtime_pin", "lock"):
+            self.assertIn(name, err)
+        self.assertIn("operator run", err)
+        self.assertIn("environment_acceptances", err)
+
+    def test_a_framework_change_holds(self):
+        self.c.pin("v0.5.11", "v0.11.0")
+        self.c.commit("move the framework")
+        doc, _ = self.verdict(code=12)
+        self.assertEqual(kinds(doc), ["framework_pin", "framework_ref"])
+
+    def test_a_framework_pin_moved_without_the_answer_holds(self):
+        self.c.pin("v0.5.11", "v0.11.0", answers=False)
+        self.c.commit("hand-edit the pin")
+        doc, _ = self.verdict(code=12)
+        self.assertEqual(kinds(doc), ["framework_pin"])
+
+    def test_a_lock_only_change_holds(self):
+        self.c.write("pixi.lock", "version: 6\npackages: [three]\n")
+        self.c.commit("relock")
+        doc, _ = self.verdict(code=12)
+        self.assertEqual(kinds(doc), ["lock"])
+
+    def test_a_pin_in_pixi_toml_counts(self):
+        self.c.write("pixi.toml", '[pypi-dependencies]\nrdl-extract = { git = "x", rev = "v0.5.11" }\n')
+        self.c.commit("pixi.toml pin")
+        self.c.run_commit = self.c.head()
+        self.c.write("pixi.toml", '[pypi-dependencies]\nrdl-extract = { git = "x", rev = "v0.5.13" }\n')
+        self.c.commit("move pixi.toml pin")
+        doc, _ = self.verdict(code=12)
+        self.assertEqual([(c["kind"], c["path"]) for c in doc["changes"]], [("runtime_pin", "pixi.toml")])
+
+    def test_a_removed_lock_holds(self):
+        (self.c.root / "pixi.lock").unlink()
+        self.c.commit("drop lock")
+        doc, _ = self.verdict(code=12)
+        self.assertEqual(kinds(doc), ["lock"])
+        self.assertIsNone(doc["changes"][0]["to"])
+
+    def test_the_run_commit_as_head_does_not_hold(self):
+        doc, _ = self.verdict(self.c.run_commit, self.c.run_commit, code=0)
+        self.assertEqual(doc["status"], "unchanged")
+
+    def test_a_change_that_is_reverted_before_the_head_does_not_hold(self):
+        self.c.write("pixi.lock", "version: 6\npackages: [two]\n")
+        self.c.commit("relock")
+        self.c.write("pixi.lock", "version: 6\npackages: [one]\n")
+        self.c.commit("revert relock")
+        doc, _ = self.verdict(code=0)
+        self.assertEqual(doc["status"], "unchanged")
+
+    def test_a_head_that_does_not_contain_the_run_is_reported(self):
+        base = self.c.run_commit
+        self.c.write("README.md", "other\n")
+        self.c.commit("after")
+        head = self.c.head()
+        git(self.c.root, "checkout", "-q", "-b", "side", base + "~0")
+        self.c.write("notes.md", "side\n")
+        self.c.commit("side")
+        doc, _ = self.verdict(head, self.c.head(), code=0)
+        self.assertFalse(doc["run_in_head"])
+
+    def test_an_unknown_ref_is_an_error(self):
+        r = self.c.environment("no-such-ref")
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_the_fingerprint_is_stable_across_docs_commits_and_moves_with_the_environment(self):
+        first, _ = self.verdict(self.c.run_commit, self.c.run_commit, code=0)
+        self.c.write("README.md", "docs\n")
+        self.c.commit("docs")
+        second, _ = self.verdict(code=0)
+        self.assertEqual(first["environment_sha256"], second["environment_sha256"])
+        self.assertRegex(second["environment_sha256"], "^[0-9a-f]{64}$")
+        self.c.write("pixi.lock", "version: 6\npackages: [two]\n")
+        self.c.commit("relock")
+        third, _ = self.verdict(code=12)
+        self.assertNotEqual(second["environment_sha256"], third["environment_sha256"])
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class Legacy(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_a_project_that_pins_nothing_reports_not_pinned_without_a_hold(self):
+        c = Child(self._tmp.name, pinned=False)
+        c.write("README.md", "docs\n")
+        c.commit("docs")
+        r = c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        doc = json.loads(r.stdout)
+        self.assertEqual(doc["status"], "not-pinned")
+        self.assertEqual(doc["changes"], [])
+        self.assertIn("environment note", r.stderr)
+
+    def test_pins_added_after_the_run_hold(self):
+        c = Child(self._tmp.name, pinned=False)
+        c.pin("v0.5.11", "v0.10.0")
+        c.write("pixi.lock", "version: 6\n")
+        c.commit("pin later")
+        r = c.environment()
+        self.assertEqual(r.returncode, 12, r.stderr)
+        doc = json.loads(r.stdout)
+        self.assertEqual(kinds(doc), ["framework_pin", "framework_ref", "lock", "runtime_pin", "runtime_ref"])
+        self.assertTrue(all(ch["from"] is None for ch in doc["changes"]))
+
+
+def acceptance(run_commit, env_sha, head, **over):
+    a = {"run_commit": run_commit, "environment_sha256": env_sha, "head_sha": head, "by": "engineer-handle",
+         "at": "2026-12-03", "source": "https://github.com/example-org/THHSRDLENQ-99186/pull/4#issuecomment-1001",
+         "reason": "The relock changes only a test-only dependency"}
+    a.update(over)
+    return a
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class Acceptance(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.c = Child(self._tmp.name)
+        self.c.write("pixi.lock", "version: 6\npackages: [two]\n")
+        self.c.commit("relock")
+        r = self.c.environment()
+        self.assertEqual(r.returncode, 12, r.stderr)
+        self.held = json.loads(r.stdout)
+
+    def record(self, **extra):
+        self.c.write(".sqlreview/ledger.json", ledger([entry(**extra)]))
+        self.c.commit("ledger")
+
+    def test_a_matching_acceptance_at_the_head_lifts_the_hold_and_is_reported(self):
+        self.record(environment_acceptances=[
+            acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])])
+        r = self.c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        doc = json.loads(r.stdout)
+        self.assertEqual(doc["status"], "accepted")
+        self.assertFalse(doc["hold"])
+        self.assertEqual(kinds(doc), ["lock"])
+        acc = doc["acceptance"]
+        self.assertEqual((acc["by"], acc["ticket"]), ("engineer-handle", TICKET))
+        self.assertIn("issuecomment-1001", acc["source"])
+        self.assertNotIn("reason", acc)
+        self.assertIn("environment accepted", r.stderr)
+
+    def test_an_acceptance_lapses_when_the_environment_changes_again(self):
+        self.record(environment_acceptances=[
+            acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])])
+        self.c.write("pixi.lock", "version: 6\npackages: [three]\n")
+        self.c.commit("relock again")
+        r = self.c.environment()
+        self.assertEqual(r.returncode, 12, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["status"], "changed")
+        self.assertIn("lapsed", r.stderr)
+
+    def test_an_acceptance_for_another_run_does_not_apply(self):
+        other = "0" * 40
+        self.record(environment_acceptances=[
+            acceptance(other, self.held["environment_sha256"], self.held["head"]["commit"])])
+        self.assertEqual(self.c.environment().returncode, 12)
+
+    def test_an_uncommitted_acceptance_does_not_count(self):
+        self.c.write(".sqlreview/ledger.json", ledger([entry(environment_acceptances=[
+            acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])])]))
+        self.assertEqual(self.c.environment().returncode, 12)
+
+    def test_a_ci_waiver_does_not_accept_changed_execution_evidence(self):
+        head = self.held["head"]["commit"]
+        self.record(gate_waivers=[{
+            "gate": "ci", "check": "unit-tests", "head_sha": head, "issue": "example-org/example-scaffold#12",
+            "by": "engineer-handle", "at": "2026-12-03",
+            "source": "https://github.com/example-org/THHSRDLENQ-99186/pull/4#issuecomment-1002",
+            "reason": "Known scaffold failure"}])
+        r = self.c.environment()
+        self.assertEqual(r.returncode, 12, r.stderr)
+
+    def test_an_invalid_ledger_at_the_head_gives_no_acceptance(self):
+        self.record(environment_acceptances=[
+            acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"],
+                       by="claude")])
+        r = self.c.environment()
+        self.assertEqual(r.returncode, 12, r.stderr)
+        self.assertIn("ledger", r.stderr)
+
+
+@unittest.skipUnless(shutil.which("jq"), "the ledger check needs jq")
+class LedgerSchema(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def check(self, e):
+        f = self.root / "ledger.json"
+        f.write_text(ledger([e]))
+        return run(SQLREVIEW, ["ledger", "check", str(f)], self.root)
+
+    def test_a_valid_acceptance_passes(self):
+        r = self.check(entry(environment_acceptances=[acceptance("a" * 40, "b" * 64, "c" * 40)]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_bad_acceptances_name_the_field(self):
+        bad = [
+            acceptance("a" * 40, "b" * 64, "c" * 40, by="github-actions"),
+            acceptance("a" * 40, "b" * 64, "c" * 40, by="dependabot[bot]"),
+            acceptance("a" * 39, "b" * 64, "c" * 40),
+            acceptance("a" * 40, "B" * 64, "c" * 40),
+            acceptance("a" * 40, "b" * 64, "c" * 40, source="unlinked (verbal)"),
+            acceptance("a" * 40, "b" * 64, "c" * 40, reason=""),
+            acceptance("a" * 40, "b" * 64, "c" * 40, scope="everything"),
+        ]
+        for a in bad:
+            with self.subTest(a=a):
+                r = self.check(entry(environment_acceptances=[a]))
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertIn("environment_acceptances", r.stderr)
+        missing = acceptance("a" * 40, "b" * 64, "c" * 40)
+        del missing["reason"]
+        self.assertEqual(self.check(entry(environment_acceptances=[missing])).returncode, 4)
+
+    def test_one_acceptance_per_run_and_environment(self):
+        a = acceptance("a" * 40, "b" * 64, "c" * 40)
+        self.assertEqual(self.check(entry(environment_acceptances=[a, dict(a)])).returncode, 4)
+
+    def test_the_handoff_can_record_the_run_commit(self):
+        handoff = {"pr": PR, "head_sha": "c" * 40, "reviewer": "reviewer-handle", "board_state": "pending",
+                   "date": "2026-12-03"}
+        self.assertEqual(self.check(entry(handoff=handoff)).returncode, 0)
+        self.assertEqual(self.check(entry(handoff=dict(handoff, run_commit="a" * 40))).returncode, 0)
+        r = self.check(entry(handoff=dict(handoff, run_commit="HEAD")))
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("handoff", r.stderr)
+
+
+def flat(path):
+    return " ".join((REPO / path).read_text().split())
+
+
+class SkillContract(unittest.TestCase):
+    def test_the_handoff_gate_runs_the_environment_verdict(self):
+        rst = flat("skills/data-request-triage/references/handoff.rst")
+        self.assertIn('release.sh" environment "<run commit>" "$PR_HEAD"', rst)
+        self.assertIn("exit 12", rst)
+        self.assertIn("environment_acceptances", rst)
+        self.assertIn("A CI waiver does not accept", rst)
+        self.assertIn("run_commit", rst)
+
+    def test_the_release_skill_runs_the_same_verdict(self):
+        body = flat("skills/data-request-release/SKILL.md")
+        self.assertIn('release.sh" environment "<run commit>" "<ref>"', body)
+        self.assertIn("exit 12", body)
+        self.assertIn("handoff.run_commit", body)
+
+    def test_the_ledger_reference_documents_the_acceptance(self):
+        rst = flat("skills/data-request-triage/references/ledger.rst")
+        for token in ("environment_acceptances", "run_commit", "environment_sha256", "A CI waiver"):
+            self.assertIn(token, rst)
+
+    def test_release_sh_help_documents_the_command_and_exit_code(self):
+        r = run(RELEASE, ["--help"], REPO)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("environment RUN HEAD", r.stdout)
+        self.assertIn("12", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

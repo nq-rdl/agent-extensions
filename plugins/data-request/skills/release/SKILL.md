@@ -109,6 +109,17 @@ the engineer comments `done: P3 <commit>` on the PR, or you withdraw it there." 
 `withdrawn: P3 <reason>` with the analyst's own reason. Do not draft it without a reason. Post
 nothing. Never edit the record to pass the gate without a strict comment.
 
+Then compare the execution environment. Read the run commit from `handoff.run_commit` in
+`bash "$S/sqlreview.sh" ledger get "$TICKET"`, with `TICKET` set to the ticket of the entry. An older entry has no `run_commit`. Then read the run
+commit from the hand-off comment on the deliverable PR. If neither names it, the environment is
+unchecked: hold the release and ask the engineer for the run commit. Never guess it. Then run
+`bash "$S/release.sh" environment "<run commit>" "<ref>"`. An exit 12 holds the release: give the
+compared commits and each changed kind from its stderr, and stop before step 1. The next step is a
+new operator run at the ref, or a human acceptance in the ledger that the engineer records (triage
+`handoff.rst`, *Execution environment*). A CI waiver does not accept it. Exit 0 is `unchanged`,
+`accepted` or `not-pinned`. Name the verdict in the draft notes. For `accepted`, name who accepted
+which change. For `not-pinned`, say that there was nothing to compare.
+
 ## 1. Gather the release evidence
 
 Read every source at the tag with `git show <tag>:<path>`, never the working tree or another

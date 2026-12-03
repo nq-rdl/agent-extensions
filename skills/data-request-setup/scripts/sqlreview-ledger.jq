@@ -35,6 +35,16 @@ def waiver:
   type == "object" and all(.[]; plain) and keys == ["at", "by", "check", "gate", "head_sha", "issue", "reason", "source"] and
   .gate == "ci" and (.check | nonempty) and (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and
   (.issue | ticket) and (.by | human) and (.at | nonempty) and (.source | comment_url) and (.reason | nonempty);
+# A human acceptance of an execution environment that changed after the operator run (#602). It holds for one run
+# commit and one environment fingerprint (release.sh environment), so it lapses when the dependencies change again.
+# It is not a gate waiver: a CI waiver never accepts a changed environment.
+def environment_acceptance:
+  def plain: type == "string" and (test("[\\t\\r\\n]") | not);
+  type == "object" and all(.[]; plain) and
+  keys == ["at", "by", "environment_sha256", "head_sha", "reason", "run_commit", "source"] and
+  (.run_commit | test("^[0-9a-f]{40}$")) and (.head_sha | test("^[0-9a-f]{40}$")) and
+  (.environment_sha256 | test("^[0-9a-f]{64}$")) and
+  (.by | human) and (.at | nonempty) and (.source | comment_url) and (.reason | nonempty);
 # One [field, passed] pair per rule, so a refusal can name the field and never the value.
 def entry_checks:
   . as $entry |
@@ -65,9 +75,13 @@ def entry_checks:
    ["verification", (.verification | type == "object" and (.status | IN("unverified", "partial", "verified")) and
      (.commands | strings) and (.at | nonempty))],
    ["handoff", (if has("handoff") then (.handoff | type == "object" and (.pr | ticket) and
-     (.head_sha | nonempty) and (.reviewer | identity) and (.board_state | nonempty) and (.date | nonempty)) else true end)],
+     (.head_sha | nonempty) and (.reviewer | identity) and (.board_state | nonempty) and (.date | nonempty) and
+     (if has("run_commit") then (.run_commit | type == "string" and test("^[0-9a-f]{40}$")) else true end)) else true end)],
    ["gate_waivers", (if has("gate_waivers") then (.gate_waivers | type == "array" and all(.[]; waiver) and
-     length == (map([.gate, .check, .head_sha]) | unique | length)) else true end)]]
+     length == (map([.gate, .check, .head_sha]) | unique | length)) else true end)],
+   ["environment_acceptances", (if has("environment_acceptances") then (.environment_acceptances | type == "array" and
+     all(.[]; environment_acceptance) and length == (map([.run_commit, .environment_sha256]) | unique | length))
+     else true end)]]
   end;
 def entry: all(entry_checks[]; .[1] == true);
 def entry_errors: [entry_checks[] | select(.[1] != true) | .[0]];
