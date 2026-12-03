@@ -1692,6 +1692,7 @@ class Guard(unittest.TestCase):
                 try:
                     content = json.dumps(in_shared_project(json.loads(content)))
                 except ValueError:
+                    # Content that is not JSON is passed on unchanged, so the guard meets the malformed write itself.
                     pass
                 event["tool_input"]["content"] = content
             r = subprocess.run(["bash", str(GUARD)], input=json.dumps(event), text=True, cwd=shared_project().root,
