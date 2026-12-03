@@ -14,7 +14,8 @@
 #   reviews/*/review.md, scope.md       deny  (rendered from the JSON by `sqlreview.sh render`)
 #   ledger.json                         deny  (triage entries use validated atomic ledger set)
 #   config.json                         ask   (config changes go through /data-request:setup)
-#   releases/*/release.json             Write → content run through `release.sh check`; Edit → deny
+#   releases/*/release.json             Write → content run through `release.sh check`; a write that makes it approved must
+#                                        name HEAD as its commit; Edit → deny
 #   releases/*/release.md               deny  (rendered from the record by `release.sh render`)
 #   reviews/*/explain.json              Write → its `by` must be a handle, not an email (#419); Edit → deny
 #   amendments/<request>.json           Write → content run through `release.sh amend-check`; Edit → deny
@@ -509,6 +510,19 @@ case "$rel" in
       decide deny "$rel has no project root: $release_root has no .sqlreview directory, so release.sh cannot compare the claims with the reviews. Write the record under the project that holds .sqlreview/reviews/."
     out="$(printf '%s' "$content" | SQLREVIEW_ROOT="$release_root" bash "$(dirname "$checker")/release.sh" check --stdin 2>&1)" ||
       decide deny "$rel rejected by release.sh check: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//'). Put each claim to the analyst via AskUserQuestion and record decided_by and decided_at only from an answered question; keep status draft while any claim is pending or any question is open."
+    # A write that makes the record approved must name the release candidate HEAD as its commit. An older ancestor would
+    # compare the claims with older reviews and hide a stale claim. A record that is already approved on disk keeps the
+    # ancestor rule only, so a published record stays valid after later review revisions.
+    if printf '%s' "$content" | jq -e 'type == "object" and .status == "approved"' >/dev/null 2>&1 &&
+       ! { [ -f "$abs" ] && jq -e 'type == "object" and .status == "approved"' "$abs" >/dev/null 2>&1; }; then
+      rec_commit="$(printf '%s' "$content" | jq -r '.commit | strings' 2>/dev/null)"
+      case "$rec_commit" in ""|*[!0-9a-f]*) rec_commit="" ;; esac
+      head_commit="$(git -C "$release_root" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || head_commit=""
+      if [ -n "$rec_commit" ] && [ -n "$head_commit" ] &&
+         [ "$(git -C "$release_root" rev-parse --verify --quiet "$rec_commit^{commit}" 2>/dev/null)" != "$head_commit" ]; then
+        decide deny "$rel rejected: an approved record must name the release candidate HEAD as its commit (HEAD is $head_commit). Set commit to that commit, or keep status draft."
+      fi
+    fi
     expected_tag="${rel#releases/}"; expected_tag="${expected_tag%/*}"
     printf '%s' "$content" | jq -e --arg t "$expected_tag" '.tag == $t' >/dev/null ||
       decide deny "The record's tag must match its directory: releases/$expected_tag/."

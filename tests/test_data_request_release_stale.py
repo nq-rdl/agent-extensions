@@ -150,16 +150,30 @@ class StaleClaims(unittest.TestCase):
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertIn(f"approved: C1: review {SLUG} revision 2 is older than the current revision 3", r.stdout)
 
-    def test_an_unresolvable_commit_falls_back_to_the_working_tree_and_says_so(self):
-        note = "note: the record commit is not in this clone, so claims are compared with the working-tree reviews"
-        r = self.check(record())
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(r.stderr.count(note), 1, r.stderr)
-        self.publish_revision_3()
+    def test_an_approved_record_whose_commit_is_not_in_the_clone_fails_without_a_fallback(self):
+        want = "approved: the record commit is not in this clone"
         r = self.check(record())
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
-        self.assertIn("revision 2 is older than the current revision 3", r.stdout)
-        self.assertIn(note, r.stderr)
+        self.assertIn(want, r.stdout)
+        self.assertIn("git fetch --unshallow", r.stdout)
+        self.assertNotIn("working-tree", r.stderr)
+
+    def test_a_shallow_clone_does_not_fail_a_valid_historical_record(self):
+        self.publish_revision_3()
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = Path(tmp) / "clone"
+            subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{self.p.root}", str(clone)],
+                           check=True, capture_output=True, env=clean_env())
+            rec = clone / RECORD
+            rec.parent.mkdir(parents=True, exist_ok=True)
+            rec.write_text(json.dumps(record(commit=self.base)))
+            r = run(RELEASE, ["check", RECORD], clone)
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+            self.assertIn("approved: the record commit is not in this clone", r.stdout)
+            self.assertNotIn("older than", r.stdout)
+            git(clone, "fetch", "-q", "--unshallow")
+            r = run(RELEASE, ["check", RECORD], clone)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_draft_is_compared_with_the_working_tree_whatever_its_commit(self):
         self.publish_revision_3()
@@ -184,7 +198,8 @@ class StaleClaims(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"held: {want}; ", r.stderr)
         self.assertNotIn("no current record", r.stderr)
-        r = self.check(record())
+        self.p.commit("symlink the review")
+        r = self.check(record(commit=git(self.p.root, "rev-parse", "HEAD")))
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertIn(f"approved: {want}", r.stdout)
 
@@ -194,7 +209,8 @@ class StaleClaims(unittest.TestCase):
         for body in ('{"revision": 2.5}', '{"revision": "2"}', "{not json"):
             with self.subTest(body=body):
                 path.write_text(body)
-                r = self.check(record())
+                self.p.commit(f"review {body}")
+                r = self.check(record(commit=git(self.p.root, "rev-parse", "HEAD")))
                 self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
                 self.assertIn(f"approved: {want}", r.stdout)
                 r = self.check(record(status="draft"))
@@ -263,17 +279,22 @@ class StaleClaims(unittest.TestCase):
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertIn("approved: C2: scope sql__v1__other has no record at the record commit", r.stdout)
 
-    def test_a_record_commit_that_is_not_an_ancestor_of_head_is_noted(self):
+    def test_an_approved_record_commit_that_is_not_an_ancestor_of_head_fails(self):
         git(self.p.root, "checkout", "-q", "-b", "side")
         self.p.write("side.txt", "x")
         self.p.commit("side work")
         side = git(self.p.root, "rev-parse", "HEAD")
         git(self.p.root, "checkout", "-q", "main")
         r = self.check(record(commit=side))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("approved: the record commit is not an ancestor of HEAD", r.stdout)
+        r = self.check(record(status="draft", commit=side))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("note: the record commit is not an ancestor of HEAD", r.stderr)
         r = self.check(record(commit=self.base))
-        self.assertNotIn("ancestor", r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("ancestor", r.stdout + r.stderr)
+        r = self.check(record(commit=git(self.p.root, "rev-parse", "HEAD")))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_newer_approved_citation_says_to_commit_the_reviews_first(self):
         doc = record(commit=self.base)
@@ -344,6 +365,29 @@ class StaleClaims(unittest.TestCase):
         self.assertEqual(decision, "deny")
         self.assertIn("older than the current revision 3", reason)
         self.assertEqual(self.guard(record(status="draft"))[0], "allow")
+
+    def test_the_guard_denies_approval_at_an_older_ancestor_commit(self):
+        self.publish_revision_3()
+        decision, reason = self.guard(record(commit=self.base))
+        self.assertEqual(decision, "deny")
+        self.assertIn("release candidate HEAD", reason)
+        self.assertIn(self.head, reason)
+        # An older record on disk is also a new approval when the file is a draft.
+        self.p.write(RECORD, json.dumps(record(status="draft")))
+        self.assertEqual(self.guard(record(commit=self.base))[0], "deny")
+
+    def test_the_guard_allows_approval_at_head(self):
+        self.assertEqual(self.guard(record(commit=self.base))[0], "allow")
+        self.publish_revision_3()
+        doc = record(commit=self.head)
+        doc["claims"][0]["sources"][0]["revision"] = 3
+        doc["evidence"][0]["revision"] = 3
+        self.assertEqual(self.guard(doc)[0], "allow")
+
+    def test_the_guard_keeps_the_ancestor_rule_for_a_record_already_approved_on_disk(self):
+        self.p.write(RECORD, json.dumps(record(commit=self.base)))
+        self.publish_revision_3()
+        self.assertEqual(self.guard(record(commit=self.base))[0], "allow")
 
 
 def flat(path):

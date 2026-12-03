@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: the guard needs a newly approved release record to name the release candidate HEAD as its commit'
+time: 2026-12-03T14:10:02.000000000Z

@@ -81,14 +81,16 @@
 #                            "current" means. A draft is compared with the working-tree reviews,
 #                            the newest records. An approved record is compared with the reviews
 #                            in git at its own commit, so a published record stays valid after a
-#                            later revision. If that commit is not in this clone, the working tree
-#                            is used and a "note:" line says so. A review or scope file that is not
+#                            later revision. An approved record whose commit is not in this clone
+#                            fails (fetch it first, for a shallow clone git fetch --unshallow), and
+#                            so does one whose commit is not an ancestor of HEAD or HEAD itself. A review or scope file that is not
 #                            a plain file with a whole-number revision is not skipped: it is a
 #                            violation for an approved record and a "held:" line for a draft. A
 #                            source with no current record gets a "note:" line and is not compared.
 #                            Outside a project a "note:" line says that nothing is compared. If the
 #                            revisions cannot be read, an approved record fails. render marks a
-#                            held draft claim [held]
+#                            held draft claim [held]. A FILE outside a .sqlreview/releases/<tag>/ path
+#                            is compared with the project of the current directory
 #   render FILE              the paste-ready release body (Markdown) from a valid record; a draft
 #                            shows its pending claims and open questions. Before the limitations
 #                            comes "## Criteria in this release" (the criteria table), or one line:
@@ -324,9 +326,11 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
 
 # The current revision of every review and scope, as {review: {slug: n}, scope: {slug: n}}. A file that is not a plain
 # file with a whole-number revision gets the value "unreadable". For an approved record the reviews are read from git at
-# the record's own commit, so a published record stays valid after a later revision. A draft, and an approved record
-# whose commit is not in this clone, read the working tree (the newest records). $1 is the record file. $2 "quiet"
-# prints no note. Prints null with a note outside a project (status 0), and null with status 1 when the map fails.
+# the record's own commit, so a published record stays valid after a later revision. A draft reads the working tree,
+# the newest records. $1 is the record file. $2 "quiet" prints no note. Prints null with a note outside a project
+# (status 0). Prints null with status 1 when the map fails, status 3 when an approved record commit is not in this
+# clone (there is no fallback to the working tree, which could fail a valid historical record), and status 4 when
+# it is not an ancestor of HEAD (and not HEAD itself).
 rl_current_revisions() {
   local root commit="" crc=0 out='{"review":{},"scope":{},"at_commit":false}' quiet="${2:-}"
   root="$(sr_find_root 2>/dev/null)" || {
@@ -336,15 +340,12 @@ rl_current_revisions() {
   commit="$(jq -r 'select(type == "object" and .status == "approved") | .commit | strings' "$1" 2>/dev/null)"
   case "$commit" in ""|*[!0-9a-f]*) commit="" ;; esac
   if [ -n "$commit" ]; then
-    if command -v git >/dev/null 2>&1 && commit="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)"; then
-      out='{"review":{},"scope":{},"at_commit":true}'
-      git -C "$root" merge-base --is-ancestor "$commit" HEAD 2>/dev/null || crc=$?
-      # Status 1 means not an ancestor. Other statuses (no HEAD yet) say nothing useful.
-      [ "${crc:-0}" -ne 1 ] || [ "$quiet" = quiet ] || printf 'note: the record commit is not an ancestor of HEAD, so it may come from another branch\n' >&2
-    else
-      [ "$quiet" = quiet ] || printf 'note: the record commit is not in this clone, so claims are compared with the working-tree reviews\n' >&2
-      commit=""
-    fi
+    command -v git >/dev/null 2>&1 && commit="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)" ||
+      { printf 'null'; return 3; }
+    out='{"review":{},"scope":{},"at_commit":true}'
+    git -C "$root" merge-base --is-ancestor "$commit" HEAD 2>/dev/null || crc=$?
+    # Status 1 means not an ancestor. Other statuses (no HEAD yet) say nothing useful.
+    [ "$crc" -ne 1 ] || { printf 'null'; return 4; }
   fi
   if [ -n "$commit" ]; then out="$(rl_revisions_at_commit "$root" "$commit" "$out")" || { printf 'null'; return 1; }
   else out="$(rl_revisions_in_tree "$root" "$out")" || { printf 'null'; return 1; }
@@ -410,8 +411,13 @@ rl_check_file() {
   cur="$(rl_current_revisions "$1")" || crc=$?
   if [ "$crc" -ne 0 ]; then
     cur=null
-    printf 'note: the current review revisions could not be read, so claim revisions are not compared\n' >&2
-    jq -e 'type == "object" and .status == "approved"' "$1" >/dev/null 2>&1 && failed='approved: the current review revisions could not be read'
+    case "$crc" in
+      3) printf -v failed '%s' 'approved: the record commit is not in this clone, so the claims cannot be compared; fetch it (git fetch --unshallow, or fetch the commit) before checking' ;;
+      4) failed='approved: the record commit is not an ancestor of HEAD; set commit to the release candidate commit on this branch' ;;
+      *) printf 'note: the current review revisions could not be read, so claim revisions are not compared\n' >&2
+         failed='approved: the current review revisions could not be read' ;;
+    esac
+    jq -e 'type == "object" and .status == "approved"' "$1" >/dev/null 2>&1 || failed=""
   fi
   out="$(jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$cur" "$RL_JQ"' release_errors($cur)' "$1" 2>/dev/null)" || { printf 'not valid JSON\n'; return 4; }
   jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$cur" "$RL_JQ"' held_lines($cur)' "$1" >&2 2>/dev/null || true
@@ -428,7 +434,9 @@ rl_check_file() {
 # It replaces SQLREVIEW_ROOT, which would otherwise point at another project. Other paths change nothing.
 rl_root_from_path() { # <record file>
   local abs root rest
-  abs="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)/$(basename "$1")" || return 0
+  # A directory that cannot be entered means the path is not a project record, so the cwd project stays.
+  abs="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 0
+  abs="$abs/$(basename "$1")"
   case "$abs" in */.sqlreview/releases/*/release.json) ;; *) return 0 ;; esac
   root="${abs%%/.sqlreview/*}"; rest="${abs#"$root"/.sqlreview/}"
   case "$rest" in releases/*/release.json) ;; *) return 0 ;; esac
