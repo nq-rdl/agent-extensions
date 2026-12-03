@@ -73,7 +73,7 @@
 #                            runtime_pin or framework_pin (the rdl-extract or query-builder line of pyproject.toml
 #                            or pixi.toml), pin_unparsed (a manifest that names rdl-extract or query-builder in a
 #                            form that the single-line rule cannot read, such as a split or dotted table or a
-#                            PEP 508 string: the blob id of that manifest, so any change to it holds). A manifest
+#                            PEP 508 string, or a triple-quoted string that spans lines: the blob id of that manifest, so any change to it holds). A manifest
 #                            that names a pinned package outside a key line, such as in a description string
 #                            or a PEP 508 string, is compared as a whole file, so any edit to it holds. The
 #                            acceptance path applies. Names match as pip does: case is ignored and a run of
@@ -1192,7 +1192,8 @@ def uncomment: uncomment_with(false);
 # whose braces and brackets balance. It is recorded with the TOML table header above it. These forms set unparsed:
 # a key line that is not complete, a dotted key that holds a package name after a dependency word, a table header
 # that holds a package name after a dependency word, a package name used as a key after an opening brace or a comma,
-# and a PEP 508 string, quoted or triple-quoted, that holds a package name and a specifier or marker. A bare quoted name in a list, a table header such as a task table, and a mention inside the
+# a PEP 508 string, quoted or triple-quoted, that holds a package name and a specifier or marker, and a triple-quoted
+# string that opens on one line and closes on a later line (its contents are not read). A bare quoted name in a list, a table header such as a task table, and a mention inside the
 # value of another key do not count. A comment-only line is ignored.
 RL_PIN_JQ="$RL_COMMENT_JQ"'
 def clean: uncomment | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
@@ -1222,6 +1223,7 @@ split("\n") | map(select(test("^[[:space:]]*#") | not) | clean | select(length >
 | ($l | at(isr)) as $r | ($l | at(isq)) as $q
 | {runtime: ($r | joined), framework: ($q | joined),
    unparsed: (([$j[] | select(names and ((isr or isq) | not))] | length > 0)
+     or ([$l[] | select(([scan("\"\"\"")] | length) % 2 == 1 or ([scan("\u0027\u0027\u0027")] | length) % 2 == 1)] | length > 0)
      or (($l | join("\n") | test("\"\"\"|\u0027\u0027\u0027")) and ($glued > $whole or $jglued > $whole)))}'
 # The text of .copier-answers.yml on stdin to the value of the top-level key $k, as PyYAML reads it: the last line
 # wins. A value that starts with a block, anchor, alias, tag, flow or other marker is true, which no string value can be. An empty

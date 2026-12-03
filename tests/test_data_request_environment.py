@@ -444,6 +444,52 @@ class UnparsedPins(unittest.TestCase):
                 self.assertEqual([(ch["kind"], ch["path"]) for ch in doc["changes"]], [("pin_unparsed", path)])
                 self.assertRegex(doc["changes"][0]["to"], "^[0-9a-f]{40}$")
 
+    def test_a_multiline_triple_quoted_string_holds_on_any_change(self):
+        """The string opens and closes on lines other than the requirement (#602 review)."""
+        for q in ('"' * 3, "\'" * 3):
+            body = "[project]\ndependencies = [\n  %s\nrdl-extract @ git+https://example.invalid/repo.git@{rev}\n%s,\n]\n" % (q, q)
+            other = "[project]\nname = '{rev}'\ndependencies = [\n  %s\nnumpy\n%s,\n]\n" % (q, q)
+            for label, text, path in (("pin", body, "pyproject.toml"), ("pixi", body, "pixi.toml"),
+                                      ("elsewhere", other, "pyproject.toml")):
+                with self.subTest(quote=q, case=label):
+                    tmp = tempfile.TemporaryDirectory()
+                    self.addCleanup(tmp.cleanup)
+                    c = Child(tmp.name, pinned=False)
+                    c.write(path, text.format(rev="v1"))
+                    c.commit("pin")
+                    c.run_commit = c.head()
+                    c.write(path, text.format(rev="v2"))
+                    c.commit("move")
+                    r = c.environment()
+                    self.assertEqual(r.returncode, 12, r.stderr)
+                    changes = json.loads(r.stdout)["changes"]
+                    self.assertEqual([(ch["kind"], ch["path"]) for ch in changes], [("pin_unparsed", path)])
+
+    def test_an_unchanged_multiline_manifest_does_not_hold(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c = Child(tmp.name, pinned=False)
+        c.write("pyproject.toml", '[project]\ndescription = """\nfirst line\nsecond line\n"""\n')
+        c.commit("multiline")
+        c.run_commit = c.head()
+        c.write("README.md", "docs\n")
+        c.commit("docs")
+        r = c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_multiline_string_inside_a_comment_does_not_count(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c = Child(tmp.name, pinned=False)
+        text = '[project]\nname = "{rev}"\n# note = """\n# more\n'
+        c.write("pyproject.toml", text.format(rev="v1"))
+        c.commit("comment")
+        c.run_commit = c.head()
+        c.write("pyproject.toml", text.format(rev="v2"))
+        c.commit("rename")
+        r = c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_a_normalised_name_on_a_key_line_is_read_as_a_pin(self):
         for key in ("rdl_extract", "RDL.Extract", "rdl--extract"):
             with self.subTest(key=key):
