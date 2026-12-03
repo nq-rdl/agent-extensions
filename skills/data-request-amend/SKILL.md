@@ -2,13 +2,10 @@
 name: data-request-amend
 license: CC-BY-4.0
 description: >-
-  Classify analyst amendments to an operator-run or released RDL extract.
-  Renames, reorders, dropped already-surfaced columns and presentation changes go through
-  query-builder's projection extension points; anything that changes rows or meaning
-  becomes a paste-ready engineer hand-off. A combined request is split per part: safe
-  parts are completed and only the engineer parts are handed off. Use when an extract needs different
-  output than was agreed; a defect in delivered output goes to fix, and before the first
-  release, a logic change goes to fix.
+  Classify amendments to an operator-run or released RDL extract: presentation changes go
+  through query-builder projections; changes to rows or meaning become an engineer hand-off.
+  Use when an extract needs different output than was agreed; a defect in delivered output
+  goes to fix, and before the first release, a logic change goes to fix.
 argument-hint: '<requested change> [builder, cohort.yaml, SQL or extract path]'
 user-invocable: true
 compatibility: >-

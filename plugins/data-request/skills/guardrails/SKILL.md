@@ -1,10 +1,9 @@
 ---
 license: CC-BY-4.0
 description: >-
-  Apply advisory RDL cohort-SQL guardrails when drafting, changing, mapping, validating
-  or reviewing request pipelines, SQL and query-builder resolvers. Covers spec
-  composition, indexed filters, source timezones, join evidence and researcher
-  modelling choices, with pointers to authoritative sources.
+  Advisory RDL cohort-SQL guardrails for drafting, changing, mapping, validating or
+  reviewing request SQL and query-builder resolvers: spec composition, indexed filters,
+  source timezones, join evidence and modelling choices.
 argument-hint: '[request, SQL path or resolver]'
 user-invocable: true
 compatibility: >-
