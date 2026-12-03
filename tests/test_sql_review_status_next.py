@@ -16,6 +16,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from pathlib import Path
 
 try:  # `unittest discover -s tests` puts tests/ on sys.path; `-m unittest tests.x` does not
     from test_sql_review_scripts import SQL_V1, SQL_V2, Project, git, review_doc, run, scope_doc
@@ -120,6 +121,12 @@ class StatusNext(unittest.TestCase):
 
     def review(self):
         self.reviewed(SLUG, SQL)
+
+    def handoff(self, **over):
+        """A hand-off record whose head is the current commit, so it contains the reviewed commit (#600)."""
+        if git(self.p.root, "status", "--porcelain").stdout.strip():
+            self.p.commit("record state before the hand-off")
+        return dict(HANDOFF, head_sha=git(self.p.root, "rev-parse", "HEAD").stdout.strip(), **over)
 
     def assert_rescope(self, row, why, then, pre=""):
         # An intake change alone may need new SQL, so the hint offers the draft before the one rescope.
@@ -389,7 +396,7 @@ class StatusNext(unittest.TestCase):
         # Without a recorded hand-off the operator run, UAT and hand-off come first (StatusStageOrder).
         self.assertEqual(self.row()["next"], OPERATOR_NEXT)
         self.p.root.joinpath(".sqlreview", "ledger.json").write_text(
-            json.dumps({"schemaVersion": 1, "entries": [ledger_entry(handoff=HANDOFF)]}))
+            json.dumps({"schemaVersion": 1, "entries": [ledger_entry(handoff=self.handoff())]}))
         self.assertEqual(self.row()["next"], f"/data-request:explain {SQL} to walk the analyst through the review")
         marker = self.p.review_dir(SLUG) / "explain.json"
         base = {"sql_sha256": sha(SQL_V1), "review_revision": 1, "at": "2026-09-30T00:00:00Z", "by": "analyst-login"}
@@ -593,10 +600,10 @@ class StatusStageOrder(StatusNext):
     def test_current_review_with_a_recorded_handoff_names_explain(self):
         self.sql(SQL_V1)
         self.review()
-        self.write_ledger(ledger_entry(handoff=HANDOFF))
+        self.write_ledger(ledger_entry(handoff=self.handoff()))
         self.assertEqual(self.row()["next"], f"/data-request:explain {SQL} to walk the analyst through the review")
         # One ticket covers the whole project, so an artifact that names another SQL file does not unbind it.
-        self.write_ledger(ledger_entry(handoff=HANDOFF, stage_evidence=self.evidence("sql/v1/other.sql")))
+        self.write_ledger(ledger_entry(handoff=self.handoff(), stage_evidence=self.evidence("sql/v1/other.sql")))
         self.assertEqual(self.row()["next"], f"/data-request:explain {SQL} to walk the analyst through the review")
 
     @staticmethod
@@ -613,15 +620,15 @@ class StatusStageOrder(StatusNext):
         a, b = "example-org/service-desk#1", "example-org/service-desk#2"
         cases = [
             # No entry names this SQL, so nothing ties a hand-off to this review.
-            ("no association", [ledger_entry(ticket=a, handoff=HANDOFF), ledger_entry(ticket=b)], OPERATOR_NEXT),
+            ("no association", [ledger_entry(ticket=a, handoff=self.handoff()), ledger_entry(ticket=b)], OPERATOR_NEXT),
             # The hand-off belongs to the ticket of another SQL file. This review's ticket has none.
-            ("other ticket", [ledger_entry(ticket=a, handoff=HANDOFF, stage_evidence=self.evidence("sql/v1/other.sql")),
+            ("other ticket", [ledger_entry(ticket=a, handoff=self.handoff(), stage_evidence=self.evidence("sql/v1/other.sql")),
                               ledger_entry(ticket=b, stage_evidence=self.evidence(SQL))], OPERATOR_NEXT),
             # Every ticket that names this SQL must record a hand-off.
-            ("one of two", [ledger_entry(ticket=a, handoff=HANDOFF, stage_evidence=self.evidence(SQL)),
+            ("one of two", [ledger_entry(ticket=a, handoff=self.handoff(), stage_evidence=self.evidence(SQL)),
                             ledger_entry(ticket=b, stage_evidence=self.evidence(SQL))], OPERATOR_NEXT),
             ("own ticket", [ledger_entry(ticket=a, stage_evidence=self.evidence("sql/v1/other.sql")),
-                            ledger_entry(ticket=b, handoff=HANDOFF, stage_evidence=self.evidence(SQL))], explain),
+                            ledger_entry(ticket=b, handoff=self.handoff(), stage_evidence=self.evidence(SQL))], explain),
         ]
         for name, entries, want in cases:
             with self.subTest(name):
@@ -701,6 +708,132 @@ for _name in [n for n in dir(StatusNext) if n.startswith("test_")]:
     if _name not in StatusStageOrder.__dict__:
         setattr(StatusStageOrder, _name, None)
 del _name
+
+
+class HandoffBinding(unittest.TestCase):
+    """#600: a hand-off counts only for the review revision and SQL that it handed off."""
+
+    setUp, status, sql, row, fingerprint, reviewed, scope, review, handoff = (
+        StatusNext.setUp, StatusNext.status, StatusNext.sql, StatusNext.row, StatusNext.fingerprint,
+        StatusNext.reviewed, StatusNext.scope, StatusNext.review, StatusNext.handoff)
+    EXPLAIN = f"/data-request:explain {SQL} to walk the analyst through the review"
+
+    def write_ledger(self, *entries):
+        path = self.p.root / ".sqlreview" / "ledger.json"
+        path.write_text(json.dumps({"schemaVersion": 1, "entries": list(entries)}, indent=2))
+        r = run(["ledger", "check", str(path)], self.p.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return path
+
+    def review_json(self):
+        return json.loads((self.p.review_dir(SLUG) / "review.json").read_text())
+
+    def bound(self):
+        doc = self.review_json()
+        return [{"slug": SLUG, "revision": doc["revision"], "sql_sha256": doc["sql_sha256"]}]
+
+    def send_back_and_revise(self, revision=2, recorded_at="2026-10-02T00:00:00Z"):
+        """The analyst sends back. The engineer changes the SQL and publishes the next review revision."""
+        self.sql(SQL_V2)
+        self.p.write_json(SLUG, "review.json", review_doc(SLUG, SQL, revision=revision, recorded_at=recorded_at,
+                                                          **self.fingerprint()))
+        r = run(["snapshot", SLUG, SQL], self.p.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.row()["state"], "current")
+
+    def test_a_bound_hand_off_names_explain(self):
+        self.sql(SQL_V1)
+        self.review()
+        self.write_ledger(ledger_entry(handoff=self.handoff(reviews=self.bound())))
+        self.assertEqual(self.row()["next"], self.EXPLAIN)
+
+    def test_a_new_review_revision_after_a_bound_hand_off_names_the_operator_run_again(self):
+        self.sql(SQL_V1)
+        self.review()
+        self.write_ledger(ledger_entry(handoff=self.handoff(reviews=self.bound())))
+        self.send_back_and_revise()
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_a_bound_hand_off_of_another_revision_of_the_same_sql_does_not_count(self):
+        self.sql(SQL_V1)
+        self.review()
+        stale = [dict(self.bound()[0], revision=self.bound()[0]["revision"] + 1)]
+        self.write_ledger(ledger_entry(handoff=self.handoff(reviews=stale)))
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_an_older_hand_off_counts_only_while_its_head_contains_the_review(self):
+        # The reproduction of #600: the first hand-off has no reviews list. Revision 2 reviews SQL that was
+        # committed after the handed-off head, so status names the operator run, not explain.
+        self.sql(SQL_V1)
+        self.review()
+        self.write_ledger(ledger_entry(handoff=self.handoff()))
+        self.assertEqual(self.row()["next"], self.EXPLAIN)
+        self.send_back_and_revise()
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_an_older_hand_off_before_a_later_dated_review_does_not_count(self):
+        # A new revision of the same SQL commit: the commit test passes, the date shows the review is newer.
+        self.sql(SQL_V1)
+        self.review()
+        self.write_ledger(ledger_entry(handoff=self.handoff()))
+        self.p.write_json(SLUG, "review.json", review_doc(SLUG, SQL, revision=2, recorded_at="2026-10-05T00:00:00Z",
+                                                          **self.fingerprint()))
+        self.assertEqual(self.row()["state"], "current")
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_an_older_hand_off_whose_head_is_not_here_does_not_count(self):
+        self.sql(SQL_V1)
+        self.review()
+        self.write_ledger(ledger_entry(handoff=dict(HANDOFF, head_sha="b" * 40)))
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+        self.write_ledger(ledger_entry(handoff=dict(HANDOFF, head_sha="commit-the-gate-was-checked-on")))
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_the_earlier_hand_off_stays_as_history_after_the_new_one(self):
+        self.sql(SQL_V1)
+        self.review()
+        first = self.handoff(reviews=self.bound())
+        self.send_back_and_revise()
+        second = self.handoff(reviews=self.bound(), date="2026-10-03")
+        self.write_ledger(ledger_entry(handoff=second, handoff_history=[first]))
+        self.assertEqual(self.row()["next"], self.EXPLAIN)
+
+
+@unittest.skipUnless(shutil.which("jq"), "the ledger check needs jq")
+class HandoffSchema(unittest.TestCase):
+    def check(self, **extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "ledger.json"
+            f.write_text(json.dumps({"schemaVersion": 1, "entries": [ledger_entry(**extra)]}))
+            return run(["ledger", "check", str(f)], tmp)
+
+    def test_reviews_and_history_are_optional_and_checked(self):
+        good = [{"slug": SLUG, "revision": 2, "sql_sha256": "c" * 64}]
+        self.assertEqual(self.check(handoff=HANDOFF).returncode, 0)
+        self.assertEqual(self.check(handoff=dict(HANDOFF, reviews=good)).returncode, 0)
+        self.assertEqual(self.check(handoff=dict(HANDOFF, reviews=good), handoff_history=[HANDOFF]).returncode, 0)
+        bad = [[], [{"slug": SLUG, "revision": 2}], [{"slug": SLUG, "revision": "2", "sql_sha256": "c" * 64}],
+               [{"slug": SLUG, "revision": 2, "sql_sha256": "C" * 64}], good + good,
+               [dict(good[0], note="x")]]
+        for reviews in bad:
+            with self.subTest(reviews=reviews):
+                r = self.check(handoff=dict(HANDOFF, reviews=reviews))
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertIn("handoff", r.stderr)
+        r = self.check(handoff=HANDOFF, handoff_history=[{"pr": "not a ticket"}])
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("handoff_history", r.stderr)
+
+
+class HandoffContract(unittest.TestCase):
+    def test_the_hand_off_records_its_reviews_and_keeps_history(self):
+        root = Path(__file__).resolve().parent.parent / "skills" / "data-request-triage" / "references"
+        rst = " ".join((root / "handoff.rst").read_text().split())
+        for token in ("Add ``reviews``", "sql_sha256_reviewed", "handoff_history", "Never delete it",
+                      "After a send-back", "stage: fix"):
+            self.assertIn(token, rst)
+        ledger = " ".join((root / "ledger.rst").read_text().split())
+        self.assertIn("``handoff.reviews`` is optional", ledger)
 
 
 class StatusAmendment(unittest.TestCase):

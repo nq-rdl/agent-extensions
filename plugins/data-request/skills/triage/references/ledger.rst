@@ -114,6 +114,9 @@ Example entry (the same shape is returned as text; convert to JSON for ``set``):
      reviewer: reviewer-handle
      board_state: In-Review
      date: '2026-09-29'
+     reviews:               # optional for older entries; each review handed off
+       - {slug: sql__v1__cohort, revision: 2, sql_sha256: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789}
+   handoff_history: []      # optional; earlier handoff objects, oldest first
    gate_waivers:            # optional; only a human waives a check
      - gate: ci
        check: unit-tests
@@ -148,6 +151,14 @@ compares either key. ``set`` saves the key as ``sql_commit`` in every entry of t
 and says so on stderr. An entry with both keys is refused.
 For the ``ticket`` revision in ``evidence_revision``, copy the newest ``updated_at``
 of the issue body or of a comment you read, as GitHub gives it.
+
+``handoff.reviews`` is optional, so older entries stay valid. Each item has exactly ``slug``,
+``revision`` (a whole number of 1 or more) and ``sql_sha256`` (64 lowercase hex characters), and
+each slug appears once. ``sqlreview.sh status`` counts a hand-off for a review only when this list
+names its current revision and SQL hash. A handoff without the list counts only while its
+``head_sha`` is a commit in the clone that contains the review's ``git_commit``, and the review is
+not dated after the hand-off. ``handoff_history`` is optional. It keeps earlier handoff objects,
+each with at least ``pr``, ``head_sha`` and ``date``, after a new hand-off replaces them.
 
 ``gate_waivers`` is optional. Each waiver has exactly the fields ``gate``, ``check``,
 ``head_sha``, ``issue``, ``by``, ``at``, ``source`` and ``reason``. ``gate`` is ``ci``, the

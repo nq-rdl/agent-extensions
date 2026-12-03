@@ -20,7 +20,11 @@
 #                                              which includes a .sqlreview/ without config.json (a triage ledger alone);
 #                                              a current review names the operator run, UAT and the triage hand-off
 #                                              before explain until its own ledger entry has a handoff object (the
-#                                              entry whose artifact records its sql_path, else the only one), open lift
+#                                              entry whose artifact records its sql_path, else the only one) that
+#                                              handed off this review: its reviews list names the slug, revision and
+#                                              sql_sha256, or, for an older handoff without that list, its head_sha
+#                                              contains the review's git_commit and the review is not dated later;
+#                                              a new review revision or changed SQL names them again (#600), open lift
 #                                              entries before that; a bound path outside sql/v<N>/ names the move first
 #                                              missing bundled templates: JSON missing_templates, else one stderr line;
 #                                              DATA_REQUEST_EXPECT_BUILD set and not matched: one stderr line
@@ -331,32 +335,78 @@ _status_build_check() {
 # ---------------------------------------------------------------------------------------------
 # The ledger holds one entry per ticket, so a hand-off counts only for the reviews of its own ticket. A ticket
 # belongs to a review when a stage artifact of the entry records the review's sql_path. One jq call per run sets:
-#   SR_HANDOFF_MAP  "<H|N><tab><path>" lines: H when every entry that records the path has a handoff object
-#   SR_HANDOFF_ONE  1 when the ledger has exactly one entry and it has a handoff object (that ticket is the project)
+#   SR_HANDOFF_MAP  "<path><tab><JSON array>" lines: the handoff object (or null) of every entry that records the path
+#   SR_HANDOFF_ONE  the JSON array [handoff] when the ledger has exactly one entry and it has a handoff object (that
+#                   ticket is the project), else empty
 # An invalid or unreadable ledger gives no hand-off.
 _status_handoffs() {
   local f="$SR_ROOT/$SR_DIR/ledger.json" out
-  SR_HANDOFF=0 SR_HANDOFF_ONE=0 SR_HANDOFF_MAP="$SR_NL"
+  SR_HANDOFF=0 SR_HANDOFF_ONE="" SR_HANDOFF_MAP="$SR_NL"
   [ -f "$f" ] && [ ! -L "$f" ] || return 0
   out="$(jq -r '[.entries[]? | objects] as $e
-    | (if ($e | length) == 1 and ($e[0].handoff | type) == "object" then "1" else "0" end),
-      ([$e[] | (.handoff | type == "object") as $h
+    | (if ($e | length) == 1 and ($e[0].handoff | type) == "object" then [$e[0].handoff] | tojson else "-" end),
+      ([$e[] | (if (.handoff | type) == "object" then .handoff else null end) as $h
         | [.stage_evidence | objects | .[] | objects | .artifacts | arrays | .[] | objects | .path | strings
            | select(length > 0 and (test("[\\t\\r\\n]") | not))] | unique[] | {p: ., h: $h}]
-       | group_by(.p)[] | (if all(.[]; .h) then "H" else "N" end) + "\t" + .[0].p)' "$f" 2>/dev/null)" || return 0
-  case "$out" in 1*) SR_HANDOFF_ONE=1 ;; esac
+       | group_by(.p)[] | .[0].p + "\t" + (map(.h) | tojson))' "$f" 2>/dev/null)" || return 0
+  case "$out" in "-"*) ;; *) SR_HANDOFF_ONE="${out%%"$SR_NL"*}" ;; esac
   SR_HANDOFF_MAP="$SR_NL${out#*"$SR_NL"}$SR_NL"
   case "$out" in *"$SR_NL"*) ;; *) SR_HANDOFF_MAP="$SR_NL" ;; esac
 }
 
-# Sets SR_HANDOFF for one review: its own tickets decide when any entry records its path, else the one-entry rule.
-_status_handoff_for() { # <sql_path>
-  SR_HANDOFF="$SR_HANDOFF_ONE"
-  [ -n "$1" ] || return 0
-  case "$SR_HANDOFF_MAP" in
-    *"${SR_NL}H${SR_TAB}$1${SR_NL}"*) SR_HANDOFF=1 ;;
-    *"${SR_NL}N${SR_TAB}$1${SR_NL}"*) SR_HANDOFF=0 ;;
-  esac
+# Sets SR_HANDOFF for one current review (#600). The hand-offs that decide are those of every entry that records the
+# review's path, else the one-entry rule. Each of them must have handed off this review:
+#   - a handoff with a reviews list names the review's slug, revision and sql_sha256 (the record of the hand-off);
+#   - an older handoff without that list counts only when its head_sha is a commit here that contains the review's
+#     git_commit, and the review was not recorded on a later date than the hand-off.
+# A newer review revision or changed SQL therefore names the operator run, UAT and the hand-off again. The handoff
+# object stays in the ledger as the record of the earlier hand-off.
+_status_handoff_for() { # <sql_path> <slug>
+  local path="$1" slug="$2" hs="" line rev doc gc rat head ok=1 legacy day hday
+  SR_HANDOFF=0
+  if [ -n "$path" ]; then
+    case "$SR_HANDOFF_MAP" in
+      *"${SR_NL}${path}${SR_TAB}"*)
+        line="${SR_HANDOFF_MAP#*"${SR_NL}${path}${SR_TAB}"}"; hs="${line%%"$SR_NL"*}" ;;
+    esac
+  fi
+  [ -n "$hs" ] || hs="$SR_HANDOFF_ONE"
+  [ -n "$hs" ] || return 0
+  doc="$SR_REVIEWS/$slug/review.json"
+  [ -f "$doc" ] && [ ! -L "$doc" ] || return 0
+  # One jq call. The first line is the review's git_commit and recorded_at. Then one line for each hand-off: "bound"
+  # or "unbound" when it has a reviews list, "legacy<tab>head<tab>date" for an older one, "none" for no handoff.
+  rev="$(jq -r --argjson hs "$hs" --arg slug "$slug" '
+    . as $r
+    | ([.git_commit | strings][0] // "") + "\t" + ([.recorded_at | strings][0] // ""),
+      ($hs[] | if type != "object" then "none"
+               elif (.reviews | type) == "array" then
+                 (if any(.reviews[]; type == "object" and .slug == $slug and .revision == $r.revision
+                         and .sql_sha256 == $r.sql_sha256) then "bound" else "unbound" end)
+               else "legacy\t" + (.head_sha | tostring) + "\t" + (.date | tostring) end)' "$doc" 2>/dev/null)" || return 0
+  case "$rev" in *"$SR_NL"*) ;; *) return 0 ;; esac
+  gc="${rev%%"$SR_NL"*}"; rat="${gc#*"$SR_TAB"}"; gc="${gc%%"$SR_TAB"*}"
+  day="$(printf '%s' "$rat" | cut -c1-10)"
+  while IFS= read -r line; do
+    case "$line" in
+      bound) ;;
+      legacy"$SR_TAB"*)
+        legacy="${line#legacy"$SR_TAB"}"; head="${legacy%%"$SR_TAB"*}"; hday="$(printf '%s' "${legacy#*"$SR_TAB"}" | cut -c1-10)"
+        case "$gc" in ""|*[!0-9a-f]*) ok=0; break ;; esac
+        case "$head" in ""|*[!0-9a-f]*) ok=0; break ;; esac
+        git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$head" >/dev/null 2>&1 || { ok=0; break; }
+        # Both dates as YYYY-MM-DD compare as text. A review recorded on a later day than the hand-off is newer.
+        # A hand-off on the same day counts. A date that does not parse leaves the commit test to decide.
+        case "$day$hday" in
+          [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
+            [ "$(printf '%s\n%s\n' "$day" "$hday" | sort | tail -n 1)" = "$hday" ] || { ok=0; break; } ;;
+        esac ;;
+      *) ok=0; break ;;
+    esac
+  done <<SR_EOF
+${rev#*"$SR_NL"}
+SR_EOF
+  SR_HANDOFF="$ok"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -450,7 +500,8 @@ EOF
       reason="" migrate=""
       # Open lift entries: candidate or confirmed, from the counts above, with no further process.
       case "$lifts" in *'"candidate":'*|*'"confirmed":'*) SR_LIFTS_OPEN=1 ;; *) SR_LIFTS_OPEN=0 ;; esac
-      _status_handoff_for "$SR_SQL_PATH"
+      SR_HANDOFF=0
+      [ "$state" != current ] || _status_handoff_for "$SR_SQL_PATH" "$slug"
       next="$(sr_next "$slug" "$state" "$SR_SQL_PATH")"
       [ "$verbose" = 1 ] && reason="$(sr_state_reason "$slug" "$state")"
       # A legacy-encoded slug (#353) of the path it records can be migrated to the readable one.
