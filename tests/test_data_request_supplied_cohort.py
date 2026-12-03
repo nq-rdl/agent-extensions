@@ -754,17 +754,49 @@ class GuardBudget(unittest.TestCase):
         return {"SQLREVIEW_GUARD_BUDGET": budget, "PATH": f"{self.stubs}:{os.environ['PATH']}"}
 
     def test_a_walk_read_to_its_end_just_as_the_budget_runs_out_is_allowed(self):
-        # find lists one harmless entry and exits. Handling that entry is slow, so the clock passes the budget with
-        # the end of the list already waiting. Only the first dirname call after the entry sleeps (marker file).
+        # find lists one harmless entry and exits. Handling that entry takes longer than the whole-second step of
+        # SECONDS (2.1 s), so with budget 2 the clock is certain to pass the budget after the entry was read and
+        # before the next read, with the end of the list already waiting. The late read then sees that end. Budget 2
+        # also leaves a first read even when the start-up crossed a wall-clock second. Only the first dirname call
+        # after find has started sleeps (marker file, created by find), so no earlier call uses the delay.
         marker = self.top / "slow-once"
         real_dirname = shutil.which("dirname")
         self._script("find", f': > "{marker}"\nprintf \'%s\\0\' "$1/src/pkg/a.py"\n')
-        self._script("dirname", f'if [ -e "{marker}" ]; then rm -f "{marker}"; sleep 1.3; fi\nexec "{real_dirname}" "$@"\n')
+        self._script("dirname", f'if [ -e "{marker}" ]; then rm -f "{marker}"; sleep 2.1; fi\nexec "{real_dirname}" "$@"\n')
         for tool in ("Grep", "Glob"):
             with self.subTest(tool=tool):
-                (decision, reason), took = self.timed(tool=tool, env=self._env("1"))
+                (decision, reason), took = self.timed(tool=tool, env=self._env("2"))
                 self.assertEqual((decision, reason), ("allow", ""))
-                self.assertLess(took, 5)
+                self.assertLess(took, 6)
+
+    def test_a_budget_above_7_is_capped_so_the_hook_ends_inside_its_timeout(self):
+        # SECONDS counts whole wall-clock seconds, so the last ordinary read can end up to 1 s after the budget and
+        # the late read adds 1 s more: cap + 2 s at worst, which must stay under the 10 s hook timeout. Reaching
+        # that worst case in a timed test needs a wall-clock alignment that a test cannot control, and each run
+        # would take 9 s. Instead a stub timeout records the limit the guard passes to find (budget minus SECONDS,
+        # so the budget itself, or one less when the start-up crossed a second boundary). The largest of several
+        # runs is the cap.
+        seen = self.top / "limits"
+        self._script("find", "exit 0\n")
+        self._script("timeout", f'[ "$2" = find ] && echo "$1" >> "{seen}"\nshift\nexec "$@"\n')
+        for value in ("9", "8", "99"):
+            with self.subTest(budget=value):
+                seen.write_text("")
+                for _ in range(3):
+                    self.assertEqual(self.search(env=self._env(value)), ("allow", ""))
+                limits = [int(x) for x in seen.read_text().split()]
+                self.assertEqual(len(limits), 3)
+                self.assertEqual(max(limits), 7)
+
+    def test_a_half_record_at_the_end_of_the_list_is_not_a_finished_walk(self):
+        # find prints half a path with no NUL and exits cleanly. read returns status 1 with a non-empty entry, which
+        # is not the end of the list.
+        self._script("find", 'printf %s "$1/sr"\nexit 0\n')
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                decision, reason = self.search(tool=tool, env=self._env("3"))
+                self.assertEqual(decision, "deny")
+                self.assertIn("narrower path inside the project", reason)
 
     def test_an_entry_that_arrives_after_the_budget_is_denied(self):
         self._script("find", 'sleep 1.5\nprintf \'%s\\0\' "$1/src/pkg/a.py"\n')

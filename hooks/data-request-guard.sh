@@ -31,13 +31,14 @@
 set -u
 # Claude Code stops this hook after 10 seconds and then lets the tool call run, so a slow check would fail open.
 # The Grep and Glob root walk therefore has its own time budget (SQLREVIEW_GUARD_BUDGET seconds, default 3, digits
-# only). When the walk or a link resolution runs past it, the guard denies. SECONDS is a shell builtin, so the
-# count costs no process.
+# only, at most 7). When the walk or a link resolution runs past it, the guard denies. SECONDS is a shell builtin,
+# so the count costs no process. It counts whole wall-clock seconds, so real time can be up to 1 s more, and the
+# late read after the walk adds 1 s: the worst case is the budget + 2 s, about 9 s at the cap of 7.
 SECONDS=0
 budget="${SQLREVIEW_GUARD_BUDGET:-3}"
 case "$budget" in ''|*[!0-9]*) budget=3 ;; esac
-[ "${#budget}" -le 4 ] || budget=8
-budget=$((10#$budget)); [ "$budget" -le 8 ] || budget=8
+[ "${#budget}" -le 4 ] || budget=7
+budget=$((10#$budget)); [ "$budget" -le 7 ] || budget=7
 command -v jq >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || {
   printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SQL Review guard requires jq; no event parser is available. Install jq before writing."}}'
   exit 0
@@ -344,11 +345,17 @@ EOF
       while :; do
         rem=$((budget - SECONDS)); late=false
         # Budget spent: one last 1 s read (whole seconds only, for Bash 3.2) to see an end of list that already
-        # arrived. It caps the hook at budget + 1 s, 9 s at most. Any entry then means the walk is not done.
+        # arrived. SECONDS has whole-second steps, so the last ordinary read can end up to 1 s after the budget and
+        # this read adds 1 s: budget + 2 s at worst. The budget cap of 7 keeps that at about 9 s, inside the 10 s
+        # hook timeout. Any entry then means the walk is not done.
         if [ "$rem" -le 0 ]; then rem=1; late=true; fi
         IFS= read -r -d '' -t "$rem" entry; read_rc=$?
         # Only status 1 is the end of the list; above 128 is the read's own timeout.
-        if [ "$read_rc" -ne 0 ] || [ "$late" = true ]; then [ "$read_rc" -ne 1 ] || walk_done=true; break; fi
+        # A half record (status 1 with text left in the entry, no closing NUL) is a cut-off list, not the end.
+        if [ "$read_rc" -ne 0 ] || [ "$late" = true ]; then
+          [ "$read_rc" -eq 1 ] && [ -z "$entry" ] && walk_done=true
+          break
+        fi
         case "$entry" in *:budget) decide deny "$budget_denied" ;; esac
         case "$entry" in */[dD][aA][tT][aA]/00_[rR][aA][wW]) decide deny "$above_denied" ;; esac
         links=$((links + 1))

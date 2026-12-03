@@ -1,0 +1,3 @@
+kind: Fixed
+body: data-request guard caps the Grep and Glob walk budget at 7 seconds, so the hook ends inside its timeout
+time: 2026-12-03T09:00:00.000000000Z
