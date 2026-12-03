@@ -247,8 +247,8 @@ resolve_phys() {
 # proves that the walk read every directory. A name from find starts with the root, so it can never equal a record.
 # The reader finishes a walk only on :end, because an old Bash may return the same status for a read timeout and for
 # the end of the file. A timeout command, when it works, stops find itself. Without one the reader gives up on its
-# own, and find ends on the closed pipe or finishes unseen. Call it only inside a process substitution: it drops stdin and stderr for good, so a straggler
-# holds no pipe of the hook open.
+# own, and find ends on the closed pipe or finishes unseen. Call it only inside a process substitution: it drops
+# stdin and stderr for good, so a straggler holds no pipe of the hook open.
 bounded_find() {
   local rem=$((budget - SECONDS)) rc
   exec 2>/dev/null </dev/null
@@ -360,8 +360,8 @@ EOF
         # that returns anything else.
         if [ "$read_rc" -ne 0 ]; then break; fi
         if [ "$entry" = :end ]; then walk_done=true; break; fi
-        if [ "$late" = true ]; then break; fi
         case "$entry" in :budget) decide deny "$budget_denied" ;; :error) decide deny "$walk_error_denied" ;; esac
+        if [ "$late" = true ]; then break; fi
         # resolve_phys and normalize_path work line by line, so a name with a newline cannot be resolved. Fail closed.
         case "$entry" in *$'\n'*) decide deny "$newline_denied" ;; esac
         case "$entry" in */[dD][aA][tT][aA]/00_[rR][aA][wW]) decide deny "$above_denied" ;; esac
