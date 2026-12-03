@@ -360,7 +360,8 @@ SQLREVIEW_INPUTS = {
 RELEASE_INPUTS = {"check": [[D]], "render": [[D]], "amend-check": [[D], ["--name", "r", D]]}
 # criteria reads a --fingerprints file of four sha256 strings that it validates strictly, so no value can pass through.
 # fetch-command takes no argument and reads only the remotes.
-RELEASE_NOINPUT = {"evidence", "criteria", "fetch-command"}
+# environment resolves its two refs to commits only and reads fixed manifest paths and the ledger at them.
+RELEASE_NOINPUT = {"evidence", "criteria", "fetch-command", "environment"}
 RECURRING_INPUTS = {"match": [[D], ["--any-kind", D]], "marked": [[D], ["sql/v1/q.sql", D]]}
 RECURRING_NOINPUT = {"list"}
 
