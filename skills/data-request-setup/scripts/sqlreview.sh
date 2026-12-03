@@ -384,14 +384,17 @@ _status_handoff_for() { # <sql_path> <slug>
   # One jq call. The first line is the review's git_commit and recorded_at. Then one line for each hand-off: "bound"
   # or "unbound" when it has a reviews list, "legacy<tab>head<tab>date" for an older one, "none" for no handoff.
   rev="$(jq -r --argjson hs "$hs" --arg slug "$slug" '
+    # A value with a control character becomes "" or "none": a line break in a field must never add a line.
+    def plain: type == "string" and (test("[[:cntrl:]]") | not);
     . as $r
-    | ([.git_commit | strings][0] // "") + "\t" + ([.recorded_at | strings][0] // ""),
+    | ([.git_commit | select(plain)][0] // "") + "\t" + ([.recorded_at | select(plain)][0] // ""),
       ($hs[] | if type != "object" then "none"
                elif has("reviews") then
                  (if (.reviews | type) == "array" and any(.reviews[]; type == "object" and .slug == $slug
                          and .revision == $r.revision and .sql_sha256 == $r.sql_sha256)
                   then "bound" else "unbound" end)
-               else "legacy\t" + (.head_sha | tostring) + "\t" + (.date | tostring) end)' "$doc" 2>/dev/null)" || return 0
+               elif (.head_sha | plain) and (.date | plain) then "legacy\t" + .head_sha + "\t" + .date
+               else "none" end)' "$doc" 2>/dev/null)" || return 0
   case "$rev" in *"$SR_NL"*) ;; *) return 0 ;; esac
   gc="${rev%%"$SR_NL"*}"; rat="${gc#*"$SR_TAB"}"; gc="${gc%%"$SR_TAB"*}"
   day="${rat:0:10}"
