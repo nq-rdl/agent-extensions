@@ -640,6 +640,8 @@ class SkillContract(unittest.TestCase):
         rst = flat("skills/data-request-triage/references/ledger.rst")
         for token in ("environment_acceptances", "run_commit", "environment_sha256", "A CI waiver"):
             self.assertIn(token, rst)
+        self.assertIn("refuses known agent logins only", rst)
+        self.assertIn("confirms its author, as for a waiver", rst)
 
     def test_release_sh_help_documents_the_command_and_exit_code(self):
         r = run(RELEASE, ["--help"], REPO)
