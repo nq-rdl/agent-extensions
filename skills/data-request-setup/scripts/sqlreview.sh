@@ -1218,7 +1218,7 @@ cmd_rebind() (
             elif $w.kind == "criteria_status" then
               .criteria_status |= map(if .criterion == $w.id then .location = null else . end)
             else . end)' "$work/$kind.remap.json" > "$work/$kind.relocated.json" || sr_die 2 "cannot apply the line map"
-    jq --slurpfile rm "$work/$kind.remap.json" --arg at "$at" --arg who "$who" --arg sha "$new_sha" --arg body "$new_body" --arg head "$head" \
+    jq --slurpfile remap "$work/$kind.remap.json" --arg at "$at" --arg who "$who" --arg sha "$new_sha" --arg body "$new_body" --arg head "$head" \
       --arg oldver "$old_ver" --arg newver "$new_ver" --arg norm "$rec" '
       def nul: if . == "" then null else . end;
       .layout_rebinds = ((.layout_rebinds // []) + [{
@@ -1227,9 +1227,9 @@ cmd_rebind() (
                library_version: ($oldver | nul)},
         to: {sql_sha256: $sha, sql_body_sha256: ($body | nul), sql_normalised_sha256: $norm, git_commit: $head,
              library_version: ($newver | nul)},
-        locations: {relocated: ($rm[0].report.remapped | length),
-                    dropped: [$rm[0].report.walk[] | select(.kind != "logic") | "\(.kind):\(.id)"],
-                    logic_unplaced: [$rm[0].report.walk[] | select(.kind == "logic") | .id]}}])
+        locations: {relocated: ($remap[0].report.remapped | length),
+                    dropped: [$remap[0].report.walk[] | select(.kind != "logic") | "\(.kind):\(.id)"],
+                    logic_unplaced: [$remap[0].report.walk[] | select(.kind == "logic") | .id]}}])
       | .sql_sha256 = $sha | .sql_body_sha256 = ($body | nul) | .git_commit = $head | .git_dirty = false
       | .fingerprint_library_version = ($newver | nul)' "$work/$kind.relocated.json" > "$work/$kind.rebound.json" || sr_die 2 "cannot build the re-bound $kind record"
     cmd_check "$work/$kind.rebound.json" >/dev/null || sr_die 4 "the re-bound $kind record is invalid"
