@@ -1,10 +1,9 @@
 ---
 name: guardrails
 license: CC-BY-4.0
-description: Apply advisory RDL cohort-SQL guardrails when drafting, changing, mapping,
-  validating or reviewing request pipelines, SQL and query-builder resolvers. Covers
-  spec composition, indexed filters, source timezones, join evidence and researcher
-  modelling choices, with pointers to authoritative sources.
+description: 'Advisory RDL cohort-SQL guardrails for drafting, changing, mapping,
+  validating or reviewing request SQL and query-builder resolvers: spec composition,
+  indexed filters, source timezones, join evidence and modelling choices.'
 compatibility: RDL cohort SQL; DATEADD and sys catalog examples target SQL Server
   2022 (16.x). query-builder 0.8.0 is the floor for its identifier-literal gate (loader
   since 0.7.2). record_assumption, record_limitation and isolation_level need query-builder

@@ -1,11 +1,10 @@
 ---
 name: triage
 license: CC-BY-4.0
-description: 'Triage the RDL service-desk data-request queue: resolve enquiry and
-  issue numbers to approval-ID repositories, check scope, scaffold, branch and library-gap
-  state, classify blockers, and return paste-ready comments with an ordered queue
-  (read-only). Co-development mode works one selected request with the human and delegates
-  agreed tasks to the other data-request stages.'
+description: 'Triage the RDL service-desk data-request queue (read-only): map enquiries
+  to approval-ID repositories, check scope, scaffold, branch and library-gap state,
+  classify blockers and draft paste-ready comments. Co-development mode works one
+  request with the human.'
 compatibility: 'gh CLI authenticated for rdl-service-desk and nq-rdl, or the GitHub
   MCP read tools (search_issues, issue_read, list_issues, get_file_contents, ...)
   when gh is absent; git, bash 3.2+, jq >=1.6. Layout observed 2026-09-21 to 2026-09-23:

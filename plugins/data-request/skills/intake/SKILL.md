@@ -1,12 +1,10 @@
 ---
 license: CC-BY-4.0
 description: >-
-  Interview the Data Analyst on the research decisions of a data request — cohort and age
-  limits, code-set edges, outcomes and windows, identifiers and presentation, governance and
-  the grain — then itemise the research criteria, fill answers.yaml, write
-  answers.intake.json (schema 2) and, on approval, render the data-analysis-scaffold over a request-template repo with copier. Needs no
-  .sqlreview/. Re-running walks through what changed. Use before the engineer's
-  /data-request:bootstrap, whenever an analyst fills or revises answers.yaml.
+  Interview the Data Analyst on a request's research decisions (cohort, code sets, outcomes
+  and windows, identifiers, governance, grain), fill answers.yaml, write answers.intake.json
+  (schema 2) and, on approval, render the scaffold with copier. Use before
+  /data-request:bootstrap.
 argument-hint: '[answers.yaml path] [--update]'
 user-invocable: true
 compatibility: >-

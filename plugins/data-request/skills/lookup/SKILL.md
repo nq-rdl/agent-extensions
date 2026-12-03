@@ -1,12 +1,10 @@
 ---
 license: CC-BY-4.0
 description: >-
-  Help a Data Analyst discover source codes for an order field, clinical event or
-  event set, medication, diagnosis or procedure, or pathology task assay. Choose
-  the lookup family and direction, generate a probe for a human to run,
-  then write a private lookup record for mapping. Never runs a database query or
-  chooses the clinical code set for the analyst. Use when an analyst needs a source
-  code and has no confirmed code list.
+  Find source codes (orders, clinical events, medications, diagnoses, procedures, pathology
+  assays): choose the lookup, generate a probe for a human to run and write a private lookup
+  record. Never queries a database or chooses the code set. Use when an analyst needs a
+  source code and has no confirmed code list.
 argument-hint: '<lookup question or private lookup record>'
 user-invocable: true
 compatibility: >-

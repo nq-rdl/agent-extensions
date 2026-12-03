@@ -19,8 +19,16 @@
 #                                              and the move that migrates a legacy-encoded slug); exit 3 when not initialised,
 #                                              which includes a .sqlreview/ without config.json (a triage ledger alone);
 #                                              a current review names the operator run, UAT and the triage hand-off
-#                                              before explain until its own ledger entry has a handoff object (the
-#                                              entry whose artifact records its sql_path, else the only one), open lift
+#                                              before explain until any ledger entry has a handoff object (an
+#                                              entry whose artifact records its sql_path, else the only one) that
+#                                              handed off this review: its reviews list names the slug, revision and
+#                                              sql_sha256, or, for an older handoff without that list, its head_sha
+#                                              contains the review's git_commit and the review is not recorded later
+#                                              (by time when the hand-off date is a UTC timestamp, else by day; a
+#                                              handoff reviews list not an array counts as unbound); such an older
+#                                              handoff needs the hand-off head in local history, so a fetch or a
+#                                              new hand-off with reviews restores it;
+#                                              a new review revision or changed SQL names them again (#600), open lift
 #                                              entries before that; a bound path outside sql/v<N>/ names the move first
 #                                              missing bundled templates: JSON missing_templates, else one stderr line;
 #                                              DATA_REQUEST_EXPECT_BUILD set and not matched: one stderr line
@@ -331,32 +339,122 @@ _status_build_check() {
 # ---------------------------------------------------------------------------------------------
 # The ledger holds one entry per ticket, so a hand-off counts only for the reviews of its own ticket. A ticket
 # belongs to a review when a stage artifact of the entry records the review's sql_path. One jq call per run sets:
-#   SR_HANDOFF_MAP  "<H|N><tab><path>" lines: H when every entry that records the path has a handoff object
-#   SR_HANDOFF_ONE  1 when the ledger has exactly one entry and it has a handoff object (that ticket is the project)
+#   SR_HANDOFF_MAP  "<path><tab><JSON array>" lines: the handoff object (or null) of every entry that records the path
+#   SR_HANDOFF_ONE  the JSON array [handoff] when the ledger has exactly one entry and it has a handoff object (that
+#                   ticket is the project), else empty
 # An invalid or unreadable ledger gives no hand-off.
 _status_handoffs() {
   local f="$SR_ROOT/$SR_DIR/ledger.json" out
-  SR_HANDOFF=0 SR_HANDOFF_ONE=0 SR_HANDOFF_MAP="$SR_NL"
+  SR_HANDOFF=0 SR_HANDOFF_ONE="" SR_HANDOFF_MAP="$SR_NL"
   [ -f "$f" ] && [ ! -L "$f" ] || return 0
   out="$(jq -r '[.entries[]? | objects] as $e
-    | (if ($e | length) == 1 and ($e[0].handoff | type) == "object" then "1" else "0" end),
-      ([$e[] | (.handoff | type == "object") as $h
+    | (if ($e | length) == 1 and ($e[0].handoff | type) == "object" then [$e[0].handoff] | tojson else "-" end),
+      ([$e[] | (if (.handoff | type) == "object" then .handoff else null end) as $h
         | [.stage_evidence | objects | .[] | objects | .artifacts | arrays | .[] | objects | .path | strings
            | select(length > 0 and (test("[\\t\\r\\n]") | not))] | unique[] | {p: ., h: $h}]
-       | group_by(.p)[] | (if all(.[]; .h) then "H" else "N" end) + "\t" + .[0].p)' "$f" 2>/dev/null)" || return 0
-  case "$out" in 1*) SR_HANDOFF_ONE=1 ;; esac
+       | group_by(.p)[] | .[0].p + "\t" + (map(.h) | tojson))' "$f" 2>/dev/null)" || return 0
+  case "$out" in "-"*) ;; *) SR_HANDOFF_ONE="${out%%"$SR_NL"*}" ;; esac
   SR_HANDOFF_MAP="$SR_NL${out#*"$SR_NL"}$SR_NL"
   case "$out" in *"$SR_NL"*) ;; *) SR_HANDOFF_MAP="$SR_NL" ;; esac
 }
 
-# Sets SR_HANDOFF for one review: its own tickets decide when any entry records its path, else the one-entry rule.
-_status_handoff_for() { # <sql_path>
-  SR_HANDOFF="$SR_HANDOFF_ONE"
-  [ -n "$1" ] || return 0
-  case "$SR_HANDOFF_MAP" in
-    *"${SR_NL}H${SR_TAB}$1${SR_NL}"*) SR_HANDOFF=1 ;;
-    *"${SR_NL}N${SR_TAB}$1${SR_NL}"*) SR_HANDOFF=0 ;;
+# True when the first ten characters of $1 are a day on the calendar: the month has that day, and 29 February is in a
+# leap year. The caller has already matched YYYY-MM-DD, so each part is a plain number.
+_sr_on_calendar() {
+  local y=$((10#${1:0:4})) m=$((10#${1:5:2})) d=$((10#${1:8:2})) last=31
+  case "$m" in
+    4|6|9|11) last=30 ;;
+    2) last=28; if [ $((y % 4)) = 0 ] && { [ $((y % 100)) != 0 ] || [ $((y % 400)) = 0 ]; }; then last=29; fi ;;
   esac
+  [ "$d" -le "$last" ]
+}
+
+# Sets SR_HANDOFF for one current review (#600). The hand-offs that decide are those of every entry that records the
+# review's path, else the one-entry rule. The review counts as handed off when at least one of them binds it and no
+# entry that records the path lacks a hand-off. An entry whose hand-off does not bind the review is historical and
+# is ignored. An entry with no hand-off means that work is not handed off. A hand-off binds the review when:
+#   - a handoff with a reviews list names the review's slug, revision and sql_sha256 (the record of the hand-off);
+#   - an older handoff without that list counts only when its head_sha is a commit here that contains the review's
+#     git_commit, its date reads as a real YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ, and the review has a readable recorded_at
+#     that is not later. A handoff object with no head_sha, date or reviews counts as no hand-off. For a
+#     revision above 1 a hand-off on the recorded day does not count, because it cannot show it covers that revision.
+# A newer review revision or changed SQL therefore names the operator run, UAT and the hand-off again. The handoff
+# object stays in the ledger as the record of the earlier hand-off.
+_status_handoff_for() { # <sql_path> <slug>
+  local path="$1" slug="$2" hs="" line rev doc gc rat rn head ok=0 none=0 legacy day hday hdate later
+  local ymd='[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])' hms='T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+  local rre="^$ymd$hms"'(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$' dre="^$ymd\$" tre="^$ymd${hms}Z\$"
+  SR_HANDOFF=0
+  if [ -n "$path" ]; then
+    case "$SR_HANDOFF_MAP" in
+      *"${SR_NL}${path}${SR_TAB}"*)
+        line="${SR_HANDOFF_MAP#*"${SR_NL}${path}${SR_TAB}"}"; hs="${line%%"$SR_NL"*}" ;;
+    esac
+  fi
+  [ -n "$hs" ] || hs="$SR_HANDOFF_ONE"
+  [ -n "$hs" ] || return 0
+  doc="$SR_REVIEWS/$slug/review.json"
+  [ -f "$doc" ] && [ ! -L "$doc" ] || return 0
+  # One jq call. The first line is the review's git_commit and recorded_at. Then one line for each hand-off: "bound"
+  # or "unbound" when it has a reviews list, "legacy<tab>head<tab>date" for an older one, "none" for no handoff.
+  rev="$(jq -r --argjson hs "$hs" --arg slug "$slug" '
+    # A value with a control character becomes "" or "none": a line break in a field must never add a line.
+    def plain: type == "string" and (test("[[:cntrl:]]") | not);
+    . as $r
+    | ([.git_commit | select(plain)][0] // "") + "\t" + ([.recorded_at | select(plain)][0] // "") + "\t"
+      + ([.revision | select(type == "number" and . == floor)][0] // "" | tostring),
+      ($hs[] | if type != "object" or (has("head_sha") or has("date") or has("reviews") | not) then "none"
+               elif has("reviews") then
+                 (if (.reviews | type) == "array" and any(.reviews[]; type == "object" and .slug == $slug
+                         and .revision == $r.revision and .sql_sha256 == $r.sql_sha256)
+                  then "bound" else "unbound" end)
+               elif (.head_sha | plain) and (.date | plain) then "legacy\t" + .head_sha + "\t" + .date
+               else "unbound" end)' "$doc" 2>/dev/null)" || return 0
+  case "$rev" in *"$SR_NL"*) ;; *) return 0 ;; esac
+  gc="${rev%%"$SR_NL"*}"; rat="${gc#*"$SR_TAB"}"; gc="${gc%%"$SR_TAB"*}"
+  rn="${rat#*"$SR_TAB"}"; rat="${rat%%"$SR_TAB"*}"
+  day="${rat:0:10}"
+  # One binding hand-off is needed. A stale one is ignored, but an entry with no hand-off at all blocks the rest.
+  while IFS= read -r line; do
+    case "$line" in
+      none) none=1 ;;
+      bound) ok=1 ;;
+      legacy"$SR_TAB"*)
+        legacy="${line#legacy"$SR_TAB"}"; head="${legacy%%"$SR_TAB"*}"; hdate="${legacy#*"$SR_TAB"}"; hday="${hdate:0:10}"
+        case "$gc" in ""|*[!0-9a-f]*) continue ;; esac
+        case "$head" in ""|*[!0-9a-f]*) continue ;; esac
+        git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$head" >/dev/null 2>&1 || continue
+        # A hand-off date that is not a real YYYY-MM-DD day or YYYY-MM-DDTHH:MM:SSZ timestamp does not count. Month
+        # runs 01-12, the day must be on the calendar for that month and year, hour 00-23, minute and second 00-59.
+        # A review recorded_at that is missing, or that is not a real day or a real timestamp, cannot show that the
+        # hand-off came later, so it blocks the hand-off for every revision. A real timestamp may have fractional
+        # seconds or an offset, and nothing after them. A hand-off date and a recorded_at that both read as strict
+        # timestamps compare as UTC times: a revision recorded later on the hand-off day is newer, and an equal time
+        # counts. A recorded_at with fractional seconds is compared only with a timestamp hand-off on a strictly
+        # later day. A recorded_at with an offset never lets a legacy hand-off count. Otherwise both days compare as text: a review recorded on a later day is newer. The
+        # same day counts for revision 1 only, so a later revision needs a later day.
+        [[ "$hdate" =~ $dre ]] || [[ "$hdate" =~ $tre ]] || continue
+        [[ "$day" =~ $dre ]] || continue
+        [[ "$rat" =~ $dre ]] || [[ "$rat" =~ $rre ]] || continue
+        _sr_on_calendar "$hdate" && _sr_on_calendar "$rat" || continue
+        # An offset puts the local day up to a day away from the UTC day, so no order with the hand-off is proven.
+        case "$rat" in *T*[+-][0-9][0-9]:[0-9][0-9]) continue ;; esac
+        later=0
+        if [[ "$rat" =~ $tre ]] && [[ "$hdate" =~ $tre ]]; then
+          [[ "$rat" > "$hdate" ]] && later=1
+        elif [[ "$hdate" =~ $tre ]] && ! [[ "$rat" =~ $dre ]]; then
+          [[ "$hday" > "$day" ]] || later=1
+        elif [[ "$day" > "$hday" ]]; then later=1
+        elif [ "$day" = "$hday" ] && [ "$rn" != 1 ]; then later=1; fi
+        [ "$later" = 0 ] || continue
+        ok=1 ;;
+      *) ;;
+    esac
+  done <<SR_EOF
+${rev#*"$SR_NL"}
+SR_EOF
+  [ "$none" = 0 ] || ok=0
+  SR_HANDOFF="$ok"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -450,7 +548,8 @@ EOF
       reason="" migrate=""
       # Open lift entries: candidate or confirmed, from the counts above, with no further process.
       case "$lifts" in *'"candidate":'*|*'"confirmed":'*) SR_LIFTS_OPEN=1 ;; *) SR_LIFTS_OPEN=0 ;; esac
-      _status_handoff_for "$SR_SQL_PATH"
+      SR_HANDOFF=0
+      [ "$state" != current ] || _status_handoff_for "$SR_SQL_PATH" "$slug"
       next="$(sr_next "$slug" "$state" "$SR_SQL_PATH")"
       [ "$verbose" = 1 ] && reason="$(sr_state_reason "$slug" "$state")"
       # A legacy-encoded slug (#353) of the path it records can be migrated to the readable one.

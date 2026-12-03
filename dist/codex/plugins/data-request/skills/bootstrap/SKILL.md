@@ -1,13 +1,9 @@
 ---
 name: bootstrap
 license: CC-BY-4.0
-description: 'Scope a piece of SQL work with the Data Engineer before the SQL is written:
-  an interview that produces .sqlreview/reviews/<slug>/scope.json and the rendered
-  scope.md (intent, inputs, outputs, assumptions, open questions), preserving recorded
-  upstream confirmations. Re-running on an existing scope walks through what changed.
-  It is also the step that updates a scope after the SQL or the analyst intake changes,
-  before analyse runs again. Use first in the Data Request scoping workflow, after
-  $data-request:setup and before $data-request:analyse.'
+description: 'Scope SQL work with the Data Engineer before it is written: an interview
+  that produces .sqlreview/reviews/<slug>/scope.json and scope.md. Re-run when the
+  SQL or the analyst intake changes. Runs after $data-request:setup and before $data-request:analyse.'
 compatibility: .sqlreview schema 2 (schema 1 remains readable) (docs/specs/2026-09-15-sql-review-plugin-design.md);
   bash 3.2+, jq >= 1.6, git required for SQL-bound scopes.
 metadata:

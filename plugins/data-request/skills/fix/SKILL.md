@@ -1,11 +1,10 @@
 ---
 license: CC-BY-4.0
 description: >-
-  Fix a defect or make a decided pre-release logic change in RDL request SQL and Python:
-  query results, transformations, identifier types, export formatting, keys, joins and
-  filters. Use for a defect with a concrete expected result, released or not, and for a
-  logic change confirmed to come before an extract's first release. A request for
-  different output from a released extract goes to amend.
+  Fix a defect or make a decided pre-release logic change in RDL request SQL or Python: a
+  defect with a concrete expected result, released or not, or a logic change confirmed
+  before an extract's first release. A request for different output from a released extract
+  goes to amend.
 argument-hint: '<issue description> [SQL or Python path]'
 user-invocable: true
 compatibility: >-

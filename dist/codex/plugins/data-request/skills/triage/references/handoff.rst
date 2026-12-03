@@ -186,7 +186,11 @@ prepares and publishes the release. Never direct the engineer to release.
    the hand-off. Name each such output and the document that omits it.
 3. **Record** the hand-off in the ledger before the comment: PR, the checked head SHA, the
    full run commit as ``run_commit``, reviewer, board state ``pending`` and date, with
-   ``stage: handoff``. The release reads ``run_commit`` to compare the environment again. Commit and push the
+   ``stage: handoff``. The release reads ``run_commit`` to compare the environment again. Add ``reviews``: for each
+   review in the evidence, its ``slug``, ``revision`` and ``sql_sha256`` (the
+   ``sql_sha256_reviewed`` value of ``release.sh evidence``). ``sqlreview.sh status`` counts the
+   hand-off only for those revisions and that SQL. When the entry already has a ``handoff`` object
+   from an earlier hand-off, append it to ``handoff_history`` first. Never delete it. Commit and push the
    ledger on the agreed branch. The ledger commit moves the PR head. Confirm with
    ``git diff --name-only "$PR_HEAD" "$NEW_HEAD"``, with ``NEW_HEAD`` set to the new head
    SHA, that it changed only ``.sqlreview/ledger.json``. If it did, the gate result and
@@ -223,6 +227,13 @@ prepares and publishes the release. Never direct the engineer to release.
    reports the move, update the board state in the ledger record. That commit moves the
    head again. Check as in step 3 that it changed only ``.sqlreview/ledger.json``, and tell the
    reviewer the new head.
+
+**After a send-back.** The handoff object stays as the record of the earlier hand-off. When the
+engineer publishes a new review revision or changes the SQL, ``status`` names the operator run,
+UAT and the hand-off again, because the ``reviews`` list names the old revision. An older
+handoff object without ``reviews`` counts only while its ``head_sha`` contains the review's
+``git_commit`` and the review is not dated after the hand-off. Record ``stage: fix`` in the ledger
+when the analyst sends the work back, so that ``ledger get`` and ``status`` agree.
 
 Steps 2 to 6 each write only on an explicit instruction from the human. Step 7 is never an agent
 write, whatever the instruction. In triage-only mode, post nothing: return the

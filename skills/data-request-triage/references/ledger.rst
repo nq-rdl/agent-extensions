@@ -115,6 +115,9 @@ Example entry (the same shape is returned as text; convert to JSON for ``set``):
      reviewer: reviewer-handle
      board_state: In-Review
      date: '2026-09-29'
+     reviews:               # optional for older entries; each review handed off
+       - {slug: sql__v1__cohort, revision: 2, sql_sha256: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789}
+   handoff_history: []      # optional; earlier handoff objects, oldest first
    gate_waivers:            # optional; only a human waives a check
      - gate: ci
        check: unit-tests
@@ -157,6 +160,35 @@ compares either key. ``set`` saves the key as ``sql_commit`` in every entry of t
 and says so on stderr. An entry with both keys is refused.
 For the ``ticket`` revision in ``evidence_revision``, copy the newest ``updated_at``
 of the issue body or of a comment you read, as GitHub gives it.
+
+``handoff.reviews`` is optional, so older entries stay valid. Each item has exactly ``slug``,
+``revision`` (a whole number of 1 or more) and ``sql_sha256`` (64 lowercase hex characters), and
+each slug appears once. ``sqlreview.sh status`` counts a hand-off for a review only when this list
+names its current revision and SQL hash. When several entries record the review's SQL path, one
+binding hand-off in any entry is required. An entry whose hand-off does not bind the review is
+historical, and status ignores it. An entry that records the path and has no hand-off at all means
+the work is not handed off, so status names the operator run again. A handoff without the list
+counts only while its ``head_sha`` is a commit in the clone that contains the review's ``git_commit``,
+and the review is not dated after the hand-off. When the hand-off ``date`` is a UTC timestamp such as
+``2026-12-03T10:00:00Z``, the check compares the full time with the review ``recorded_at``. When
+the date is a bare day, the check compares days. For a review revision above 1, a bare-day hand-off
+on the recorded day does not count, because only a ``reviews`` list shows that it covers that revision.
+Revision 1 keeps the same-day rule. A legacy hand-off date that is neither a real bare ``YYYY-MM-DD`` day
+nor a real ``YYYY-MM-DDTHH:MM:SSZ`` timestamp does not count. Free text, a local time, an offset,
+fractional seconds and an impossible month, day or time are all such dates. A day must be on the calendar,
+so ``2026-02-29`` and ``2026-04-31`` do not count. A legacy hand-off also does not
+count when the review ``recorded_at`` is missing or unreadable. Text after the time or offset makes it
+unreadable. An equal hand-off time counts. When ``recorded_at`` has fractional seconds,
+a timestamp hand-off counts only on a strictly later day. When it has an offset, a legacy hand-off does not count,
+because the local day can differ from the UTC day. A handoff object with no ``head_sha``,
+``date`` or ``reviews`` counts as no hand-off. Status then names the hand-off path until a hand-off with
+``reviews`` is recorded. A handoff without ``reviews`` needs the hand-off head in local history.
+A shallow clone that lacks the head or the review commit stops the hand-off from counting.
+A fetch, or a new hand-off with ``reviews``, restores it. A ``reviews`` value that is not a list
+reads as unbound. A slug migration after a hand-off makes a bound hand-off read as unbound,
+because the ``reviews`` list names the old slug. Status then names the hand-off path again.
+``handoff_history`` is optional. It keeps earlier handoff objects after a new hand-off replaces
+them. Each item has the same fields as ``handoff``.
 
 ``gate_waivers`` is optional. Each waiver has exactly the fields ``gate``, ``check``,
 ``head_sha``, ``issue``, ``by``, ``at``, ``source`` and ``reason``. ``gate`` is ``ci``, the

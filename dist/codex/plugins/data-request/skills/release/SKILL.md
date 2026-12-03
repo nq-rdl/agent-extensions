@@ -1,12 +1,10 @@
 ---
 name: release
 license: CC-BY-4.0
-description: Draft the researcher-facing Extraction Summary and Extraction Assumptions
-  / Important limitations for a release from the release tag's own pipeline, outputs
-  and validation, checked against the confirmed scope and .sqlreview reviews. A stale
-  review or conflicting source holds its claim; the analyst accepts, rewords or rejects
-  each claim, and the record keeps wording and provenance. It never publishes. Use
-  when an analyst prepares a release body.
+description: Draft a release's researcher-facing Extraction Summary and assumptions
+  and limitations from the release tag's pipeline, outputs and validation, checked
+  against scope and reviews. The analyst accepts, rewords or rejects each claim. It
+  never publishes.
 compatibility: .sqlreview schema 2 (schema 1 remains readable) (docs/specs/2026-09-15-sql-review-plugin-design.md);
   bash 3.2+, jq >= 1.6, git (reads the release tag). Scaffold paths (specs/amendments.md,
   .copier-answers.yml, runbook, UAT checklist) follow data-analysis-scaffold 0.5.0;

@@ -2,10 +2,9 @@
 name: data-request-triage
 license: CC-BY-4.0
 description: >-
-  Triage the RDL service-desk data-request queue: resolve enquiry and issue numbers to
-  approval-ID repositories, check scope, scaffold, branch and library-gap state, classify
-  blockers, and return paste-ready comments with an ordered queue (read-only). Co-development
-  mode works one selected request with the human and delegates agreed tasks to the other data-request stages.
+  Triage the RDL service-desk data-request queue (read-only): map enquiries to approval-ID
+  repositories, check scope, scaffold, branch and library-gap state, classify blockers and
+  draft paste-ready comments. Co-development mode works one request with the human.
 argument-hint: '<enquiry IDs | issue numbers | priority filter> [--exclude <ids>] [--triage-only|--co-develop]'
 user-invocable: true
 compatibility: >-
