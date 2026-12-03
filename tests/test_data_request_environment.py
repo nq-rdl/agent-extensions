@@ -102,8 +102,9 @@ class Child:
     def head(self):
         return git(self.root, "rev-parse", "HEAD")
 
-    def environment(self, run_ref=None, head_ref="HEAD"):
-        return run(RELEASE, ["environment", run_ref or self.run_commit, head_ref], self.root)
+    def environment(self, run_ref=None, head_ref="HEAD", ticket=None):
+        opt = ["--ticket", ticket] if ticket else []
+        return run(RELEASE, ["environment", *opt, run_ref or self.run_commit, head_ref], self.root)
 
 
 def kinds(doc):
@@ -269,7 +270,7 @@ def acceptance(run_commit, env_sha, head, **over):
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
-class Acceptance(unittest.TestCase):
+class AcceptanceBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -284,6 +285,8 @@ class Acceptance(unittest.TestCase):
         self.c.write(".sqlreview/ledger.json", ledger([entry(**extra)]))
         self.c.commit("ledger")
 
+
+class Acceptance(AcceptanceBase):
     def test_a_matching_acceptance_at_the_head_lifts_the_hold_and_is_reported(self):
         self.record(environment_acceptances=[
             acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])])
@@ -337,6 +340,47 @@ class Acceptance(unittest.TestCase):
         r = self.c.environment()
         self.assertEqual(r.returncode, 12, r.stderr)
         self.assertIn("ledger", r.stderr)
+
+
+OTHER_TICKET = "example-org/service-desk#90211"
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class TicketScope(AcceptanceBase):
+    """An acceptance counts only for the ticket that holds it (#602 review)."""
+
+    def two_entries(self):
+        acc = acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])
+        self.c.write(".sqlreview/ledger.json", ledger([
+            entry(environment_acceptances=[acc]),
+            entry(ticket=OTHER_TICKET, enquiry="THHSRDLENQ-99187")]))
+        self.c.commit("ledger")
+
+    def test_an_acceptance_in_ticket_a_does_not_lift_ticket_b(self):
+        self.two_entries()
+        r = self.c.environment(ticket=OTHER_TICKET)
+        self.assertEqual(r.returncode, 12, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["status"], "changed")
+
+    def test_the_ticket_that_holds_the_acceptance_lifts_the_hold(self):
+        self.two_entries()
+        r = self.c.environment(ticket=TICKET)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["acceptance"]["ticket"], TICKET)
+
+    def test_several_entries_without_a_ticket_read_no_acceptance_and_say_so(self):
+        self.two_entries()
+        r = self.c.environment()
+        self.assertEqual(r.returncode, 12, r.stderr)
+        self.assertIn("environment note:", r.stderr)
+        self.assertIn("--ticket", r.stderr)
+
+    def test_a_one_entry_ledger_needs_no_ticket(self):
+        acc = acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])
+        self.record(environment_acceptances=[acc])
+        r = self.c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("--ticket", r.stderr)
 
 
 @unittest.skipUnless(shutil.which("jq"), "the ledger check needs jq")
@@ -395,7 +439,7 @@ def flat(path):
 class SkillContract(unittest.TestCase):
     def test_the_handoff_gate_runs_the_environment_verdict(self):
         rst = flat("skills/data-request-triage/references/handoff.rst")
-        self.assertIn('release.sh" environment "<run commit>" "$PR_HEAD"', rst)
+        self.assertIn('release.sh" environment --ticket "$TICKET" "<run commit>" "$PR_HEAD"', rst)
         self.assertIn("exit 12", rst)
         self.assertIn("environment_acceptances", rst)
         self.assertIn("A CI waiver does not accept", rst)
@@ -403,7 +447,7 @@ class SkillContract(unittest.TestCase):
 
     def test_the_release_skill_runs_the_same_verdict(self):
         body = flat("skills/data-request-release/SKILL.md")
-        self.assertIn('release.sh" environment "<run commit>" "<ref>"', body)
+        self.assertIn('release.sh" environment --ticket "$TICKET" "<run commit>" "<ref>"', body)
         self.assertIn("exit 12", body)
         self.assertIn("handoff.run_commit", body)
 
@@ -415,7 +459,7 @@ class SkillContract(unittest.TestCase):
     def test_release_sh_help_documents_the_command_and_exit_code(self):
         r = run(RELEASE, ["--help"], REPO)
         self.assertEqual(r.returncode, 0)
-        self.assertIn("environment RUN HEAD", r.stdout)
+        self.assertIn("environment [--ticket TICKET] RUN HEAD", r.stdout)
         self.assertIn("12", r.stdout)
 
 

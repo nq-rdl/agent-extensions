@@ -143,7 +143,8 @@ prepares and publishes the release. Never direct the engineer to release.
    **Execution environment.** The run commit and the checked head are different commits. A later
    commit can move the extract runtime, the framework or the lock, and then the delivered data rests
    on an environment that the head no longer pins. Run
-   ``bash "$S/release.sh" environment "<run commit>" "$PR_HEAD"`` after the evidence check. It
+   ``bash "$S/release.sh" environment --ticket "$TICKET" "<run commit>" "$PR_HEAD"`` after the evidence
+   check. It reads an acceptance only from the ledger entry of that ticket. It
    compares ``runtime_ref`` and ``framework_ref``, the ``rdl-extract`` and ``query-builder`` pins in
    ``pyproject.toml`` or ``pixi.toml``, and ``pixi.lock``. Exit 0 is no hold: ``unchanged`` (a
    docs-only change, for example), ``accepted`` or ``not-pinned``. Say which one in the hand-off.

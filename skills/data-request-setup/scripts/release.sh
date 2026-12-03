@@ -61,10 +61,12 @@
 #                            malformed record or ledger holds. --no-amend-hold is for the engineer
 #                            hand-off gate: it never exits 11 and reports each open part,
 #                            malformed record or missing record on stderr as "amend note:".
-#   environment RUN HEAD     did the execution environment change between the commit of the operator run (RUN)
+#   environment [--ticket TICKET] RUN HEAD
+#                            did the execution environment change between the commit of the operator run (RUN)
 #                            and the checked hand-off or release head (HEAD)? JSON {run: {ref, commit}, head: {ref,
 #                            commit}, run_in_head, status, changes: [{kind, path, from, to}], environment_sha256,
-#                            acceptance, hold}. kind: runtime_ref or framework_ref (.copier-answers.yml),
+#                            acceptance, hold}. The acceptance is read only from the ledger entry of TICKET. Without
+#                            --ticket it is read only when the ledger has exactly one entry. kind: runtime_ref or framework_ref (.copier-answers.yml),
 #                            runtime_pin or framework_pin (the rdl-extract or query-builder line of pyproject.toml
 #                            or pixi.toml), lock (pixi.lock, by blob id). from or to is null where the file or
 #                            key is absent at that commit. status:
@@ -794,11 +796,20 @@ rl_env_at() { # <commit>
 }
 
 cmd_environment() {
+  local ticket=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --ticket) [ $# -ge 2 ] && [ -z "$ticket" ] || usage
+                case "$2" in ""|-*) sr_die 1 "unsafe ticket: $2" ;; esac
+                ticket="$2"; shift 2 ;;
+      *) break ;;
+    esac
+  done
   [ $# -eq 2 ] || usage
   sr_need_jq
   command -v git >/dev/null 2>&1 || sr_die 2 "git is required to read the commits"
   sr_require_root
-  local run_ref="$1" head_ref="$2" run head r h envs fp tmp inhead=null ledger acc=null lapsed=0 status doc
+  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null lapsed=0 status doc needticket=0
   case "$run_ref" in ""|-*) sr_die 2 "unsafe ref: $run_ref" ;; esac
   case "$head_ref" in ""|-*) sr_die 2 "unsafe ref: $head_ref" ;; esac
   run="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$run_ref^{commit}" 2>/dev/null)" ||
@@ -818,12 +829,17 @@ cmd_environment() {
   if ledger="$(git -C "$SR_ROOT" show "$head:./$SR_DIR/ledger.json" 2>/dev/null)"; then
     if printf '%s' "$ledger" | jq -e -s 'length == 1' >/dev/null 2>&1 &&
        printf '%s' "$ledger" | jq -e --arg mode store -f "$SR_SCRIPT_DIR/sqlreview-ledger.jq" >/dev/null 2>&1; then
-      acc="$(printf '%s' "$ledger" | jq -c --arg run "$run" --arg fp "$fp" '
-        [.entries[] | .ticket as $t | (.environment_acceptances // [])[]
+      # Only the entry of the ticket counts. Without --ticket the one entry of a one-entry ledger counts, so an
+      # acceptance of another ticket never lifts this hold.
+      local pool='def pool: if $ticket != "" then [.entries[] | select(.ticket == $ticket)]
+                            elif (.entries | length) == 1 then .entries else [] end;'
+      [ -n "$ticket" ] || [ "$(printf '%s' "$ledger" | jq '.entries | length')" -le 1 ] || needticket=1
+      acc="$(printf '%s' "$ledger" | jq -c --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
+        [pool[] | .ticket as $t | (.environment_acceptances // [])[]
          | select(.run_commit == $run and .environment_sha256 == $fp)
          | {ticket: $t, by, at, source, head_sha}][0]')" || acc=null
-      lapsed="$(printf '%s' "$ledger" | jq -r --arg run "$run" --arg fp "$fp" '
-        [.entries[] | (.environment_acceptances // [])[] | select(.run_commit == $run and .environment_sha256 != $fp)] | length')" || lapsed=0
+      lapsed="$(printf '%s' "$ledger" | jq -r --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
+        [pool[] | (.environment_acceptances // [])[] | select(.run_commit == $run and .environment_sha256 != $fp)] | length')" || lapsed=0
     else
       printf 'environment note: %s/ledger.json at the head fails the ledger check, so no acceptance is read\n' "$SR_DIR" >&2
     fi
@@ -862,6 +878,7 @@ cmd_environment() {
     changed)
       printf 'environment hold: the execution environment changed between the operator run %s and the head %s: %s\n' \
         "$(printf '%s' "$run" | cut -c1-12)" "$(printf '%s' "$head" | cut -c1-12)" "$kinds" >&2
+      [ "$needticket" = 0 ] || printf 'environment note: the ledger has several entries, so no acceptance is read: pass --ticket TICKET\n' >&2
       [ "${lapsed:-0}" = 0 ] || printf 'environment note: an acceptance for this run names another environment, so it lapsed\n' >&2
       printf 'next: a new authorised operator run at the head, or a human acceptance recorded in the ledger (environment_acceptances) for run %s and environment %s\n' \
         "$(printf '%s' "$run" | cut -c1-12)" "$(printf '%s' "$fp" | cut -c1-12)" >&2

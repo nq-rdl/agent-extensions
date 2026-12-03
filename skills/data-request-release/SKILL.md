@@ -114,7 +114,7 @@ Then compare the execution environment. Read the run commit from `handoff.run_co
 `bash "$S/sqlreview.sh" ledger get "$TICKET"`, with `TICKET` set to the ticket of the entry. An older entry has no `run_commit`. Then read the run
 commit from the hand-off comment on the deliverable PR. If neither names it, the environment is
 unchecked: hold the release and ask the engineer for the run commit. Never guess it. Then run
-`bash "$S/release.sh" environment "<run commit>" "<ref>"`. An exit 12 holds the release: give the
+`bash "$S/release.sh" environment --ticket "$TICKET" "<run commit>" "<ref>"`. An exit 12 holds the release: give the
 compared commits and each changed kind from its stderr, and stop before step 1. The next step is a
 new operator run at the ref, or a human acceptance in the ledger that the engineer records (triage
 `handoff.rst`, *Execution environment*). A CI waiver does not accept it. Exit 0 is `unchanged`,
