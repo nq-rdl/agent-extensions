@@ -213,6 +213,145 @@ class Coverage(unittest.TestCase):
         self.assertIn("refused", r.stderr)
         self.assertNotIn("synthetic", r.stdout + r.stderr)
 
+    # --- review fixes (#611) ------------------------------------------------------------
+
+    def reviewed(self, data, slug=SLUG, path=SQL_PATH):
+        """Write SQL bytes, then record a review whose digest matches those bytes."""
+        import hashlib
+        self.p.write(path, "")
+        (self.p.root / path).write_bytes(data)
+        self.p.review("x", slug=slug, sql_path=path)
+        rj = self.p.root / ".sqlreview/reviews" / slug / "review.json"
+        doc_ = json.loads(rj.read_text())
+        doc_["sql_sha256"] = hashlib.sha256(data).hexdigest()
+        rj.write_text(json.dumps(doc_))
+
+    def test_a_utf8_bom_on_line_one_is_ignored(self):
+        self.reviewed(b"\xef\xbb\xbf" + SQL.encode())
+        r = self.outputs()
+        self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+
+    def test_utf16_sql_is_an_error(self):
+        self.reviewed(SQL.encode("utf-16"))
+        r = self.outputs()
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        self.assertIn("UTF-8", r.stderr)
+        self.assertIn(SLUG, r.stderr)
+
+    def test_crlf_is_still_read(self):
+        self.reviewed(SQL.replace("\n", "\r\n").encode())
+        self.assertEqual(self.outputs().returncode, 0)
+
+    def test_line_breaks_awk_does_not_split_are_refused(self):
+        breaks = {"lone CR": b"\r", "VT": b"\x0b", "FF": b"\x0c", "FS": b"\x1c", "GS": b"\x1d",
+                  "RS": b"\x1e", "NEL": b"\xc2\x85", "LS": b"\xe2\x80\xa8", "PS": b"\xe2\x80\xa9"}
+        for name, b in breaks.items():
+            with self.subTest(brk=name):
+                self.reviewed(SQL.encode() + b"SELECT 1;" + b + b"-- @extract: hidden\nSELECT 2;\n")
+                r = self.outputs()
+                self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+                self.assertIn(SLUG, r.stderr)
+                self.assertIn("line break", r.stderr)
+
+    def review_dir(self, slug, **files):
+        d = self.p.root / ".sqlreview/reviews" / slug
+        d.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (d / name).write_text(text)
+        return d
+
+    def test_a_review_with_a_bad_sql_path_is_a_coverage_problem(self):
+        cases = {"nopath": {}, "numpath": {"sql_path": 5}, "emptypath": {"sql_path": ""}}
+        for slug, body in cases.items():
+            with self.subTest(slug=slug):
+                self.review_dir(slug, **{"review.json": json.dumps(body)})
+                self.stop(self.outputs(), f"review {slug}:")
+                shutil.rmtree(self.p.root / ".sqlreview/reviews" / slug)
+
+    def test_a_symlinked_review_json_is_a_coverage_problem(self):
+        d = self.review_dir("linked")
+        (d / "review.json").symlink_to(self.p.root / ".sqlreview/reviews" / SLUG / "review.json")
+        self.stop(self.outputs(), "review linked:")
+
+    def test_a_scope_only_directory_is_skipped(self):
+        self.review_dir("scoped", **{"scope.json": "{}"})
+        self.assertEqual(self.outputs().returncode, 0)
+
+    def test_fenced_code_is_not_read(self):
+        extra = "```\n" + table([("ghost", "sheet")]) + "```\n~~~\n" + table([("ghost2", "file")]) + "~~~\n"
+        self.p.write(DOCS["runbook"], doc("runbook", ROWS) + "\n" + extra)
+        self.assertEqual(self.outputs().returncode, 0)
+        self.p.write(DOCS["runbook"], "# R\n\n   ```\n" + table(ROWS) + "   ```\n")
+        self.stop(self.outputs(), "runbook", "has no outputs table")
+
+    def test_html_comments_are_not_read(self):
+        extra = "<!--\n" + table([("ghost", "sheet")]) + "-->\n<!-- " + "one line -->\n"
+        self.p.write(DOCS["runbook"], doc("runbook", ROWS) + "\n" + extra)
+        self.assertEqual(self.outputs().returncode, 0)
+        self.p.write(DOCS["runbook"], "# R\n\n<!--\n" + table(ROWS) + "-->\n")
+        self.stop(self.outputs(), "runbook", "has no outputs table")
+
+    def test_an_indented_code_table_is_not_read(self):
+        indented = "".join("    " + line + "\n" for line in table(ROWS).splitlines())
+        self.p.write(DOCS["runbook"], "# R\n\n" + indented)
+        self.stop(self.outputs(), "runbook", "has no outputs table")
+
+    def test_an_escaped_pipe_is_a_literal_pipe(self):
+        text = ("# R\n\n| Notes | Output | Delivery |\n|---|---|---|\n| a \\| b | cohort | sheet |\n"
+                "| c | events | file |\n| d | audit | internal |\n")
+        self.p.write(DOCS["runbook"], text)
+        r = self.outputs()
+        self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+
+    def test_no_sed_reads_a_backslash_t(self):
+        body = RELEASE.read_text().split("cmd_outputs() {")[1].split("\ncmd=")[0]
+        self.assertNotIn("sed -n 's/^bad\\t", body)
+        self.assertNotIn('sed -n "s/^ok\\t', body)
+
+    def test_the_temporary_directory_is_removed_on_an_error(self):
+        self.reviewed(SQL.encode())
+        rj = self.p.root / ".sqlreview/reviews" / SLUG / "review.json"
+        rj.write_text(rj.read_text().replace(SQL_PATH, "sql/../x.sql"))
+        tmpdir = Path(self.tmp.name) / "tmpdir"
+        tmpdir.mkdir()
+        r = run(RELEASE, ["outputs", *[a for k, v in DOCS.items() for a in (f"--{k}", v)]], self.p.root,
+                env={"TMPDIR": str(tmpdir)})
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        self.assertEqual(list(tmpdir.iterdir()), [])
+
+    def test_slug_limits_the_check_to_the_handed_off_reviews(self):
+        self.p.write(SECOND_PATH, SECOND_SQL)
+        self.p.commit("second sql")
+        self.p.review_commit = git(self.p.root, "rev-parse", "HEAD")
+        self.p.review(SECOND_SQL, slug=SECOND_SLUG, sql_path=SECOND_PATH)
+        self.p.commit("second review")
+        self.stop(self.outputs(), "linked_extract")
+        r = self.outputs("--slug", SLUG)
+        self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+        r = self.outputs("--slug", SLUG, "--slug", SECOND_SLUG)
+        self.assertEqual(r.returncode, 13, (r.stdout, r.stderr))
+
+    def test_an_unknown_slug_is_an_error(self):
+        r = self.outputs("--slug", "nosuch")
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        r = self.outputs("--slug", "bad slug!")
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+
+    def test_json_delivery_is_never_raw_document_text(self):
+        self.write_docs([("cohort", "sheet"), ("events", "SECRET-word"), ("audit", "internal")], only="uat")
+        r = self.outputs()
+        self.assertEqual(r.returncode, 13)
+        self.assertNotIn("SECRET", r.stdout)
+        uat = [d for d in json.loads(r.stdout)["documents"] if d["role"] == "uat"][0]
+        self.assertIn("invalid", [o["delivery"] for o in uat["outputs"]])
+        self.assertTrue(all(o["delivery"] in ("sheet", "file", "internal", "invalid") for o in uat["outputs"]))
+
+    def test_help_documents_the_reading_rules(self):
+        t = " ".join(run(RELEASE, ["--help"], self.p.root).stdout.split())
+        self.assertIn("--slug SLUG", t)
+        self.assertIn("first word", t)
+        self.assertIn("case-sensitive", t)
+
     def test_help_documents_the_command(self):
         r = run(RELEASE, ["--help"], self.p.root)
         self.assertIn("outputs --runbook FILE --dictionary FILE --uat FILE", r.stdout)
@@ -239,6 +378,18 @@ class Guidance(unittest.TestCase):
                 self.assertIn("data dictionary", t)
                 self.assertIn("UAT checklist", t)
                 self.assertIn("delivery kind", t)
+
+    def test_draft_and_bootstrap_require_a_marker_for_every_delivered_output(self):
+        for key in ("draft", "bootstrap"):
+            with self.subTest(skill=key):
+                t = self.text(key)
+                self.assertIn("every delivered output needs a `-- @extract:` marker", t)
+                self.assertIn("single output", t)
+
+    def test_fix_treats_a_missing_document_as_a_stop(self):
+        t = self.text("fix")
+        self.assertNotIn("say so", t)
+        self.assertIn("missing document is a coverage stop that blocks the hand-off", t)
 
 
 if __name__ == "__main__":
