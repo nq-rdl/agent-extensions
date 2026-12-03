@@ -512,9 +512,19 @@ case "$rel" in
       decide deny "$rel rejected by release.sh check: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//'). Put each claim to the analyst via AskUserQuestion and record decided_by and decided_at only from an answered question; keep status draft while any claim is pending or any question is open."
     # A write that makes the record approved must name the release candidate HEAD as its commit. An older ancestor would
     # compare the claims with older reviews and hide a stale claim. A record that is already approved on disk keeps the
-    # ancestor rule only, so a published record stays valid after later review revisions.
-    if printf '%s' "$content" | jq -e 'type == "object" and .status == "approved"' >/dev/null 2>&1 &&
-       ! { [ -f "$abs" ] && jq -e 'type == "object" and .status == "approved"' "$abs" >/dev/null 2>&1; }; then
+    # ancestor rule only while the write leaves its commit and claims unchanged, so a published record stays valid after
+    # later review revisions. A write that changes either one is a new approval and takes the HEAD rule.
+    head_rule=0
+    if printf '%s' "$content" | jq -e 'type == "object" and .status == "approved"' >/dev/null 2>&1; then
+      if [ -f "$abs" ] && jq -e 'type == "object" and .status == "approved"' "$abs" >/dev/null 2>&1; then
+        new_id="$(printf '%s' "$content" | jq -S -c '[.commit, .claims]' 2>/dev/null)"
+        old_id="$(jq -S -c '[.commit, .claims]' "$abs" 2>/dev/null)"
+        [ "$new_id" = "$old_id" ] || head_rule=1
+      else
+        head_rule=1
+      fi
+    fi
+    if [ "$head_rule" = 1 ]; then
       rec_commit="$(printf '%s' "$content" | jq -r '.commit | strings' 2>/dev/null)"
       case "$rec_commit" in ""|*[!0-9a-f]*) rec_commit="" ;; esac
       head_commit="$(git -C "$release_root" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || head_commit=""

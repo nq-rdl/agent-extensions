@@ -83,9 +83,10 @@
 #                            in git at its own commit, so a published record stays valid after a
 #                            later revision. An approved record whose commit is not in this clone
 #                            fails (fetch it first, for a shallow clone git fetch --unshallow), and
-#                            so does one whose commit is not an ancestor of HEAD or HEAD itself. A review or scope file that is not
-#                            a plain file with a whole-number revision is not skipped: it is a
-#                            violation for an approved record and a "held:" line for a draft. A
+#                            so does one whose commit is not an ancestor of HEAD or HEAD itself.
+#                            A review or scope file that is not a plain file with a whole-number
+#                            revision is not skipped: it is a violation for an approved record and
+#                            a "held:" line for a draft. A
 #                            source with no current record gets a "note:" line and is not compared.
 #                            Outside a project a "note:" line says that nothing is compared. If the
 #                            revisions cannot be read, an approved record fails. render marks a
@@ -340,8 +341,8 @@ rl_current_revisions() {
   commit="$(jq -r 'select(type == "object" and .status == "approved") | .commit | strings' "$1" 2>/dev/null)"
   case "$commit" in ""|*[!0-9a-f]*) commit="" ;; esac
   if [ -n "$commit" ]; then
-    command -v git >/dev/null 2>&1 && commit="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)" ||
-      { printf 'null'; return 3; }
+    command -v git >/dev/null 2>&1 || { printf 'null'; return 5; }
+    commit="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)" || { printf 'null'; return 3; }
     out='{"review":{},"scope":{},"at_commit":true}'
     git -C "$root" merge-base --is-ancestor "$commit" HEAD 2>/dev/null || crc=$?
     # Status 1 means not an ancestor. Other statuses (no HEAD yet) say nothing useful.
@@ -412,7 +413,9 @@ rl_check_file() {
   if [ "$crc" -ne 0 ]; then
     cur=null
     case "$crc" in
-      3) printf -v failed '%s' 'approved: the record commit is not in this clone, so the claims cannot be compared; fetch it (git fetch --unshallow, or fetch the commit) before checking' ;;
+      3) printf -v failed '%s' 'approved: the record commit is not in this clone, so the claims cannot be compared;'
+         printf -v failed '%s %s' "$failed" 'fetch it (git fetch --unshallow, or fetch the commit) before checking' ;;
+      5) failed='approved: git is needed to compare the claims with the reviews at the record commit' ;;
       4) failed='approved: the record commit is not an ancestor of HEAD; set commit to the release candidate commit on this branch' ;;
       *) printf 'note: the current review revisions could not be read, so claim revisions are not compared\n' >&2
          failed='approved: the current review revisions could not be read' ;;

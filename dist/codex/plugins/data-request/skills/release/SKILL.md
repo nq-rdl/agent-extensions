@@ -347,9 +347,15 @@ newest records. An approved record is compared with the reviews in git at its ow
 published record stays valid after a later review revision. The record commit must be an ancestor
 of `HEAD`, or `HEAD` itself. Otherwise the approved record fails (exit 4). If the commit is not in
 this clone, as in a shallow clone, the approved record also fails. Run `git fetch --unshallow` or
-fetch the commit, then check again. `check` never falls back to the working tree for an approved
-record. When you approve a record, the guard also requires `commit` to be the release candidate
-`HEAD`. A record that is already approved keeps only the ancestor rule.
+fetch the commit, then check again. If git is not installed, `check` says that git is needed.
+`check` never falls back to the working tree for an approved record. The reviews are read from the
+commit, not the working tree, so commit the reviews before approval.
+
+When you approve a record, the guard also requires `commit` to be the release candidate `HEAD`. The
+guard applies the same HEAD rule to any write that changes the `commit` or `claims` of a record that
+is already approved. A write that keeps both unchanged keeps only the ancestor rule. A release
+branch must keep the record commit in the history of the branch where `check` runs. A squash merge
+or a rebase removes that commit from the history, and then `check` fails.
 
 A claim that cites an older revision describes the old review. In a draft, `check` prints
 `held: <claim>: review <slug> revision <n> is older than the current revision <m>; re-derive or
@@ -367,11 +373,11 @@ skipped. It is a violation of an approved record (`has a current record that can
 fails. An approved record with a resolvable commit reads the review files committed at that commit.
 A cited review or scope with no record at that commit is a violation: `approved: <claim>: review
 <slug> has no record at the record commit`. Commit the reviews before approval. A draft keeps a
-`note:` line for such a slug. Three `note:` lines mean that nothing was compared for that source. One names a source that has no
-current record here. One says that the check ran outside a `.sqlreview` project: say that the
-revisions were not compared. One says that the current review revisions could not be read, so claim
-revisions are not compared. A record commit that is missing or not an ancestor is not a `note:`
-line. It is a violation of an approved record.
+`note:` line for such a slug. Three `note:` lines mean that nothing was compared for that source.
+One names a source that has no current record here. One says that the check ran outside a
+`.sqlreview` project, so the revisions were not compared. One says that the current review
+revisions could not be read, so claim revisions are not compared. A record commit that is missing
+or not an ancestor is not a `note:` line. It is a violation of an approved record.
 
 When a record already exists for the tag, run `check` on it at step 0, before you reuse any claim.
 

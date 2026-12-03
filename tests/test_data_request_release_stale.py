@@ -258,6 +258,18 @@ class StaleClaims(unittest.TestCase):
             self.assertIn("approved: the current review revisions could not be read", r.stdout)
             self.assertIn(note, r.stderr)
 
+    def test_without_git_an_approved_record_says_git_is_needed_and_gives_no_fetch_hint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for d in os.environ["PATH"].split(os.pathsep):
+                for f in Path(d).glob("*") if Path(d).is_dir() else []:
+                    if f.name != "git" and not (Path(tmp) / f.name).exists() and os.access(f, os.X_OK):
+                        (Path(tmp) / f.name).symlink_to(f)
+            self.p.write(RECORD, json.dumps(record(commit=self.base)))
+            r = run(RELEASE, ["check", RECORD], self.p.root, env={"PATH": tmp})
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+            self.assertIn("git is needed", r.stdout)
+            self.assertNotIn("unshallow", r.stdout + r.stderr)
+
     def test_a_review_with_no_current_record_is_not_compared_and_says_so(self):
         doc = record(status="draft")
         doc["claims"][1]["sources"] = [{"kind": "review", "slug": "sql__v1__other", "item": "A1", "revision": 1}]
@@ -388,6 +400,30 @@ class StaleClaims(unittest.TestCase):
         self.p.write(RECORD, json.dumps(record(commit=self.base)))
         self.publish_revision_3()
         self.assertEqual(self.guard(record(commit=self.base))[0], "allow")
+
+    def test_a_second_write_cannot_move_an_approved_record_to_an_older_commit(self):
+        self.publish_revision_3()
+        current = record(commit=self.head)
+        current["claims"][0]["sources"][0]["revision"] = 3
+        current["evidence"][0]["revision"] = 3
+        self.assertEqual(self.guard(current)[0], "allow")
+        self.p.write(RECORD, json.dumps(current))  # write 1 is now on disk and approved
+        decision, reason = self.guard(record(commit=self.base))  # write 2 cites the older revision 2
+        self.assertEqual(decision, "deny")
+        self.assertIn("release candidate HEAD", reason)
+
+    def test_a_same_content_rewrite_after_later_revisions_stays_allowed(self):
+        doc = record(commit=self.base)
+        self.p.write(RECORD, json.dumps(doc))
+        self.publish_revision_3()
+        self.assertEqual(self.guard(json.loads(json.dumps(doc)))[0], "allow")
+
+    def test_a_rewrite_that_changes_only_an_unrelated_field_stays_allowed(self):
+        self.p.write(RECORD, json.dumps(record(commit=self.base)))
+        self.publish_revision_3()
+        doc = record(commit=self.base, recorded_at="2026-10-01T02:00:00Z")
+        doc["questions"][0]["resolution"] = "Yes, the pipeline matches the diagnosis too."
+        self.assertEqual(self.guard(doc)[0], "allow")
 
 
 def flat(path):
