@@ -73,7 +73,12 @@
 #                            validate a release record (.sqlreview/releases/<tag>/release.json):
 #                            one violation per line, exit 4; "ok" otherwise. Inside the project,
 #                            an approved record without a criteria table fails when the sidecar
-#                            at its commit has a live criterion
+#                            at its commit has a live criterion, and a kept or pending claim whose
+#                            review or scope source cites another revision than the current record
+#                            fails an approved record ("approved: C<n>: review <slug> revision <n>
+#                            is older than the current revision <m>") and is a "held:" line on
+#                            stderr for a draft (exit 0). A source with no current record gets a
+#                            "note:" line and is not compared. render marks a held draft claim [held]
 #   render FILE              the paste-ready release body (Markdown) from a valid record; a draft
 #                            shows its pending claims and open questions. Before the limitations
 #                            comes "## Criteria in this release" (the criteria table), or one line:
