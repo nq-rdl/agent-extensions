@@ -114,8 +114,9 @@ reconfirmation. A lint hint is advisory; it does not establish who decided.
 Before the delta/unchanged-SQL path, read guardrails `references/performance.rst`,
 **Pre-run plausibility**. Compare the population answers in scope with the current SQL;
 carry unresolved or contradicted limits into the review and analyst questions without
-inventing restrictions. Return the inventory and a proposed count-only probe for **each label column**
-across all final outputs, including expected labels/format, SQL location, bounds/cost and suppression.
+inventing restrictions. Return the inventory and a proposed verdict probe (`PASS` or `FAIL`) for **each label
+column** across all final outputs, including expected labels/format, SQL location, bounds/cost and suppression.
+Propose a count-only probe only where the Data Engineer recorded a `count_exception` for it.
 For expensive requests only, propose an age-band probe with the scoped age anchor and cost evidence.
 This check runs **no SQL**: mark proposals **proposed, not executed**, not OBSERVED findings.
 Reuse valid existing proposals on reruns but recheck scope, output columns and bounds even if SQL
@@ -128,13 +129,16 @@ the row says, and a `partially-applied` reason must match what the SQL leaves ou
 each `flagged` row's named column exists in the named output, and that each `delivered` row's data element
 is a column of an output. Record each gap as a limitation `L-criterion-<id>` with the SQL lines (or the
 missing place), for the human to confirm like any other limitation. A gap does not change the state row,
-which the engineer confirmed, and the criterion stays out of the assumptions. A row does not carry
-across a SQL body change. If the SQL body changed after the scope was published, send the engineer
-to bootstrap's update path to reconfirm each row.
+which the engineer confirmed, and the criterion stays out of the assumptions. If the SQL body changed
+after the scope was published, send the engineer to bootstrap's update path. There, `carryforward` walks
+only the rows that the change touches. A located row whose lines are unchanged carries.
 
 The operator needs explicit authorisation to run approved probes before the delivery run.
-Returned counts inform UAT and the data dictionary; surprises go to the analyst, not an automatic
-cohort filter. Before showing counts, apply guardrails `references/release.rst`, **Probe disclosure control**. Apply *After review* below for the separate authorised run and handoff.
+A probe returns a verdict, `PASS` or `FAIL`, by default. A count returns only through a `count_exception`
+that the Data Engineer approves and records before that probe runs. Never assume one. Follow guardrails
+`references/release.rst`, **Default and count exception** and **Probe disclosure control**. Verdicts
+inform UAT and the data dictionary. A `FAIL` goes to the analyst, not to an automatic cohort filter.
+Apply *After review* below for the separate authorised run and handoff.
 
 ## Existing review → update path (#130 §2)
 
