@@ -22,16 +22,24 @@
 #                            is read from REF, never the working tree. applies:
 #                              current         the SQL at REF is the reviewed SQL
 #                              header-only     only the leading comment header differs
+#                              layout-only     the exact hash differs and the normalised hash (query-builder
+#                                              script_fingerprint) is equal: the SQL differs in layout only. The review
+#                                              does not apply until the engineer runs sqlreview.sh rebind (exit 10).
+#                                              Never reported when the record or the library has no normalised value
 #                              changed         the SQL at REF differs: the review is stale for REF
 #                              missing-at-ref  REF has no file at sql_path: the review may describe a draft
 #                              unreviewed      scope only, no review
 #                              unavailable     the reviewed SQL cannot be read from git at the
 #                                              review's git_commit, or its SHA differs: reassess
 #                              invalid         the record fails sqlreview.sh check
+#                            matched_level: "exact" (current), "header-only", "normalised" (layout-only) or null;
+#                            sql_normalised_sha256_reviewed/_at_ref and layout_rebinds (each rebind: engineer, time,
+#                            old and new sql_sha256 and library versions) say how a rebound record got its binding.
 #                            reviewed_commit_in_ref: whether the review's git_commit is an ancestor of
 #                            REF (null when the review has none or git cannot tell).
 #                            other_paths_changed_since_review: committed paths in the whole repository, outside
-#                            sql_path and .sqlreview/, that differ between git_commit and REF. The paths
+#                            sql_path and .sqlreview/, that differ between the review baseline and REF (git_commit, or the first
+#                            layout re-bind's from.git_commit, so a re-bind never hides earlier changes). The paths
 #                            are relative to the git top-level, also when .sqlreview/ is in a subdirectory
 #                            (null when unknown).
 #                            SQL can be unchanged while code, pins or exports change (#521).
@@ -302,7 +310,7 @@ rl_review_row() ( # <slug> <commit>
   # input policy now refuses must not block the release: structural check only (#516).
   sr_safe_path "$sql"
   reviewed="$(jq -r '.sql_sha256 // ""' "$doc")"
-  local rc
+  local rc norm_at="" level=null
   tmp="$(sr_source_workspace)" || return 2
   trap 'rm -rf "$tmp"' EXIT
   trap 'exit 2' HUP INT TERM
@@ -322,7 +330,19 @@ rl_review_row() ( # <slug> <commit>
         body_at="$(sr_body_sha256 "$tmp/release.sql")" || { body_at=""; body_note="The SQL body hash could not be computed at the ref."; }
         if [ "$kind" != scope ]; then
           sr_binding "$doc" "$tmp/release.sql" "$tmp/recorded.sql"; binding=$?
-          case "$binding" in 0) applies=current ;; 10) applies=header-only ;; *) applies=changed ;; esac
+          case "$binding" in 0) applies=current level='"exact"' ;; 10) applies=header-only level='"header-only"' ;; *) applies=changed ;; esac
+          # Layout-only (#586): the exact hash differs and query-builder's normalised hash is equal. Never when either
+          # value is absent. It is evidence, not a pass: the engineer re-binds the record (sqlreview.sh rebind) first.
+          # Only an exact-hash mismatch needs the library: where the exact binding holds or only the header differs,
+          # starting it per review would cost an interpreter start for nothing (the 5 s preflight budget).
+          # An exact match has the recorded bytes, so its normalised value is the recorded one.
+          if [ "$binding" = 0 ]; then norm_at="$(jq -r '.sql_normalised_sha256 // "" | strings' "$doc")"
+          elif [ "$binding" = 1 ]; then
+            if sr_normalised "$tmp/release.sql"; then norm_at="$SR_NORM_SHA"; fi
+            if [ -n "$norm_at" ] && [ "$norm_at" = "$(jq -r '.sql_normalised_sha256 // "" | strings' "$doc")" ]; then
+              applies=layout-only level='"normalised"'
+            fi
+          fi
         fi ;;
       6) [ "$kind" = scope ] || applies=missing-at-ref ;;
       *) return 2 ;;
@@ -333,6 +353,13 @@ rl_review_row() ( # <slug> <commit>
     ""|*[!0-9a-f]*) ;;
     *) if git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$commit" 2>/dev/null; then inref=true
        elif [ $? -eq 1 ]; then inref=false; fi
+       # A layout re-bind moves git_commit to the commit of the re-bind (#586), but the other paths were last
+       # reviewed at the original baseline: the first re-bind of this revision's from.git_commit (publish keeps
+       # earlier revisions' entries, which must not move the baseline). Diff from there, so a non-SQL
+       # change made before the re-bind is still reported. The SQL itself is read from git_commit (its hash matches).
+       local gb
+       gb="$(jq -r '.revision as $rev | [(.layout_rebinds // [])[] | select(.revision == $rev)][0].from.git_commit // "" | strings' "$doc")"
+       case "$gb" in ""|*[!0-9a-f]*) gb="$gc" ;; esac
        # SQL can stay identical while code, pins or exports change (#521). Report the paths as evidence;
        # the reviewer decides whether a change matters.
        # The whole repository counts, not only the subtree that holds .sqlreview/, because a pin or a sidecar can sit
@@ -340,7 +367,7 @@ rl_review_row() ( # <slug> <commit>
        # their literal paths: a [ or * in sql_path must not act as a pattern.
        if top="$(git -C "$SR_ROOT" rev-parse --show-toplevel 2>/dev/null)" &&
           prefix="$(git -C "$SR_ROOT" rev-parse --show-prefix 2>/dev/null)" &&
-          git -C "$top" diff --name-only -z "$gc" "$commit" -- . ":(exclude,literal)${prefix}.sqlreview" ":(exclude,literal)${prefix}$sql" \
+          git -C "$top" diff --name-only -z "$gb" "$commit" -- . ":(exclude,literal)${prefix}.sqlreview" ":(exclude,literal)${prefix}$sql" \
          > "$tmp/others" 2>/dev/null; then
          others="$(tr '\0' '\n' < "$tmp/others" | jq -Rsc 'split("\n") | map(select(length > 0))')" || return 2
        fi ;;
@@ -354,13 +381,18 @@ rl_review_row() ( # <slug> <commit>
       '{slug: $slug, kind: $kind, sql_path: null, revision: null, applies: "invalid"}'
     return 0
   }
-  jq -c --argjson question_doc "$question_doc" --arg slug "$slug" --arg applies "$applies" --arg at "$at" --arg body_at "$body_at" --arg body_note "$body_note" --argjson inref "$inref" --argjson others "$others" '
+  jq -c --argjson question_doc "$question_doc" --arg slug "$slug" --arg applies "$applies" --arg at "$at" --arg body_at "$body_at" --arg body_note "$body_note" --arg norm_at "$norm_at" --argjson level "$level" --argjson inref "$inref" --argjson others "$others" '
     def items: [(. // [])[] | {id, text, rationale, confirmed_revision}
       + (if .sql_status == "not-implemented" then {not_implemented: true} else {} end)];
     {slug: $slug, kind, sql_path, revision, applies: $applies,
      sql_sha256_reviewed: .sql_sha256, sql_sha256_at_ref: (if $at == "" then null else $at end),
      sql_body_sha256_reviewed: (.sql_body_sha256 // null), sql_body_sha256_at_ref: (if $body_at == "" then null else $body_at end),
      sql_body_sha256_note: (if $body_note == "" then null else $body_note end),
+     matched_level: $level,
+     sql_normalised_sha256_reviewed: (.sql_normalised_sha256 // null),
+     sql_normalised_sha256_at_ref: (if $norm_at == "" then null else $norm_at end),
+     layout_rebinds: [(.layout_rebinds // [])[] | {at, confirmed_by, from_sql_sha256: .from.sql_sha256, to_sql_sha256: .to.sql_sha256,
+                                                  from_library_version: .from.library_version, to_library_version: .to.library_version}],
      reviewed_commit: .git_commit, reviewed_commit_in_ref: $inref, other_paths_changed_since_review: $others,
      assumptions: (.assumptions | items), limitations: (.limitations | items),
      questions: $question_doc.questions,
