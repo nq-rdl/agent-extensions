@@ -107,7 +107,8 @@
 #                            Every review is read unless --slug SLUG (repeatable) names the reviews handed off. An unknown
 #                            slug is exit 2. A review.json that is a symlink, or has no sql_path, is a problem.
 #                            Reading rules: a marker name is case-sensitive and bare (as in the SQL). The delivery cell
-#                            is read by its first word, in any case. Code fences, HTML comments, table lines indented
+#                            is read by its first word, in any case, without punctuation or emphasis marks. A table
+#                            needs a leading pipe and an Output and Delivery header. Code fences, raw HTML blocks, HTML comments, table lines indented
 #                            4 or more spaces and the text of an escaped pipe (\|) are not table structure. The SQL
 #                            must be UTF-8: a UTF-8 BOM is ignored, UTF-16 and line breaks that the runner reads but
 #                            this check cannot (a lone CR, VT, FF, 0x1c-0x1e, NEL, U+2028, U+2029) are exit 2.
@@ -858,7 +859,8 @@ rl_sql_readable() { # <sql file>
 
 # The rows of every outputs table in one Markdown document: a table whose header has an Output (or Output name)
 # column and a Delivery (or Delivery kind) column. One "row<TAB>name<TAB>kind" line per row, then "tables<TAB>N".
-# Backticks and bold marks are removed. The kind is the first word of the cell, in lower case. A row whose
+# Backticks and bold marks are removed. The kind is the first word of the cell, in lower case, with surrounding
+# punctuation and emphasis marks removed. Raw HTML blocks are skipped. A row whose
 # output cell is not a marker name is a template placeholder and is not read, so an empty shell proves nothing.
 rl_doc_outputs() { # <markdown file>
   awk '
@@ -900,13 +902,26 @@ rl_doc_outputs() { # <markdown file>
       k = fence($0)
       if (k) { infence = 1; flen = k; fc = fch; st = 0; next }
     }
+    # A raw HTML block is not table structure. It runs to the next blank line, or for pre, script, style and
+    # textarea to the closing tag.
+    inhtml == 1 { if ($0 ~ /^[ \t]*$/) inhtml = 0; next }
+    inhtml == 2 { if (index(tolower($0), hclose)) inhtml = 0; next }
+    match($0, /^ ? ? ?</) {
+      tl = tolower(substr($0, RLENGTH))
+      if (tl ~ /^<(pre|script|style|textarea)([ \t>]|$)/) {
+        match(tl, /^<[a-z]+/); hclose = "</" substr(tl, 2, RLENGTH - 1) ">"
+        st = 0; if (!index(tl, hclose)) inhtml = 2
+        next
+      }
+      if (tl ~ /^<\/?[a-z]/) { st = 0; inhtml = 1; next }
+    }
     st == 1 {
       if ($0 ~ /^ ? ? ?\|[ \t:|-]+$/) { st = 2; tables++; next }
       st = 0
     }
     st == 2 {
       if ($0 !~ /^ ? ? ?\|/) { st = 0; next }
-      cells($0, r); name = cell(r[oc]); kind = tolower(cell(r[dc])); sub(/[ \t].*$/, "", kind)
+      cells($0, r); name = cell(r[oc]); kind = tolower(cell(r[dc])); sub(/^[^a-z0-9]+/, "", kind); sub(/[^a-z0-9].*$/, "", kind)
       if (name ~ /^[A-Za-z0-9_][A-Za-z0-9_-]*$/) print "row\t" name "\t" kind
       next
     }
@@ -956,18 +971,29 @@ cmd_outputs() {
       sr_safe_slug "$slug"
       [ -e "$SR_REVIEWS/$slug/review.json" ] || [ -L "$SR_REVIEWS/$slug/review.json" ] ||
         sr_die 2 "unknown review slug: $slug"
-      case " $names " in *" $slug "*) ;; *) names="$names $slug" ;; esac
+      case "
+$names" in *"
+$slug
+"*) ;; *) names="$names$slug
+" ;; esac
     done <<< "$given"
   else
-    for d in "$SR_REVIEWS"/*/; do
-      [ -d "$d" ] || continue
-      names="$names $(basename "$d")"
-    done
+    # Every directory, dot-names and names with spaces included, one per line. An unsafe name stops with exit 2,
+    # as an unreadable review does, because a review that is skipped by name could hide an unlisted output.
+    # A symlink is listed too, so that the shared slug guard refuses it.
+    names="$(find "$SR_REVIEWS" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) -exec basename {} \; 2>/dev/null | LC_ALL=C sort)"
+    [ -z "$names" ] || names="$names
+"
+    while IFS= read -r slug; do
+      [ -n "$slug" ] || continue
+      sr_safe_slug "$slug"
+    done <<< "$names"
   fi
   # The reviewed SQL of each review. The file must be the reviewed SQL, so a coverage result never describes
   # SQL that nobody reviewed. A directory with no review.json (a scope only) is skipped. A review.json that
   # cannot be used is a coverage problem, not a skip.
-  for slug in $names; do
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
     f="$SR_REVIEWS/$slug/review.json"
     [ -e "$f" ] || [ -L "$f" ] || continue
     sr_safe_slug "$slug"
@@ -1006,7 +1032,7 @@ cmd_outputs() {
     printf '%s\t%s\n' "$slug" "$line" >> "$tmp/read"
     [ "$line" -gt 0 ] ||
       printf 'review %s: its SQL has no -- @extract: marker, so its outputs cannot be checked\n' "$slug" >> "$tmp/problems"
-  done
+  done <<< "$names"
   [ -n "$reviews" ] || [ -s "$tmp/problems" ] || sr_die 2 "no review in $SR_DIR/reviews/, so no reviewed output can be checked"
   for role in runbook dictionary uat; do
     case "$role" in runbook) path="$runbook" ;; dictionary) path="$dictionary" ;; uat) path="$uat" ;; esac

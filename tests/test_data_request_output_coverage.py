@@ -424,6 +424,50 @@ class Coverage(unittest.TestCase):
         self.assertIn("outputs --runbook FILE --dictionary FILE --uat FILE", r.stdout)
         self.assertIn("13", r.stdout)
 
+    # --- review fixes (second pass) -----------------------------------------------------
+
+    def test_an_unlisted_output_in_a_review_dir_with_a_space_is_not_skipped(self):
+        d = self.p.root / ".sqlreview/reviews/my review"
+        d.mkdir(parents=True)
+        other = "-- @extract: hidden_extract\nSELECT 2 AS n;\n"
+        self.p.write(SECOND_PATH, other)
+        self.p.commit("second sql")
+        self.p.review_commit = git(self.p.root, "rev-parse", "HEAD")
+        self.p.review(other, slug=SECOND_SLUG, sql_path=SECOND_PATH)
+        shutil.move(str(self.p.root / ".sqlreview/reviews" / SECOND_SLUG), str(d.parent / "tmp-move"))
+        shutil.rmtree(d)
+        shutil.move(str(d.parent / "tmp-move"), str(d))
+        self.p.commit("odd review dir")
+        r = self.outputs()
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        self.assertIn("my review", r.stderr)
+
+    def test_a_dot_named_review_dir_is_read(self):
+        d = self.review_dir(".hid", **{"review.json": json.dumps({"sql_path": ""})})
+        self.stop(self.outputs(), "review .hid:")
+
+    def test_rows_in_html_blocks_do_not_count(self):
+        extra = "<div hidden>\n" + table([("ghost", "sheet")]) + "</div>\n"
+        self.p.write(DOCS["runbook"], doc("runbook", ROWS) + "\n" + extra)
+        self.assertEqual(self.outputs().returncode, 0)
+        self.p.write(DOCS["runbook"], "# R\n\n<div hidden>\n" + table(ROWS))
+        self.stop(self.outputs(), "runbook", "has no outputs table")
+        self.p.write(DOCS["runbook"], "# R\n\n<pre>\n\n" + table(ROWS) + "\n</pre>\n")
+        self.stop(self.outputs(), "runbook", "has no outputs table")
+
+    def test_a_delivery_cell_is_read_without_punctuation_or_emphasis(self):
+        rows = [("cohort", "Sheet."), ("events", "File, CSV"), ("audit", "*internal*")]
+        self.write_docs(rows, only="runbook")
+        r = self.outputs()
+        self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+        self.write_docs([("cohort", "**sheet**"), ("events", "__file__"), ("audit", "(internal)")], only="uat")
+        self.assertEqual(self.outputs().returncode, 0)
+
+    def test_help_says_the_table_needs_a_leading_pipe_and_headers(self):
+        t = " ".join(run(RELEASE, ["--help"], self.p.root).stdout.split())
+        self.assertIn("leading pipe", t)
+        self.assertIn("Output and Delivery", t)
+
 
 class Guidance(unittest.TestCase):
     def text(self, key):
