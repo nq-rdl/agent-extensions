@@ -79,7 +79,8 @@
 #                              unchanged   no execution dependency differs (a docs-only change, for example)
 #                              changed     at least one differs: the hold (exit 12)
 #                              accepted    changed, and a human acceptance in the ledger at HEAD names RUN and
-#                                          the environment_sha256 at HEAD
+#                                          the environment_sha256 at HEAD, and its head_sha is HEAD or an
+#                                          ancestor of HEAD
 #                              not-pinned  no environment pin was found at either commit, so the environment is
 #                                          not compared (exit 0)
 #                            environment_sha256 is the fingerprint of the execution dependencies at HEAD, so an
@@ -845,7 +846,7 @@ cmd_environment() {
   sr_need_jq
   command -v git >/dev/null 2>&1 || sr_die 2 "git is required to read the commits"
   sr_require_root
-  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null lapsed=0 status doc needticket=0
+  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null cands cand sha lapsed=0 status doc needticket=0
   case "$run_ref" in ""|-*) sr_die 2 "unsafe ref: $run_ref" ;; esac
   case "$head_ref" in ""|-*) sr_die 2 "unsafe ref: $head_ref" ;; esac
   run="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$run_ref^{commit}" 2>/dev/null)" ||
@@ -870,10 +871,22 @@ cmd_environment() {
       local pool='def pool: if $ticket != "" then [.entries[] | select(.ticket == $ticket)]
                             elif (.entries | length) == 1 then .entries else [] end;'
       [ -n "$ticket" ] || [ "$(printf '%s' "$ledger" | jq '.entries | length')" -le 1 ] || needticket=1
-      acc="$(printf '%s' "$ledger" | jq -c --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
+      cands="$(printf '%s' "$ledger" | jq -c --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
         [pool[] | .ticket as $t | (.environment_acceptances // [])[]
          | select(.run_commit == $run and .environment_sha256 == $fp)
-         | {ticket: $t, by, at, source, head_sha}][0]')" || acc=null
+         | {ticket: $t, by, at, source, head_sha}] | .[]')" || cands=""
+      # An acceptance counts only when its head_sha is HEAD or an ancestor of it, so a copied entry fails.
+      acc=null
+      while IFS= read -r cand; do
+        [ -n "$cand" ] || continue
+        sha="$(printf '%s' "$cand" | jq -r .head_sha)"
+        case "$sha" in *[!0-9a-f]*|"") continue ;; esac
+        [ "${#sha}" = 40 ] || continue
+        git -C "$SR_ROOT" cat-file -e "$sha^{commit}" 2>/dev/null || continue
+        if git -C "$SR_ROOT" merge-base --is-ancestor "$sha" "$head" 2>/dev/null; then acc="$cand"; break; fi
+      done <<EOA
+$cands
+EOA
       lapsed="$(printf '%s' "$ledger" | jq -r --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
         [pool[] | (.environment_acceptances // [])[] | select(.run_commit == $run and .environment_sha256 != $fp)] | length')" || lapsed=0
     else

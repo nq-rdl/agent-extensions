@@ -318,6 +318,25 @@ class Acceptance(AcceptanceBase):
             acceptance(other, self.held["environment_sha256"], self.held["head"]["commit"])])
         self.assertEqual(self.c.environment().returncode, 12)
 
+    def test_an_acceptance_with_a_head_sha_outside_the_head_history_does_not_lift(self):
+        env = self.held["environment_sha256"]
+        git(self.c.root, "checkout", "-q", "-b", "side")
+        self.c.write("notes.md", "side\n")
+        self.c.commit("side commit")
+        side = self.c.head()
+        git(self.c.root, "checkout", "-q", "main")
+        for name, sha in (("unknown commit", "1" * 40), ("commit on another branch", side)):
+            with self.subTest(head_sha=name):
+                self.record(environment_acceptances=[acceptance(self.c.run_commit, env, sha)])
+                r = self.c.environment()
+                self.assertEqual(r.returncode, 12, r.stderr)
+                self.assertIsNone(json.loads(r.stdout)["acceptance"])
+
+    def test_a_later_acceptance_with_a_valid_head_sha_still_lifts(self):
+        env = self.held["environment_sha256"]
+        self.record(environment_acceptances=[acceptance(self.c.run_commit, env, self.held["head"]["commit"])])
+        self.assertEqual(self.c.environment().returncode, 0)
+
     def test_an_uncommitted_acceptance_does_not_count(self):
         self.c.write(".sqlreview/ledger.json", ledger([entry(environment_acceptances=[
             acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])])]))
