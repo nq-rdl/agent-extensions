@@ -870,7 +870,8 @@ rl_sql_readable() { # <sql file>
 # "invalid". Raw HTML blocks (the CommonMark block-level tag names, and pre, script, style, textarea) are skipped. A row whose
 # output cell is not a marker name is a template placeholder and is not read, so an empty shell proves nothing.
 rl_doc_outputs() { # <markdown file>
-  awk '
+  # LC_ALL=C: gawk in a UTF-8 locale counts characters, so substr(s, 4) would cut more than the 3 BOM bytes.
+  LC_ALL=C awk '
     function cell(s) { gsub(/\001/, "|", s); gsub(/`/, "", s); gsub(/\*\*/, "", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     # Paired emphasis marks around a name: *x*, _x_, **x**, __x__. A lone leading mark belongs to the name.
     function unemph(s, c) {

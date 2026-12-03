@@ -11,6 +11,7 @@ Fixtures are synthetic. The subprocess runner strips GIT_* and SQLREVIEW_* varia
 """
 
 import json
+import os
 import shutil
 import unittest
 import tempfile
@@ -238,6 +239,33 @@ class Coverage(unittest.TestCase):
             (self.p.root / path).write_bytes(b"\xef\xbb\xbf" + text)
         r = self.outputs()
         self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+
+    def test_a_utf8_bom_is_ignored_in_every_awk_and_locale(self):
+        # gawk in a UTF-8 locale counts characters, so substr(s, 4) cut two real characters after the BOM.
+        text = table(ROWS).encode()
+        for role, path in DOCS.items():
+            (self.p.root / path).write_bytes(b"\xef\xbb\xbf" + text)
+        shims = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, shims, ignore_errors=True)
+        args = []
+        for role, path in DOCS.items():
+            args += [f"--{role}", path]
+        ran = 0
+        for name in ("mawk", "gawk", "original-awk"):
+            real = shutil.which(name)
+            if not real:
+                continue
+            shim = shims / name
+            shim.mkdir()
+            (shim / "awk").symlink_to(real)
+            for locale in ("C", "C.UTF-8"):
+                with self.subTest(awk=name, locale=locale):
+                    path = f"{shim}{os.pathsep}{os.environ['PATH']}"
+                    r = run(RELEASE, ["outputs", *args], self.p.root, env={"PATH": path, "LC_ALL": locale})
+                    self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+                    ran += 1
+        if not ran:
+            self.skipTest("no mawk, gawk or original-awk on PATH")
 
     def test_a_review_problem_does_not_add_extra_output_noise(self):
         self.p.write(SQL_PATH, SQL + "-- @extract: late\nSELECT 3;\n")
