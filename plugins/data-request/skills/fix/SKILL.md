@@ -76,7 +76,13 @@ with the SQL, in the same change. This includes a renamed validation or UAT outp
 search the runbook, UAT checklist, validation SQL and tests for each old name and update
 every live reference (queries, checklist items, expected-output tables). A changelog or
 history line that records the rename may keep the old name. An SQL change without its runbook and UAT checklist changes is incomplete;
-report it as a blocker. If the repository has no runbook or UAT checklist, say so. Do not
+report it as a blocker. A change that adds, removes or renames an output, or changes its
+delivery kind, also changes the data dictionary. Run
+`S="${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts"; bash "$S/release.sh" outputs --runbook <runbook> --dictionary <data dictionary> --uat <UAT checklist>`
+and report each `coverage stop:` line as a blocker. A slug is the name of a review directory under `.sqlreview/reviews/`.
+Pass `--slug` for every handed-off review, as listed by `release.sh evidence`. Without `--slug`, the check reads every review in `.sqlreview/reviews/`.
+Exit 2 means that the check could not read a review, for example an unknown or unsafe slug or SQL that is not UTF-8. Fix that review first.
+Exit 3 means that the project has no `.sqlreview/` directory yet. Run `/data-request:setup` first. The `reviews` list in the JSON shows which reviews were read. A missing document is a coverage stop that blocks the hand-off, so report a missing runbook, data dictionary or UAT checklist as a blocker. Do not
 add an `AMD-` entry to `specs/amendments.md`, which records changes to released extracts;
 put the decision and its reason in the pull request.
 

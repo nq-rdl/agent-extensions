@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: release.sh check now fails an approved record whose claim cites an older review or scope revision'
+time: 2026-12-03T14:00:00.000000000Z

@@ -1,0 +1,3 @@
+kind: Changed
+body: 'data-request: the triage hand-off stops when a document omits an extract output or its delivery kind (#568)'
+time: 2026-12-03T16:00:01Z

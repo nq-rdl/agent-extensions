@@ -357,7 +357,10 @@ SQLREVIEW_INPUTS = {
     "move": [["sql/v1/q.sql", D]],
     "criteria": [[D]],
 }
-RELEASE_INPUTS = {"check": [[D]], "render": [[D]], "amend-check": [[D], ["--name", "r", D]]}
+RELEASE_INPUTS = {"check": [[D]], "render": [[D]], "amend-check": [[D], ["--name", "r", D]],
+                  "outputs": [["--runbook", D, "--dictionary", "r.md", "--uat", "r.md"],
+                              ["--runbook", "r.md", "--dictionary", D, "--uat", "r.md"],
+                              ["--runbook", "r.md", "--dictionary", "r.md", "--uat", D]]}
 # criteria reads a --fingerprints file of four sha256 strings that it validates strictly, so no value can pass through.
 # fetch-command takes no argument and reads only the remotes.
 # environment resolves its two refs to commits only and reads fixed manifest paths and the ledger at them.
