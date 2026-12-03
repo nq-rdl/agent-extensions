@@ -430,13 +430,15 @@ _status_handoff_for() { # <sql_path> <slug>
         # hand-off came later, so it blocks the hand-off for every revision. A real timestamp may have fractional
         # seconds or an offset, and nothing after them. A hand-off date and a recorded_at that both read as strict
         # timestamps compare as UTC times: a revision recorded later on the hand-off day is newer, and an equal time
-        # counts. A recorded_at with fractional seconds or an offset is compared only with a timestamp hand-off on a
-        # strictly later day. Otherwise both days compare as text: a review recorded on a later day is newer. The
+        # counts. A recorded_at with fractional seconds is compared only with a timestamp hand-off on a strictly
+        # later day. A recorded_at with an offset never lets a legacy hand-off count. Otherwise both days compare as text: a review recorded on a later day is newer. The
         # same day counts for revision 1 only, so a later revision needs a later day.
         [[ "$hdate" =~ $dre ]] || [[ "$hdate" =~ $tre ]] || continue
         [[ "$day" =~ $dre ]] || continue
         [[ "$rat" =~ $dre ]] || [[ "$rat" =~ $rre ]] || continue
         _sr_on_calendar "$hdate" && _sr_on_calendar "$rat" || continue
+        # An offset puts the local day up to a day away from the UTC day, so no order with the hand-off is proven.
+        case "$rat" in *T*[+-][0-9][0-9]:[0-9][0-9]) continue ;; esac
         later=0
         if [[ "$rat" =~ $tre ]] && [[ "$hdate" =~ $tre ]]; then
           [[ "$rat" > "$hdate" ]] && later=1

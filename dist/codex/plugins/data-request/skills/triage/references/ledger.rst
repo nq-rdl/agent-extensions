@@ -169,8 +169,9 @@ nor a real ``YYYY-MM-DDTHH:MM:SSZ`` timestamp does not count. Free text, a local
 fractional seconds and an impossible month, day or time are all such dates. A day must be on the calendar,
 so ``2026-02-29`` and ``2026-04-31`` do not count. A legacy hand-off also does not
 count when the review ``recorded_at`` is missing or unreadable. Text after the time or offset makes it
-unreadable. An equal hand-off time counts. When ``recorded_at`` has fractional seconds or
-an offset, a timestamp hand-off counts only on a strictly later day. A handoff object with no ``head_sha``,
+unreadable. An equal hand-off time counts. When ``recorded_at`` has fractional seconds,
+a timestamp hand-off counts only on a strictly later day. When it has an offset, a legacy hand-off does not count,
+because the local day can differ from the UTC day. A handoff object with no ``head_sha``,
 ``date`` or ``reviews`` counts as no hand-off. Status then names the hand-off path until a hand-off with
 ``reviews`` is recorded. A handoff without ``reviews`` needs the hand-off head in local history.
 A shallow clone that lacks the head or the review commit stops the hand-off from counting.

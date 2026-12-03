@@ -924,7 +924,7 @@ class HandoffBinding(unittest.TestCase):
     def test_a_timestamp_hand_off_needs_a_later_day_when_recorded_at_is_not_a_strict_timestamp(self):
         self.sql(SQL_V1)
         self.review()
-        for recorded in ("2026-09-15T12:00:00.5Z", "2026-09-15T12:00:00+10:00"):
+        for recorded in ("2026-09-15T12:00:00.5Z",):
             with self.subTest(recorded_at=recorded):
                 self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-09-15T01:00:00Z")))
                 self.rerecord(recorded, revision=1)
@@ -948,6 +948,17 @@ class HandoffBinding(unittest.TestCase):
                 self.write_ledger(ledger_entry(handoff=self.handoff(date="9999-12-31")))
                 self.rerecord(bad, revision=1)
                 self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_a_recorded_at_with_an_offset_never_lets_a_legacy_hand_off_count(self):
+        # A local day with an offset is not a UTC day: 23:00-10:00 on 1 October is 09:00Z on 2 October.
+        self.sql(SQL_V1)
+        self.review()
+        for recorded, revision in (("2026-10-01T23:00:00-10:00", 2), ("2026-09-15T12:00:00+10:00", 1)):
+            for date in ("2026-10-02T01:00:00Z", "2026-10-05T01:00:00Z", "2026-10-02", "2026-10-05"):
+                with self.subTest(recorded_at=recorded, date=date):
+                    self.write_ledger(ledger_entry(handoff=self.handoff(date=date)))
+                    self.rerecord(recorded, revision=revision)
+                    self.assertEqual(self.row()["next"], OPERATOR_NEXT)
 
     def test_a_day_that_is_not_on_the_calendar_does_not_count(self):
         self.sql(SQL_V1)
