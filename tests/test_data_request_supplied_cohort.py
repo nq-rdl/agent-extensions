@@ -754,20 +754,20 @@ class GuardBudget(unittest.TestCase):
         return {"SQLREVIEW_GUARD_BUDGET": budget, "PATH": f"{self.stubs}:{os.environ['PATH']}"}
 
     def test_a_walk_read_to_its_end_just_as_the_budget_runs_out_is_allowed(self):
-        # find lists one harmless entry and exits. Handling that entry takes longer than the whole-second step of
-        # SECONDS (2.1 s), so with budget 2 the clock is certain to pass the budget after the entry was read and
-        # before the next read, with the end of the list already waiting. The late read then sees that end. Budget 2
-        # also leaves a first read even when the start-up crossed a wall-clock second. Only the first dirname call
+        # find lists one harmless entry and exits. Handling that entry takes longer than the budget (3.1 s), so with
+        # budget 3 the clock is certain to pass the budget after the entry was read and before the next read, with
+        # the end of the list already waiting. The late read then sees that end. Budget 3 leaves a first read even
+        # when the hook start-up takes up to about 2 s, because SECONDS can step at once. Only the first dirname call
         # after find has started sleeps (marker file, created by find), so no earlier call uses the delay.
         marker = self.top / "slow-once"
         real_dirname = shutil.which("dirname")
         self._script("find", f': > "{marker}"\nprintf \'%s\\0\' "$1/src/pkg/a.py"\n')
-        self._script("dirname", f'if [ -e "{marker}" ]; then rm -f "{marker}"; sleep 2.1; fi\nexec "{real_dirname}" "$@"\n')
+        self._script("dirname", f'if [ -e "{marker}" ]; then rm -f "{marker}"; sleep 3.1; fi\nexec "{real_dirname}" "$@"\n')
         for tool in ("Grep", "Glob"):
             with self.subTest(tool=tool):
-                (decision, reason), took = self.timed(tool=tool, env=self._env("2"))
+                (decision, reason), took = self.timed(tool=tool, env=self._env("3"))
                 self.assertEqual((decision, reason), ("allow", ""))
-                self.assertLess(took, 6)
+                self.assertLess(took, 7)
 
     def test_a_budget_above_7_is_capped_so_the_hook_ends_inside_its_timeout(self):
         # SECONDS counts whole wall-clock seconds, so the last ordinary read can end up to 1 s after the budget and
