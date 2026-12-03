@@ -871,6 +871,22 @@ class HandoffSchema(unittest.TestCase):
         self.assertEqual(r.returncode, 4)
         self.assertIn("handoff_history", r.stderr)
 
+    def test_a_reviews_item_that_is_not_an_object_names_the_handoff_field(self):
+        r = self.check(handoff=dict(HANDOFF, reviews=[1]))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn("handoff", r.stderr)
+        self.assertNotIn("unreadable", r.stderr)
+
+    def test_a_history_item_needs_the_fields_of_a_handoff(self):
+        for field in ("reviewer", "board_state", "pr", "head_sha", "date"):
+            with self.subTest(field=field):
+                item = {k: v for k, v in HANDOFF.items() if k != field}
+                r = self.check(handoff=HANDOFF, handoff_history=[item])
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertIn("handoff_history", r.stderr)
+        good = [{"slug": SLUG, "revision": 2, "sql_sha256": "c" * 64}]
+        self.assertEqual(self.check(handoff=HANDOFF, handoff_history=[dict(HANDOFF, reviews=good)]).returncode, 0)
+
 
 class HandoffContract(unittest.TestCase):
     def test_the_hand_off_records_its_reviews_and_keeps_history(self):
