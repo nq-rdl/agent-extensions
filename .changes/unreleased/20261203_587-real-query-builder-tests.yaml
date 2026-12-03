@@ -1,0 +1,3 @@
+kind: Added
+body: 'Opt-in tests drive the SQL review helper against the released query-builder when SQLREVIEW_TEST_QB_PYTHON is set (#587)'
+time: 2026-12-03T00:00:00Z
