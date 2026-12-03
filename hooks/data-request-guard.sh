@@ -246,9 +246,8 @@ resolve_phys() {
 # :error for any other status. find exits 1 when it cannot read a directory and skips that subtree, so only status 0
 # proves that the walk read every directory. A name from find starts with the root, so it can never equal a record.
 # The reader finishes a walk only on :end, because an old Bash may return the same status for a read timeout and for
-# the end of the file. A timeout command,
-# when it works, stops find itself. Without one the reader gives up on its own, and find ends on the closed pipe or
-# finishes unseen. Call it only inside a process substitution: it drops stdin and stderr for good, so a straggler
+# the end of the file. A timeout command, when it works, stops find itself. Without one the reader gives up on its
+# own, and find ends on the closed pipe or finishes unseen. Call it only inside a process substitution: it drops stdin and stderr for good, so a straggler
 # holds no pipe of the hook open.
 bounded_find() {
   local rem=$((budget - SECONDS)) rc
