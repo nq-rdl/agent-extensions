@@ -522,6 +522,24 @@ class Coverage(unittest.TestCase):
                 r = self.outputs()
                 self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
 
+    def test_a_code_span_keeps_the_underscores_of_a_marker_name(self):
+        sql = SQL.replace("-- @extract: audit internal", "-- @extract: _audit_ internal")
+        self.p.write(SQL_PATH, sql)
+        self.p.commit("underscore marker")
+        self.p.review_commit = git(self.p.root, "rev-parse", "HEAD")
+        self.p.review(sql)
+        self.write_docs([("cohort", "sheet"), ("events", "file"), ("_audit_", "internal")])
+        self.p.commit("documents")
+        r = self.outputs()
+        self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+        self.p.write(DOCS["uat"], "# U\n\n| Output | Delivery |\n|---|---|\n| `cohort` | sheet |\n"
+                     "| `events` | file |\n| `audit` | internal |\n")
+        self.stop(self.outputs(), "_audit_")
+
+    def test_help_says_slug_narrows_the_check(self):
+        t = " ".join(run(RELEASE, ["--help"], self.p.root).stdout.split())
+        self.assertIn("reads only the named reviews", t)
+
     def test_a_malformed_review_json_is_exit_two_and_the_header_says_so(self):
         (self.p.root / ".sqlreview/reviews" / SLUG / "review.json").write_text("{trunc")
         r = self.outputs()

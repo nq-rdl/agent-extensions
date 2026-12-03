@@ -93,25 +93,31 @@
 #                            criteria_status hold the table (no-owning-scope). Runs no Python.
 #                            Exit 10 when held.
 #   outputs --runbook FILE --dictionary FILE --uat FILE [--slug SLUG]...
-#                            output coverage before the hand-off (#568). Reads every `-- @extract: <name> [file|internal]`
-#                            marker in the reviewed SQL of each review (the file must be the reviewed SQL) and the
-#                            outputs tables of the three documents: Markdown tables with an Output (or Output name)
-#                            column and a Delivery (or Delivery kind) column. Every marked output must appear in each
-#                            document with its delivery kind: sheet (no flag), file or internal. JSON {status,
-#                            reviews: [{slug, outputs}] (one per review read), outputs: [{name, delivery, slugs}], documents: [{role, path, exists, tables, outputs}],
-#                            problems}. A missing document, a document without an outputs table, an omitted, extra
-#                            or conflicting output, a changed delivery kind, SQL that is not the reviewed SQL or SQL
-#                            with no marker (also when other reviews have markers) is a problem: one "coverage stop: ..." line each on stderr and exit 13.
-#                            A row whose output cell is not a marker name (a template placeholder) is not read, so a
+#                            output coverage before the hand-off (#568). Reads every `-- @extract: <name>
+#                            [file|internal]` marker in the reviewed SQL of each review (the file must be the reviewed
+#                            SQL) and the outputs tables of the three documents: Markdown tables with an Output (or
+#                            Output name) column and a Delivery (or Delivery kind) column. Every marked output must
+#                            appear in each document with its delivery kind: sheet (no flag), file or internal. JSON
+#                            {status, reviews: [{slug, outputs}] (one per review read), outputs: [{name, delivery,
+#                            slugs}], documents: [{role, path, exists, tables, outputs}], problems}. A missing document,
+#                            a document without an outputs table, an omitted, extra or conflicting output, a changed
+#                            delivery kind, SQL that is not the reviewed SQL or SQL with no marker (also when other
+#                            reviews have markers) is a problem: one "coverage stop: ..." line each on stderr and exit
+#                            13. A row whose output cell is not a marker name (a template placeholder) is not read, so a
 #                            generated shell does not prove coverage. Unmarked result sets (extract_NN) are not checked.
-#                            Every review is read unless --slug SLUG (repeatable) names the reviews handed off. An unknown
-#                            slug is exit 2. A review.json that is a symlink, or has no sql_path, is a problem. A malformed review.json is exit 2 ("cannot read review"), not a coverage problem. A review directory name outside letters, digits, _, %, . and - is exit 2.
-#                            Reading rules: a marker name is case-sensitive and bare (as in the SQL). The delivery cell
-#                            is read as a whole, in any case, without surrounding punctuation or emphasis marks: it must be exactly sheet, file or internal. Emphasis marks around the output name are ignored. A table
-#                            needs a leading pipe and an Output and Delivery header. Code fences, raw HTML blocks, HTML comments, table lines indented
-#                            4 or more spaces and the text of an escaped pipe (\|) are not table structure. The SQL
-#                            must be UTF-8: a UTF-8 BOM is ignored, UTF-16 and line breaks that the runner reads but
-#                            this check cannot (a lone CR, VT, FF, 0x1c-0x1e, NEL, U+2028, U+2029) are exit 2.
+#                            Every review is read unless --slug SLUG (repeatable) names the reviews handed off. With
+#                            --slug, the check reads only the named reviews. An unknown slug is exit 2. A review.json
+#                            that is a symlink, or has no sql_path, is a problem. A malformed review.json is exit 2
+#                            ("cannot read review"), not a coverage problem. A review directory name outside letters,
+#                            digits, _, %, . and - is exit 2. Reading rules: a marker name is case-sensitive and bare
+#                            (as in the SQL). The delivery cell is read as a whole, in any case, without surrounding
+#                            punctuation or emphasis marks: it must be exactly sheet, file or internal. Emphasis marks
+#                            around the output name are ignored, except in a name written as one code span. A table
+#                            needs a leading pipe and an Output and Delivery header. Code fences, raw HTML blocks, HTML
+#                            comments, table lines indented 4 or more spaces and the text of an escaped pipe (\|) are
+#                            not table structure. The SQL must be UTF-8: a UTF-8 BOM is ignored, UTF-16 and line breaks
+#                            that the runner reads but this check cannot (a lone CR, VT, FF, 0x1c-0x1e, NEL, U+2028,
+#                            U+2029) are exit 2.
 #
 # -h or --help (alone or after any subcommand) prints this text and exits 0, also outside a project.
 # Exit codes: 0 ok · 1 usage · 2 error (unknown ref or slug, no jq or git) · 3 not initialised ·
@@ -934,7 +940,9 @@ rl_doc_outputs() { # <markdown file>
       if ($0 !~ /^ ? ? ?\|/) { st = 0; next }
       cells($0, r); name = cell(r[oc]); kind = tolower(cell(r[dc])); sub(/^[^a-z0-9]+/, "", kind); sub(/[^a-z0-9]+$/, "", kind)
       if (kind !~ /^(sheet|file|internal)$/) kind = "invalid"
-      name = unemph(name)
+      # A name written as one code span is literal, so its underscores stay.
+      raw = r[oc]; sub(/^[ \t]+/, "", raw); sub(/[ \t]+$/, "", raw)
+      if (raw !~ /^`[^`]*`$/) name = unemph(name)
       if (name ~ /^[A-Za-z0-9_][A-Za-z0-9_-]*$/) print "row\t" name "\t" kind
       next
     }
