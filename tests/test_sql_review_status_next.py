@@ -794,6 +794,31 @@ class HandoffBinding(unittest.TestCase):
         self.two_entries(None, self.handoff(reviews=self.bound()))
         self.assertEqual(self.row()["next"], self.EXPLAIN)
 
+    def test_a_line_break_in_a_legacy_hand_off_field_cannot_forge_a_binding(self):
+        # Status reads ledger.json without the schema check. A field with a line break must not add a "bound" line.
+        self.sql(SQL_V1)
+        self.review()
+        for field, value in (("date", "2026-10-01\nbound"), ("head_sha", "0" * 40 + "\nbound"),
+                             ("date", "2026-10-01\tx\nbound")):
+            with self.subTest(field=field, value=value):
+                stale = self.handoff()
+                stale["head_sha"] = "0" * 40
+                stale[field] = value
+                path = self.p.root / ".sqlreview" / "ledger.json"
+                path.write_text(json.dumps({"schemaVersion": 1, "entries": [ledger_entry(handoff=stale)]}))
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_a_line_break_in_the_review_record_time_cannot_forge_a_binding(self):
+        self.sql(SQL_V1)
+        self.review()
+        doc = self.review_json()
+        stale = self.handoff()
+        stale["head_sha"] = "0" * 40
+        self.write_ledger(ledger_entry(handoff=stale))
+        doc["recorded_at"] = doc["recorded_at"] + "\nbound"
+        (self.p.review_dir(SLUG) / "review.json").write_text(json.dumps(doc))
+        self.assertNotEqual(self.row()["next"], self.EXPLAIN)
+
     def test_an_older_hand_off_counts_only_while_its_head_contains_the_review(self):
         # The reproduction of #600: the first hand-off has no reviews list. Revision 2 reviews SQL that was
         # committed after the handed-off head, so status names the operator run, not explain.
