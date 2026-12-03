@@ -94,6 +94,7 @@ raw_denied="Reading or searching data/00_raw/ is denied: a researcher-supplied c
 above_denied="A Grep or Glob rooted at or above data/00_raw/ (or above a project that holds it, or holding a link into it) can reach researcher-supplied identifiers, so it is denied. Pass a path inside one project that excludes data/, such as skills/ or src/. Never search data/00_raw/."
 budget_denied="The raw-data check for this Grep or Glob root did not finish inside its time budget or hit a size cap, so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project, such as skills/ or src/."
 walk_error_denied="The raw-data check for this Grep or Glob root could not read every directory beneath it (find reported an error, such as an unreadable directory), so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project that you can read, such as skills/ or src/."
+newline_denied="A path below this Grep or Glob root contains a newline, so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project, such as skills/ or src/."
 deep_denied="A Grep glob or Glob pattern made only of wildcards, such as **/*, could reach data/00_raw/ here, because this root is deeper than the guard searches. Pass a narrower path inside the project, or a plain filter such as *.py."
 lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 NL='
@@ -362,6 +363,8 @@ EOF
         if [ "$entry" = :end ]; then walk_done=true; break; fi
         if [ "$late" = true ]; then break; fi
         case "$entry" in :budget) decide deny "$budget_denied" ;; :error) decide deny "$walk_error_denied" ;; esac
+        # resolve_phys and normalize_path work line by line, so a name with a newline cannot be resolved. Fail closed.
+        case "$entry" in *$'\n'*) decide deny "$newline_denied" ;; esac
         case "$entry" in */[dD][aA][tT][aA]/00_[rR][aA][wW]) decide deny "$above_denied" ;; esac
         links=$((links + 1))
         [ "$links" -le 200 ] || decide deny "$budget_denied"

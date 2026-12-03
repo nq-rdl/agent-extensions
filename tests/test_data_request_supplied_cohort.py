@@ -955,6 +955,18 @@ class GuardUnreadable(unittest.TestCase):
                 self.assertIn("made only of wildcards", reason)
                 self.assertNotIn("could not read every directory", reason)
 
+    def test_a_symlink_with_a_newline_in_its_name_is_denied(self):
+        # resolve_phys is line based, so the guard cannot resolve such a link and must fail closed.
+        target = self.top / "other" / "proj"
+        (target / "data" / "00_raw").mkdir(parents=True)
+        (target / "data" / "00_raw" / "sample_cohort.csv").write_text("study_id\nZZTEST-001\n")
+        os.symlink(target, self.root / "src" / "link\nname")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                decision, reason = decide(self._event(tool, path="src"))
+                self.assertEqual(decision, "deny")
+                self.assertIn("contains a newline", reason)
+
 
 class Wiring(unittest.TestCase):
     def test_hooks_json_routes_read_to_the_guard(self):
