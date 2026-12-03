@@ -477,7 +477,7 @@ Do not run the extract or write to GitHub without the procedure's explicit autho
 
 At the hand-off, after the operator run evidence, check output coverage (#568). This is step 2 of the triage hand-off. Run
 `bash "$S/release.sh" outputs --runbook <runbook> --dictionary <data dictionary> --uat <UAT checklist>`.
-`--slug` names every review that the hand-off hands off. Use the slugs of the reviews in `release.sh evidence`. Pass each one. The `reviews` list in the JSON shows which reviews were read.
+Pass `--slug` for every handed-off review, as listed by `release.sh evidence`. Without `--slug`, the check reads every review in `.sqlreview/reviews/`. The `reviews` list in the JSON shows which reviews were read.
 For each `coverage stop:` line, tell the engineer which document to update and for which output.
 Each document lists every marked output with its delivery kind (sheet, file or internal).
 The hand-off stops on the same check, so fix the documents before it.

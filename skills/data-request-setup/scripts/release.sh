@@ -105,9 +105,9 @@
 #                            A row whose output cell is not a marker name (a template placeholder) is not read, so a
 #                            generated shell does not prove coverage. Unmarked result sets (extract_NN) are not checked.
 #                            Every review is read unless --slug SLUG (repeatable) names the reviews handed off. An unknown
-#                            slug is exit 2. A review.json that is a symlink, or has no sql_path, is a problem.
+#                            slug is exit 2. A review.json that is a symlink, or has no sql_path, is a problem. A malformed review.json is exit 2 ("cannot read review"), not a coverage problem. A review directory name outside letters, digits, _, %, . and - is exit 2.
 #                            Reading rules: a marker name is case-sensitive and bare (as in the SQL). The delivery cell
-#                            is read by its first word, in any case, without punctuation or emphasis marks. A table
+#                            is read as a whole, in any case, without surrounding punctuation or emphasis marks: it must be exactly sheet, file or internal. Emphasis marks around the output name are ignored. A table
 #                            needs a leading pipe and an Output and Delivery header. Code fences, raw HTML blocks, HTML comments, table lines indented
 #                            4 or more spaces and the text of an escaped pipe (\|) are not table structure. The SQL
 #                            must be UTF-8: a UTF-8 BOM is ignored, UTF-16 and line breaks that the runner reads but
@@ -859,12 +859,22 @@ rl_sql_readable() { # <sql file>
 
 # The rows of every outputs table in one Markdown document: a table whose header has an Output (or Output name)
 # column and a Delivery (or Delivery kind) column. One "row<TAB>name<TAB>kind" line per row, then "tables<TAB>N".
-# Backticks and bold marks are removed. The kind is the first word of the cell, in lower case, with surrounding
-# punctuation and emphasis marks removed. Raw HTML blocks are skipped. A row whose
+# Backticks and bold marks are removed, and paired emphasis marks around the name. The kind is the whole cell, in lower
+# case, with surrounding punctuation and emphasis marks removed: it must then be sheet, file or internal, else it is
+# "invalid". Raw HTML blocks (the CommonMark block-level tag names, and pre, script, style, textarea) are skipped. A row whose
 # output cell is not a marker name is a template placeholder and is not read, so an empty shell proves nothing.
 rl_doc_outputs() { # <markdown file>
   awk '
     function cell(s) { gsub(/\001/, "|", s); gsub(/`/, "", s); gsub(/\*\*/, "", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    # Paired emphasis marks around a name: *x*, _x_, **x**, __x__. A lone leading mark belongs to the name.
+    function unemph(s, c) {
+      while (length(s) > 2) {
+        c = substr(s, 1, 1)
+        if ((c != "*" && c != "_") || substr(s, length(s), 1) != c) break
+        s = substr(s, 2, length(s) - 2)
+      }
+      return s
+    }
     function cells(s, a) { gsub(/\\\|/, "\001", s); sub(/^ ? ? ?\|/, "", s); sub(/\|[ \t]*$/, "", s); return split(s, a, /\|/) }
     # A fence marker: at most 3 spaces of indent, then 3 or more backticks or tildes. Returns the run length, or 0.
     function fence(s, c, k, t) {
@@ -913,7 +923,8 @@ rl_doc_outputs() { # <markdown file>
         st = 0; if (!index(tl, hclose)) inhtml = 2
         next
       }
-      if (tl ~ /^<\/?[a-z]/) { st = 0; inhtml = 1; next }
+      # CommonMark type 6: only the block-level tag names start a block. An inline tag or an autolink is text.
+      if (tl ~ /^<\/?(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)([ \t]|\/?>|$)/) { st = 0; inhtml = 1; next }
     }
     st == 1 {
       if ($0 ~ /^ ? ? ?\|[ \t:|-]+$/) { st = 2; tables++; next }
@@ -921,7 +932,9 @@ rl_doc_outputs() { # <markdown file>
     }
     st == 2 {
       if ($0 !~ /^ ? ? ?\|/) { st = 0; next }
-      cells($0, r); name = cell(r[oc]); kind = tolower(cell(r[dc])); sub(/^[^a-z0-9]+/, "", kind); sub(/[^a-z0-9].*$/, "", kind)
+      cells($0, r); name = cell(r[oc]); kind = tolower(cell(r[dc])); sub(/^[^a-z0-9]+/, "", kind); sub(/[^a-z0-9]+$/, "", kind)
+      if (kind !~ /^(sheet|file|internal)$/) kind = "invalid"
+      name = unemph(name)
       if (name ~ /^[A-Za-z0-9_][A-Za-z0-9_-]*$/) print "row\t" name "\t" kind
       next
     }
@@ -981,6 +994,10 @@ $slug
     # Every directory, dot-names and names with spaces included, one per line. An unsafe name stops with exit 2,
     # as an unreadable review does, because a review that is skipped by name could hide an unlisted output.
     # A symlink is listed too, so that the shared slug guard refuses it.
+    # A name with a newline or another unsafe character would be split or missed below, so it stops first.
+    if [ -n "$(find "$SR_REVIEWS" -mindepth 1 -maxdepth 1 -name '*[!A-Za-z0-9_%.-]*' -print 2>/dev/null | head -n 1)" ]; then
+      sr_die 2 "unsafe review directory name under $SR_DIR/reviews/ (allowed: letters, digits, _, %, . and -): rename or remove it"
+    fi
     names="$(find "$SR_REVIEWS" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) -exec basename {} \; 2>/dev/null | LC_ALL=C sort)"
     [ -z "$names" ] || names="$names
 "
@@ -991,7 +1008,7 @@ $slug
   fi
   # The reviewed SQL of each review. The file must be the reviewed SQL, so a coverage result never describes
   # SQL that nobody reviewed. A directory with no review.json (a scope only) is skipped. A review.json that
-  # cannot be used is a coverage problem, not a skip.
+  # has no usable sql_path is a coverage problem, not a skip. A malformed one is exit 2.
   while IFS= read -r slug; do
     [ -n "$slug" ] || continue
     f="$SR_REVIEWS/$slug/review.json"

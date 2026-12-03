@@ -263,7 +263,7 @@ class Coverage(unittest.TestCase):
         for key in ("handoff", "analyse", "draft", "fix"):
             with self.subTest(skill=key):
                 t = self.text_of(key)
-                self.assertIn("`--slug` names every review that the hand-off hands off", t.replace("``", "`"))
+                self.assertIn("Pass `--slug` for every handed-off review", t.replace("``", "`"))
                 self.assertIn("`reviews` list", t.replace("``", "`"))
 
     def text_of(self, key):
@@ -416,7 +416,7 @@ class Coverage(unittest.TestCase):
     def test_help_documents_the_reading_rules(self):
         t = " ".join(run(RELEASE, ["--help"], self.p.root).stdout.split())
         self.assertIn("--slug SLUG", t)
-        self.assertIn("first word", t)
+        self.assertIn("exactly sheet, file or internal", t)
         self.assertIn("case-sensitive", t)
 
     def test_help_documents_the_command(self):
@@ -440,7 +440,7 @@ class Coverage(unittest.TestCase):
         self.p.commit("odd review dir")
         r = self.outputs()
         self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
-        self.assertIn("my review", r.stderr)
+        self.assertIn("unsafe", r.stderr)
 
     def test_a_dot_named_review_dir_is_read(self):
         d = self.review_dir(".hid", **{"review.json": json.dumps({"sql_path": ""})})
@@ -456,7 +456,7 @@ class Coverage(unittest.TestCase):
         self.stop(self.outputs(), "runbook", "has no outputs table")
 
     def test_a_delivery_cell_is_read_without_punctuation_or_emphasis(self):
-        rows = [("cohort", "Sheet."), ("events", "File, CSV"), ("audit", "*internal*")]
+        rows = [("cohort", "Sheet."), ("events", "File."), ("audit", "*internal*")]
         self.write_docs(rows, only="runbook")
         r = self.outputs()
         self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
@@ -467,6 +467,69 @@ class Coverage(unittest.TestCase):
         t = " ".join(run(RELEASE, ["--help"], self.p.root).stdout.split())
         self.assertIn("leading pipe", t)
         self.assertIn("Output and Delivery", t)
+
+    # --- review fixes (third pass) ------------------------------------------------------
+
+    def test_a_review_dir_with_a_newline_in_its_name_is_refused(self):
+        other = "-- @extract: hidden_extract\nSELECT 2 AS n;\n"
+        self.p.write(SECOND_PATH, other)
+        self.p.commit("second sql")
+        self.p.review_commit = git(self.p.root, "rev-parse", "HEAD")
+        self.p.review(other, slug=SECOND_SLUG, sql_path=SECOND_PATH)
+        base = self.p.root / ".sqlreview/reviews"
+        shutil.move(str(base / SECOND_SLUG), str(base / "x\ny"))
+        self.p.commit("odd review dir")
+        r = self.outputs()
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        self.assertNotIn("x\ny", r.stderr)
+
+    def _html_then_rows(self, first, kind="sheet"):
+        body = doc("runbook", ROWS) + "\n" + first + "\n" + table([("ghost", kind)])
+        self.p.write(DOCS["runbook"], body)
+
+    def test_inline_html_and_autolinks_do_not_hide_later_tables(self):
+        for first in ("<b>x</b>", "<br>", "</span>x", "<https://example.invalid>"):
+            with self.subTest(first=first):
+                self._html_then_rows(first)
+                self.stop(self.outputs(), "ghost", "runbook")
+                self._html_then_rows(first, kind="file")
+                self.stop(self.outputs(), "ghost", "runbook")
+
+    def test_block_level_html_still_hides_rows_to_the_blank_line(self):
+        for first in ("<div>", "</section>", "<TABLE>", "<h2>"):
+            with self.subTest(first=first):
+                self.p.write(DOCS["runbook"], doc("runbook", ROWS) + "\n" + first + "\n" + table([("ghost", "sheet")]))
+                self.assertEqual(self.outputs().returncode, 0)
+
+    def test_a_delivery_cell_must_be_exactly_one_kind(self):
+        cases = [("events", "file/sheet"), ("events", "file, sheet"), ("events", "file sheet"),
+                 ("audit", "internal-only"), ("cohort", "sheet (was file)")]
+        for name, cell in cases:
+            with self.subTest(cell=cell):
+                rows = [(n, cell if n == name else k) for n, k in ROWS]
+                self.write_docs(rows, only="runbook")
+                self.stop(self.outputs(), name, "runbook")
+        self.write_docs([("cohort", "**sheet**"), ("events", "File."), ("audit", "(internal)")], only="runbook")
+        self.assertEqual(self.outputs().returncode, 0)
+        self.write_docs([("cohort", "_sheet_"), ("events", "(file)"), ("audit", "*internal*")], only="runbook")
+        self.assertEqual(self.outputs().returncode, 0)
+
+    def test_emphasis_around_the_output_name_is_ignored(self):
+        for fmt in ("*{}*", "_{}_", "**{}**", "__{}__", "`{}`", "*`{}`*"):
+            with self.subTest(fmt=fmt):
+                lines = "\n".join(f"| {fmt.format(n)} | {k} | x |" for n, k in ROWS)
+                self.p.write(DOCS["runbook"], "# R\n\n| Output | Delivery | Notes |\n|---|---|---|\n" + lines + "\n")
+                r = self.outputs()
+                self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+
+    def test_a_malformed_review_json_is_exit_two_and_the_header_says_so(self):
+        (self.p.root / ".sqlreview/reviews" / SLUG / "review.json").write_text("{trunc")
+        r = self.outputs()
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        self.assertIn("cannot read review", r.stderr)
+        t = " ".join(RELEASE.read_text().split())
+        self.assertIn("A malformed review.json is exit 2", t)
+        self.assertNotIn("cannot be used is a coverage problem", t)
 
 
 class Guidance(unittest.TestCase):
@@ -496,6 +559,14 @@ class Guidance(unittest.TestCase):
                 t = self.text(key)
                 self.assertIn("every delivered output needs a `-- @extract:` marker", t)
                 self.assertIn("single output", t)
+
+    def test_every_skill_states_the_slug_rule_the_same_way(self):
+        rule = ("Pass `--slug` for every handed-off review, as listed by `release.sh evidence`. "
+                "Without `--slug`, the check reads every review in `.sqlreview/reviews/`.")
+        for key in ("analyse", "draft", "fix"):
+            with self.subTest(skill=key):
+                self.assertIn(rule, self.text(key))
+        self.assertIn(rule.replace("`", "``"), self.text("handoff"))
 
     def test_fix_treats_a_missing_document_as_a_stop(self):
         t = self.text("fix")
