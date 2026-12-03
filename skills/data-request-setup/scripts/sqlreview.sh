@@ -358,6 +358,17 @@ _status_handoffs() {
   case "$out" in *"$SR_NL"*) ;; *) SR_HANDOFF_MAP="$SR_NL" ;; esac
 }
 
+# True when the first ten characters of $1 are a day on the calendar: the month has that day, and 29 February is in a
+# leap year. The caller has already matched YYYY-MM-DD, so each part is a plain number.
+_sr_on_calendar() {
+  local y=$((10#${1:0:4})) m=$((10#${1:5:2})) d=$((10#${1:8:2})) last=31
+  case "$m" in
+    4|6|9|11) last=30 ;;
+    2) last=28; if [ $((y % 4)) = 0 ] && { [ $((y % 100)) != 0 ] || [ $((y % 400)) = 0 ]; }; then last=29; fi ;;
+  esac
+  [ "$d" -le "$last" ]
+}
+
 # Sets SR_HANDOFF for one current review (#600). The hand-offs that decide are those of every entry that records the
 # review's path, else the one-entry rule. The review counts as handed off when at least one of them binds it and no
 # entry that records the path lacks a hand-off. An entry whose hand-off does not bind the review is historical and
@@ -371,9 +382,8 @@ _status_handoffs() {
 # object stays in the ledger as the record of the earlier hand-off.
 _status_handoff_for() { # <sql_path> <slug>
   local path="$1" slug="$2" hs="" line rev doc gc rat rn head ok=0 none=0 legacy day hday hdate later
-  local rre='^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
-  local dre='^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
-  local tre='^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$'
+  local ymd='[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])' hms='T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+  local rre="^$ymd$hms"'(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$' dre="^$ymd\$" tre="^$ymd${hms}Z\$"
   SR_HANDOFF=0
   if [ -n "$path" ]; then
     case "$SR_HANDOFF_MAP" in
@@ -415,16 +425,18 @@ _status_handoff_for() { # <sql_path> <slug>
         case "$head" in ""|*[!0-9a-f]*) continue ;; esac
         git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$head" >/dev/null 2>&1 || continue
         # A hand-off date that is not a real YYYY-MM-DD day or YYYY-MM-DDTHH:MM:SSZ timestamp does not count. Month
-        # runs 01-12, day 01-31, hour 00-23, minute and second 00-59. A review recorded_at that is missing or does
-        # not start with a real day, or a real day, "T" and a real time, cannot show that the hand-off came later, so it
-        # blocks the hand-off for every revision. A hand-off date and a recorded_at that both read as strict
-        # timestamps compare as UTC times, so a revision recorded later on the hand-off day is newer. A recorded_at
-        # that is neither a bare day nor a strict timestamp (fractional seconds or an offset) is compared only with
-        # a timestamp hand-off on a strictly later day. Otherwise both days compare as text: a review recorded on a
-        # later day is newer. The same day counts for revision 1 only, so a later revision needs a later day.
+        # runs 01-12, the day must be on the calendar for that month and year, hour 00-23, minute and second 00-59.
+        # A review recorded_at that is missing, or that is not a real day or a real timestamp, cannot show that the
+        # hand-off came later, so it blocks the hand-off for every revision. A real timestamp may have fractional
+        # seconds or an offset, and nothing after them. A hand-off date and a recorded_at that both read as strict
+        # timestamps compare as UTC times: a revision recorded later on the hand-off day is newer, and an equal time
+        # counts. A recorded_at with fractional seconds or an offset is compared only with a timestamp hand-off on a
+        # strictly later day. Otherwise both days compare as text: a review recorded on a later day is newer. The
+        # same day counts for revision 1 only, so a later revision needs a later day.
         [[ "$hdate" =~ $dre ]] || [[ "$hdate" =~ $tre ]] || continue
         [[ "$day" =~ $dre ]] || continue
         [[ "$rat" =~ $dre ]] || [[ "$rat" =~ $rre ]] || continue
+        _sr_on_calendar "$hdate" && _sr_on_calendar "$rat" || continue
         later=0
         if [[ "$rat" =~ $tre ]] && [[ "$hdate" =~ $tre ]]; then
           [[ "$rat" > "$hdate" ]] && later=1

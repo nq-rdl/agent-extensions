@@ -949,6 +949,33 @@ class HandoffBinding(unittest.TestCase):
                 self.rerecord(bad, revision=1)
                 self.assertEqual(self.row()["next"], OPERATOR_NEXT)
 
+    def test_a_day_that_is_not_on_the_calendar_does_not_count(self):
+        self.sql(SQL_V1)
+        self.review()
+        for bad in ("2026-02-29", "2026-02-31", "2026-04-31", "2026-02-31T00:00:00Z"):
+            with self.subTest(date=bad):
+                self.write_ledger(ledger_entry(handoff=self.handoff(date=bad)))
+                self.rerecord("2026-02-01T00:00:00Z", revision=1)
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+        for bad in ("2026-02-31", "2026-02-31T10:00:00Z"):
+            with self.subTest(recorded_at=bad):
+                self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-03-05")))
+                self.rerecord(bad, revision=1)
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+        with self.subTest(date="2028-02-29"):
+            self.write_ledger(ledger_entry(handoff=self.handoff(date="2028-02-29")))
+            self.rerecord("2028-02-01T00:00:00Z", revision=1)
+            self.assertEqual(self.row()["next"], self.EXPLAIN)
+
+    def test_a_recorded_at_with_trailing_text_does_not_count(self):
+        self.sql(SQL_V1)
+        self.review()
+        self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-09-29T00:00:00Z")))
+        for bad in ("2026-09-15T12:00:00junk", "2026-09-15T12:00:00.5Zx", "2026-09-15T12:00:00+1000"):
+            with self.subTest(recorded_at=bad):
+                self.rerecord(bad, revision=1)
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
     def test_a_hand_off_object_with_no_fields_counts_as_no_hand_off(self):
         self.sql(SQL_V1)
         self.review()

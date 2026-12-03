@@ -166,8 +166,10 @@ the date is a bare day, the check compares days. For a review revision above 1, 
 on the recorded day does not count, because only a ``reviews`` list shows that it covers that revision.
 Revision 1 keeps the same-day rule. A legacy hand-off date that is neither a real bare ``YYYY-MM-DD`` day
 nor a real ``YYYY-MM-DDTHH:MM:SSZ`` timestamp does not count. Free text, a local time, an offset,
-fractional seconds and an impossible month, day or time are all such dates. A legacy hand-off also does not
-count when the review ``recorded_at`` is missing or unreadable. When ``recorded_at`` has fractional seconds or
+fractional seconds and an impossible month, day or time are all such dates. A day must be on the calendar,
+so ``2026-02-29`` and ``2026-04-31`` do not count. A legacy hand-off also does not
+count when the review ``recorded_at`` is missing or unreadable. Text after the time or offset makes it
+unreadable. An equal hand-off time counts. When ``recorded_at`` has fractional seconds or
 an offset, a timestamp hand-off counts only on a strictly later day. A handoff object with no ``head_sha``,
 ``date`` or ``reviews`` counts as no hand-off. Status then names the hand-off path until a hand-off with
 ``reviews`` is recorded. A handoff without ``reviews`` needs the hand-off head in local history.
