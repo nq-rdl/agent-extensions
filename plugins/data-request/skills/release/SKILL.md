@@ -374,7 +374,7 @@ One names a source that has no current record here. One says that the check ran 
 revisions could not be read, so claim revisions are not compared. A record commit that is missing
 or not an ancestor is not a `note:` line. It is a violation of an approved record.
 
-When a record already exists for the tag, run `check` on it at step 0, before you reuse any claim.
+When a record already exists for the tag, run `check` on it after the amend gate and before step 1. Do this before you reuse any claim.
 
 Show the rendered body. It is paste-ready for the release: each claim carries its sources in an
 HTML comment, which GitHub does not display. The confirmed technical review is not changed; a
