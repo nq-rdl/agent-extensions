@@ -66,15 +66,21 @@
 #                            and the checked hand-off or release head (HEAD)? JSON {run: {ref, commit}, head: {ref,
 #                            commit}, run_in_head, status, changes: [{kind, path, from, to}], environment_sha256,
 #                            acceptance, hold}. The acceptance is read only from the ledger entry of TICKET. Without
-#                            --ticket it is read only when the ledger has exactly one entry. kind: runtime_ref or framework_ref (.copier-answers.yml),
+#                            --ticket it is read only when the ledger has exactly one entry.
+#                            kind: runtime_ref or framework_ref (.copier-answers.yml),
 #                            runtime_pin or framework_pin (the rdl-extract or query-builder line of pyproject.toml
-#                            or pixi.toml), lock (pixi.lock, by blob id). from or to is null where the file or
-#                            key is absent at that commit. status:
+#                            or pixi.toml), pin_unparsed (a manifest that names rdl-extract or query-builder in a
+#                            form that the single-line rule cannot read, such as a split or dotted table or a
+#                            PEP 508 string: the blob id of that manifest, so any change to it holds),
+#                            lock (pixi.lock, by blob id). Only pyproject.toml and pixi.toml at the project root,
+#                            the root pixi.lock and .copier-answers.yml are compared.
+#                            from or to is null where the file or key is absent at that commit. status:
 #                              unchanged   no execution dependency differs (a docs-only change, for example)
 #                              changed     at least one differs: the hold (exit 12)
 #                              accepted    changed, and a human acceptance in the ledger at HEAD names RUN and
 #                                          the environment_sha256 at HEAD
-#                              not-pinned  neither commit has any of these files or keys: nothing to compare
+#                              not-pinned  no environment pin was found at either commit, so the environment is
+#                                          not compared (exit 0)
 #                            environment_sha256 is the fingerprint of the execution dependencies at HEAD, so an
 #                            acceptance lapses when they change again. The acceptance is read only from
 #                            .sqlreview/ledger.json committed at HEAD (environment_acceptances, see the triage
@@ -770,8 +776,21 @@ EOF
 # The execution dependencies of the project at one commit, as one JSON object: the runtime_ref and framework_ref
 # answers, the rdl-extract and query-builder pin lines of pyproject.toml and pixi.toml, and the blob id of pixi.lock.
 # A file or key that is absent is null. Paths are read from git, relative to the project root, never the work tree.
+# One manifest (raw text on stdin) to {runtime, framework, unparsed}. A recognised pin is one complete line:
+# the key rdl-extract or query-builder, an equals sign and a value whose braces and brackets balance. A line that
+# names either package in any other way sets unparsed. A comment-only line is ignored.
+RL_PIN_JQ='
+def clean: sub("[[:space:]]+#[^\"\u0027]*$"; "") | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
+def balanced: (split("{") | length) == (split("}") | length) and (split("[") | length) == (split("]") | length);
+def key($k): test("^[\"\u0027]?" + $k + "[\"\u0027]? ?=") and balanced;
+def names: test("rdl[-_]extract|query[-_]builder"; "i");
+def joined: if length == 0 then null else join(" | ") end;
+split("\n") | map(select(test("^[[:space:]]*#") | not) | clean | select(length > 0)) as $l
+| [$l[] | select(key("rdl-extract"))] as $r | [$l[] | select(key("query-builder"))] as $q
+| {runtime: ($r | joined), framework: ($q | joined),
+   unparsed: ([$l[] | select(names and ((key("rdl-extract") or key("query-builder")) | not))] | length > 0)}'
 rl_env_at() { # <commit>
-  local c="$1" answers="" rt=null fw=null f pins='{}' line rp fp lock=null
+  local c="$1" answers="" rt=null fw=null f pins='{}' line pin rp fp up lock=null
   if answers="$(git -C "$SR_ROOT" show "$c:./.copier-answers.yml" 2>/dev/null)"; then
     rt="$(printf '%s\n' "$answers" | sed -n 's/^runtime_ref:[[:space:]]*//p' | head -n 1 | jq -Rc 'sub("[[:space:]]+$"; "") | sub("^[\"'"'"']"; "") | sub("[\"'"'"']$"; "") | select(length > 0)')"
     fw="$(printf '%s\n' "$answers" | sed -n 's/^framework_ref:[[:space:]]*//p' | head -n 1 | jq -Rc 'sub("[[:space:]]+$"; "") | sub("^[\"'"'"']"; "") | sub("[\"'"'"']$"; "") | select(length > 0)')"
@@ -779,16 +798,19 @@ rl_env_at() { # <commit>
     [ -n "$fw" ] || fw=null
   fi
   for f in pyproject.toml pixi.toml; do
-    rp=null fp=null
+    rp=null fp=null up=null
     if line="$(git -C "$SR_ROOT" show "$c:./$f" 2>/dev/null)"; then
-      rp="$(printf '%s\n' "$line" | grep -E '^[[:space:]]*["'"'"']?rdl-extract["'"'"']?[[:space:]]*=' |
-        jq -Rsc 'split("\n") | map(gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "") | select(length > 0))
-                 | if length == 0 then null else join(" | ") end')"
-      fp="$(printf '%s\n' "$line" | grep -E '^[[:space:]]*["'"'"']?query-builder["'"'"']?[[:space:]]*=' |
-        jq -Rsc 'split("\n") | map(gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "") | select(length > 0))
-                 | if length == 0 then null else join(" | ") end')"
+      pin="$(printf '%s\n' "$line" | jq -Rsc "$RL_PIN_JQ")" || return 2
+      rp="$(printf '%s' "$pin" | jq -c .runtime)"
+      fp="$(printf '%s' "$pin" | jq -c .framework)"
+      # A form that the single-line rule cannot read (a split table, a dotted table, a PEP 508 string) fails closed:
+      # the blob id of the whole manifest stands in, so any change to that file holds.
+      if [ "$(printf '%s' "$pin" | jq .unparsed)" = true ]; then
+        up="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$c:./$f" 2>/dev/null)" && up="\"$up\"" || return 2
+      fi
     fi
-    pins="$(printf '%s' "$pins" | jq -c --arg f "$f" --argjson r "${rp:-null}" --argjson q "${fp:-null}" '.[$f] = {runtime: $r, framework: $q}')" || return 2
+    pins="$(printf '%s' "$pins" | jq -c --arg f "$f" --argjson r "${rp:-null}" --argjson q "${fp:-null}" --argjson u "$up" \
+      '.[$f] = {runtime: $r, framework: $q, unparsed: $u}')" || return 2
   done
   lock="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$c:./pixi.lock" 2>/dev/null)" && lock="\"$lock\"" || lock=null
   jq -nc --argjson rt "$rt" --argjson fw "$fw" --argjson pins "$pins" --argjson lock "$lock" \
@@ -848,12 +870,13 @@ cmd_environment() {
     --arg head "$head" --argjson inhead "$inhead" --arg fp "$fp" --argjson acc "${acc:-null}" '
     def change($kind; $path; $a; $b): if $a == $b then empty else {kind: $kind, path: $path, from: $a, to: $b} end;
     def empty_env: .runtime_ref == null and .framework_ref == null and .lock == null
-      and all(.pins[]; .runtime == null and .framework == null);
+      and all(.pins[]; .runtime == null and .framework == null and .unparsed == null);
     [change("runtime_ref"; ".copier-answers.yml"; $r.runtime_ref; $h.runtime_ref),
      change("framework_ref"; ".copier-answers.yml"; $r.framework_ref; $h.framework_ref),
      (("pyproject.toml", "pixi.toml") as $f
       | change("runtime_pin"; $f; $r.pins[$f].runtime; $h.pins[$f].runtime),
-        change("framework_pin"; $f; $r.pins[$f].framework; $h.pins[$f].framework)),
+        change("framework_pin"; $f; $r.pins[$f].framework; $h.pins[$f].framework),
+        change("pin_unparsed"; $f; $r.pins[$f].unparsed; $h.pins[$f].unparsed)),
      change("lock"; "pixi.lock"; $r.lock; $h.lock)] as $changes
     | (if ($r | empty_env) and ($h | empty_env) then "not-pinned"
        elif ($changes | length) == 0 then "unchanged"
@@ -871,7 +894,7 @@ cmd_environment() {
     "$(printf '%s' "$head" | cut -c1-12)" "$(printf '%s' "$run" | cut -c1-12)" >&2
   case "$status" in
     not-pinned)
-      printf 'environment note: neither commit pins a runtime or framework or has a pixi.lock, so there is nothing to compare\n' >&2 ;;
+      printf 'environment note: no environment pin was found, so the environment is not compared\n' >&2 ;;
     accepted)
       printf 'environment accepted: %s changed after the operator run, accepted by %s (%s)\n' "$kinds" \
         "$(printf '%s' "$doc" | jq -r '.acceptance.by')" "$(printf '%s' "$doc" | jq -r '.acceptance.source')" >&2 ;;

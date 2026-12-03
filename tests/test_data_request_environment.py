@@ -247,7 +247,7 @@ class Legacy(unittest.TestCase):
         doc = json.loads(r.stdout)
         self.assertEqual(doc["status"], "not-pinned")
         self.assertEqual(doc["changes"], [])
-        self.assertIn("environment note", r.stderr)
+        self.assertIn("no environment pin was found, so the environment is not compared", r.stderr)
 
     def test_pins_added_after_the_run_hold(self):
         c = Child(self._tmp.name, pinned=False)
@@ -340,6 +340,72 @@ class Acceptance(AcceptanceBase):
         r = self.c.environment()
         self.assertEqual(r.returncode, 12, r.stderr)
         self.assertIn("ledger", r.stderr)
+
+
+UNPARSED_FORMS = {
+    "split inline table": (
+        "pixi.toml", "[pypi-dependencies]\nrdl-extract = {{ git = \"https://example.invalid/x.git\",\n"
+        "  rev = \"{rev}\" }}\n"),
+    "dotted table": (
+        "pixi.toml", "[tool.pixi.pypi-dependencies.rdl-extract]\ngit = \"https://example.invalid/x.git\"\n"
+        "rev = \"{rev}\"\n"),
+    "PEP 508 string": (
+        "pyproject.toml", "[project]\ndependencies = [\n  \"rdl-extract @ git+https://example.invalid/x@{rev}\",\n]\n"),
+    "underscore name": (
+        "pyproject.toml", "[tool.pixi.pypi-dependencies]\nrdl_extract = {{ git = \"x\", rev = \"{rev}\" }}\n"),
+    "query-builder dotted table": (
+        "pixi.toml", "[pypi-dependencies.query-builder]\ngit = \"x\"\nrev = \"{rev}\"\n"),
+}
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class UnparsedPins(unittest.TestCase):
+    """A pin form that the single-line rule cannot read fails closed: any change to that manifest holds."""
+
+    def child(self, name, rev):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c = Child(tmp.name, pinned=False)
+        path, text = UNPARSED_FORMS[name]
+        c.write(path, text.format(rev=rev))
+        c.commit("pin in a form the helper cannot read")
+        c.run_commit = c.head()
+        return c, path, text
+
+    def test_a_changed_rev_in_each_unreadable_form_holds(self):
+        for name in UNPARSED_FORMS:
+            with self.subTest(form=name):
+                c, path, text = self.child(name, "v1")
+                c.write(path, text.format(rev="v9"))
+                c.commit("move the rev")
+                r = c.environment()
+                self.assertEqual(r.returncode, 12, r.stderr)
+                doc = json.loads(r.stdout)
+                self.assertEqual([(ch["kind"], ch["path"]) for ch in doc["changes"]], [("pin_unparsed", path)])
+                self.assertRegex(doc["changes"][0]["to"], "^[0-9a-f]{40}$")
+
+    def test_an_unchanged_manifest_with_an_unreadable_form_does_not_hold(self):
+        for name in UNPARSED_FORMS:
+            with self.subTest(form=name):
+                c, _, _ = self.child(name, "v1")
+                c.write("README.md", "docs\n")
+                c.commit("docs")
+                r = c.environment()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(json.loads(r.stdout)["status"], "unchanged")
+
+    def test_a_comment_line_that_names_the_package_is_not_an_unreadable_pin(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c = Child(tmp.name, pinned=False)
+        c.write("pixi.toml", "# rdl-extract is pinned in pyproject.toml\n[workspace]\nname = \"x\"\n")
+        c.commit("comment")
+        c.run_commit = c.head()
+        c.write("pixi.toml", "# rdl-extract is pinned in pyproject.toml\n[workspace]\nname = \"y\"\n")
+        c.commit("rename")
+        r = c.environment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["status"], "not-pinned")
 
 
 OTHER_TICKET = "example-org/service-desk#90211"
@@ -461,6 +527,9 @@ class SkillContract(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertIn("environment [--ticket TICKET] RUN HEAD", r.stdout)
         self.assertIn("12", r.stdout)
+        flat_help = " ".join(r.stdout.split()).lower()
+        self.assertIn("only pyproject.toml and pixi.toml at the project root", flat_help)
+        self.assertIn("the root pixi.lock and .copier-answers.yml are compared", flat_help)
 
 
 if __name__ == "__main__":
