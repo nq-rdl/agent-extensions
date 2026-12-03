@@ -65,7 +65,7 @@
 #                            did the execution environment change between the commit of the operator run (RUN)
 #                            and the checked hand-off or release head (HEAD)? JSON {run: {ref, commit}, head: {ref,
 #                            commit}, run_in_head, status, changes: [{kind, path, from, to}], environment_sha256,
-#                            acceptance, hold}. The acceptance is read only from the ledger entry of TICKET. Without
+#                            ledger_ok (true or false: the ledger at HEAD passes its check, null: no ledger), acceptance, hold}. The acceptance is read only from the ledger entry of TICKET. Without
 #                            --ticket it is read only when the ledger has exactly one entry.
 #                            kind: runtime_ref or framework_ref (.copier-answers.yml), answers_unparsed (a value of one of
 #                            them that the single-line rule cannot read: the blob id of the file),
@@ -125,10 +125,10 @@
 # -h or --help (alone or after any subcommand) prints this text and exits 0, also outside a project.
 # Exit codes: 0 ok · 1 usage · 2 error (unknown ref or slug, no jq or git) · 3 not initialised ·
 # 4 invalid record · 10 at least one review does not apply to REF (evidence), or the criteria
-# table is held (criteria) · 12 the execution environment changed after the operator run and no
-# acceptance names it (environment) · 11 release held by the amend gate (evidence): a part in
+# table is held (criteria) · 11 release held by the amend gate (evidence): a part in
 # .sqlreview/amendments/*.json is handed off, empty, malformed or done by a commit outside REF.
-# The JSON is still printed. 11 takes precedence over 10. --no-amend-hold never gives 11.
+# The JSON is still printed. 11 takes precedence over 10. --no-amend-hold never gives 11 ·
+# 12 the execution environment changed after the operator run and no acceptance names it (environment).
 set -u
 SR_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # shellcheck source=sqlreview-lib.sh
@@ -846,7 +846,7 @@ cmd_environment() {
   sr_need_jq
   command -v git >/dev/null 2>&1 || sr_die 2 "git is required to read the commits"
   sr_require_root
-  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null cands cand sha lapsed=0 status doc needticket=0
+  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null cands cand sha lapsed=0 status doc needticket=0 ledger_ok=null
   case "$run_ref" in ""|-*) sr_die 2 "unsafe ref: $run_ref" ;; esac
   case "$head_ref" in ""|-*) sr_die 2 "unsafe ref: $head_ref" ;; esac
   run="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$run_ref^{commit}" 2>/dev/null)" ||
@@ -866,6 +866,7 @@ cmd_environment() {
   if ledger="$(git -C "$SR_ROOT" show "$head:./$SR_DIR/ledger.json" 2>/dev/null)"; then
     if printf '%s' "$ledger" | jq -e -s 'length == 1' >/dev/null 2>&1 &&
        printf '%s' "$ledger" | jq -e --arg mode store -f "$SR_SCRIPT_DIR/sqlreview-ledger.jq" >/dev/null 2>&1; then
+      ledger_ok=true
       # Only the entry of the ticket counts. Without --ticket the one entry of a one-entry ledger counts, so an
       # acceptance of another ticket never lifts this hold.
       local pool='def pool: if $ticket != "" then [.entries[] | select(.ticket == $ticket)]
@@ -890,11 +891,12 @@ EOA
       lapsed="$(printf '%s' "$ledger" | jq -r --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
         [pool[] | (.environment_acceptances // [])[] | select(.run_commit == $run and .environment_sha256 != $fp)] | length')" || lapsed=0
     else
+      ledger_ok=false
       printf 'environment note: %s/ledger.json at the head fails the ledger check, so no acceptance is read\n' "$SR_DIR" >&2
     fi
   fi
   doc="$(jq -n --argjson r "$r" --argjson h "$h" --arg run_ref "$run_ref" --arg run "$run" --arg head_ref "$head_ref" \
-    --arg head "$head" --argjson inhead "$inhead" --arg fp "$fp" --argjson acc "${acc:-null}" '
+    --arg head "$head" --argjson inhead "$inhead" --arg fp "$fp" --argjson acc "${acc:-null}" --argjson ledger_ok "$ledger_ok" '
     def change($kind; $path; $a; $b): if $a == $b then empty else {kind: $kind, path: $path, from: $a, to: $b} end;
     def empty_env: .runtime_ref == null and .framework_ref == null and .answers_unparsed == null and .lock == null
       and all(.pins[]; .runtime == null and .framework == null and .unparsed == null);
@@ -911,7 +913,7 @@ EOA
        elif $acc != null then "accepted"
        else "changed" end) as $status
     | {run: {ref: $run_ref, commit: $run}, head: {ref: $head_ref, commit: $head}, run_in_head: $inhead,
-       status: $status, changes: $changes, environment_sha256: $fp,
+       status: $status, changes: $changes, environment_sha256: $fp, ledger_ok: $ledger_ok,
        acceptance: (if $status == "accepted" then $acc else null end), hold: ($status == "changed")}')" ||
     sr_die 2 "cannot assemble the environment evidence"
   printf '%s\n' "$doc"

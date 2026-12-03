@@ -337,6 +337,21 @@ class Acceptance(AcceptanceBase):
         self.record(environment_acceptances=[acceptance(self.c.run_commit, env, self.held["head"]["commit"])])
         self.assertEqual(self.c.environment().returncode, 0)
 
+    def test_ledger_ok_reports_the_ledger_check(self):
+        r = self.c.environment()
+        self.assertIsNone(json.loads(r.stdout)["ledger_ok"])
+        self.record(environment_acceptances=[
+            acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])])
+        self.assertIs(json.loads(self.c.environment().stdout)["ledger_ok"], True)
+        self.record(environment_acceptances=[
+            acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"], by="claude")])
+        self.assertIs(json.loads(self.c.environment().stdout)["ledger_ok"], False)
+
+    def test_the_help_lists_exit_11_before_12_and_keeps_its_precedence_note_with_11(self):
+        out = " ".join(run(RELEASE, ["--help"], REPO).stdout.split())
+        self.assertLess(out.index("· 11 "), out.index("· 12 "))
+        self.assertRegex(out, r"· 11 .*11 takes precedence over 10\..*· 12 ")
+
     def test_an_uncommitted_acceptance_does_not_count(self):
         self.c.write(".sqlreview/ledger.json", ledger([entry(environment_acceptances=[
             acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])])]))
