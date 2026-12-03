@@ -401,6 +401,20 @@ UNPARSED_FORMS = {
         "pixi.toml", "[project]\ndescription = \"\"\"query-b\\\nuilder @ x@{rev}\"\"\"\n"),
     "name split across a multi-line string": (
         "pixi.toml", "[project]\ndescription = \"\"\"query-\nbuilder @ x@{rev}\"\"\"\n"),
+    "name as a key in a nested inline table": (
+        "pixi.toml", "[feature.x]\npypi-dependencies = {{ rdl-extract = {{ git = 'u', rev = '{rev}' }} }}\n"),
+    "query-builder as a key in an inline dependencies table": (
+        "pixi.toml", "dependencies = {{ query-builder = '=={rev}' }}\n"),
+    "name as a key in an inline sources table": (
+        "pyproject.toml", "[tool.uv]\nsources = {{ query-builder = {{ git = 'u', rev = '{rev}' }} }}\n"),
+    "name as a key in a nested tool.pixi table": (
+        "pyproject.toml", "[tool]\npixi = {{ pypi-dependencies = {{ rdl-extract = {{ git = 'u', rev = '{rev}' }} }} }}\n"),
+    "name as a second key in an inline table": (
+        "pixi.toml", "[feature.x]\ndependencies = {{ numpy = '1', \"query-builder\" = '=={rev}' }}\n"),
+    "name in a triple-quoted string": (
+        "pyproject.toml", "[project]\ndependencies = [\"\"\"rdl-extract=={rev}\"\"\"]\n"),
+    "name in a triple-quoted literal string": (
+        "pyproject.toml", "[project]\ndependencies = ['''rdl-extract @ x@{rev}''']\n"),
 }
 
 
@@ -612,6 +626,14 @@ class AnswersForms(unittest.TestCase):
                     doc = self.verdict(12)
                     self.assertIn(("answers_unparsed", ".copier-answers.yml"),
                                   [(ch["kind"], ch["path"]) for ch in doc["changes"]])
+
+    def test_an_escaped_quote_in_a_single_quoted_value_does_not_hide_a_change(self):
+        self.answers("runtime_ref: 'it''s #a'\nframework_ref: x\n")
+        self.c.run_commit = self.c.head()
+        self.answers("runtime_ref: 'it''s #b'\nframework_ref: x\n")
+        doc = self.verdict(12)
+        change = next(ch for ch in doc["changes"] if ch["kind"] == "runtime_ref")
+        self.assertEqual((change["from"], change["to"]), ("it's #a", "it's #b"))
 
     def test_a_comment_that_names_a_key_and_a_plain_key_line_are_readable(self):
         self.answers("# runtime_ref: v1\nruntime_ref: v1\nproject_slug: x\n")

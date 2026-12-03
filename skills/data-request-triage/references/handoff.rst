@@ -149,8 +149,8 @@ prepares and publishes the release. Never direct the engineer to release.
    ``pyproject.toml`` or ``pixi.toml``, and ``pixi.lock``. A key line that starts with a package name
    is a pin, also in a dotted form such as ``query-builder.rev``. A manifest that names a pinned package in any other
    pin form is compared as a whole file, so any edit to it holds and the acceptance path applies. These forms are a
-   dependency table header or dotted key with the name as a whole part, and a quoted PEP 508 string where the name is
-   followed by a specifier or marker. A bare quoted name in a task, a list of extras or a task table header is
+   dependency table header or dotted key with the name as a whole part, a name used as a key inside an inline table,
+   and a PEP 508 string where the name is followed by a specifier or marker, also in a triple-quoted string. A bare quoted name in a task, a list of extras or a task table header is
    not a pin. Exit 0 is no hold: ``unchanged`` (a
    docs-only change, for example), ``accepted`` or ``not-pinned``. Say which one in the hand-off.
    An exit 12 is the hold. It stops the hand-off. Give the compared commits and each changed kind from

@@ -786,25 +786,27 @@ EOF
 # A trailing comment is cut at the first hash that follows a space and sits outside a quoted value. A quote opens only
 # at the start of a token, so an apostrophe inside a word, or inside the comment itself, never hides the comment.
 RL_COMMENT_JQ='
-def uncomment: . as $s | explode as $c
+def uncomment_with($yaml): . as $s | explode as $c
   | reduce range(0; $c | length) as $i ({q: 0, esc: false, cut: null};
       if .cut != null then .
       else $c[$i] as $ch | (if $i == 0 then 32 else $c[$i - 1] end) as $p
         | if .q != 0 then
             (if .esc then .esc = false
              elif $ch == 92 and .q == 34 then .esc = true
-             elif $ch == .q then .q = 0 else . end)
+             elif $ch == .q then (if $yaml and .q == 39 and $c[$i + 1] == 39 then .esc = true else .q = 0 end)
+             else . end)
           elif ($ch == 34 or $ch == 39) and ([32, 9, 61, 91, 123, 44, 58, 40, 46] | index($p)) != null then .q = $ch
           elif $ch == 35 and ([32, 9] | index($p)) != null then .cut = $i
           else . end end)
   | .cut as $k | if $k == null then $s else $s[0:$k] end;
+def uncomment: uncomment_with(false);
 '
 # One manifest (raw text on stdin) to {runtime, framework, unparsed}. A recognised pin is one complete line:
 # a key that starts with rdl-extract or query-builder, alone or followed by dotted parts, an equals sign and a value
 # whose braces and brackets balance. It is recorded with the TOML table header above it. These forms set unparsed:
 # a key line that is not complete, a dotted key that holds a package name after a dependency word, a table header
-# that holds a package name after a dependency word, and a quoted PEP 508 string that starts with a package name and
-# a specifier or marker. A bare quoted name in a list, a table header such as a task table, and a mention inside the
+# that holds a package name after a dependency word, a package name used as a key after an opening brace or a comma,
+# and a PEP 508 string, quoted or triple-quoted, that holds a package name and a specifier or marker. A bare quoted name in a list, a table header such as a task table, and a mention inside the
 # value of another key do not count. A comment-only line is ignored.
 RL_PIN_JQ="$RL_COMMENT_JQ"'
 def clean: uncomment | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
@@ -817,7 +819,9 @@ def depword: "(^|[.\\[ \"\u0027])((pypi-|optional-)?dependencies|dependency-grou
 def depcomp($t): $t | test(depword + "(.*[.\"\u0027 ])?" + rx + "([.\"\u0027 \\]]|$)"; "i");
 def depstr: test("(^|[\\[,])[[:space:]]*[\"\u0027][[:space:]]*" + rx + "[[:space:]]*(===|==|>=|<=|~=|!=|<|>|@|\\[|;|\\()"; "i");
 def header: test("^\\[[^=]*\\]$");
-def names: keyname(rx) or depcomp(kp) or depstr or (header and depcomp(.));
+def inkey: test("[{,][[:space:]]*[\"\u0027]?[[:space:]]*" + rx + "[[:space:]]*[\"\u0027]?[[:space:]]*="; "i");
+def tqstr: test("\"\"\"|\u0027\u0027\u0027") and test(rx + "[[:space:]]*(===|==|>=|<=|~=|!=|<|>|@|\\[|;|\\()"; "i");
+def names: keyname(rx) or depcomp(kp) or depstr or inkey or tqstr or (header and depcomp(.));
 def isr: keyname("rdl[-_.]+extract") and balanced;
 def isq: keyname("query[-_.]+builder") and balanced;
 def joined: if length == 0 then null else join(" | ") end;
@@ -840,7 +844,9 @@ RL_ANSWER_JQ="$RL_COMMENT_JQ"'
 split("\n") | map(select(startswith($k + ":"))) | if length == 0 then null else
   (.[-1] | .[($k | length + 1):] | sub("^[[:space:]]+"; "")) as $v
   | if ($v | test("^[|>&*!\\[{]")) then true
-    else ($v | uncomment | sub("[[:space:]]+$"; "") | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
+    else ($v | uncomment_with(true) | sub("[[:space:]]+$"; "")
+            | (if test("^\u0027") then gsub("\u0027\u0027"; "\u0027") else . end)
+            | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
             | if test("^(~|null|Null|NULL)$") or length == 0 then null else . end) end end'
 # The text of .copier-answers.yml on stdin to true when a line names runtime_ref or framework_ref in any form but
 # an exact top-level key line (a quoted key, a space before the colon, a flow mapping, an indented key), or when the line
