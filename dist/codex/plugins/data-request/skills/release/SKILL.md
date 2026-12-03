@@ -342,15 +342,28 @@ bash "$S/release.sh" render ".sqlreview/releases/<tag>/release.json" > ".sqlrevi
 ```
 
 Inside the project, `check` also compares each claim's review or scope source with the current
-record. A claim that cites an older revision describes the old review. In a draft, `check` prints
+record. Two rules say what "current" means. A draft is compared with the working-tree reviews, the
+newest records. An approved record is compared with the reviews in git at its own commit, so a
+published record stays valid after a later review revision. If that commit is not in this clone,
+`check` uses the working tree and prints a `note:` line that says so.
+
+A claim that cites an older revision describes the old review. In a draft, `check` prints
 `held: <claim>: review <slug> revision <n> is older than the current revision <m>; re-derive or
-reword the claim` on stderr, and `render` shows the claim as `[held]`. Show each held claim to the
-analyst as held. Re-derive it from the current review and the release files, or reword it, and put
-the new wording to the analyst as in step 5. In an approved record the same finding is a violation
-(exit 4), so the guard refuses the record and `render` refuses to render it. Updating the record's
-`evidence` revision does not clear the finding: only the claim's own source counts. A rejected claim
-can keep its old source. A `note:` line names a source that has no current record here: say that
-its revision was not compared.
+reword the claim` on stderr, and `render` shows the claim as `[held]`. A claim that cites a newer
+revision gets `is newer than the current revision <m>` and a hint to check that the record and the
+reviews come from the same branch. Show each held claim to the analyst as held. Re-derive it from
+the current review and the release files, or reword it, and put the new wording to the analyst as in
+step 5. In an approved record the same finding is a violation (exit 4), so the guard refuses the
+record and `render` refuses to render it. Updating the record's `evidence` revision does not clear
+the finding: only the claim's own source counts. A rejected claim can keep its old source.
+
+A review or scope file that cannot be read as a plain file with a whole-number revision is not
+skipped. It is a violation of an approved record (`has a current record that cannot be read`) and a
+`held:` line for a draft. If `check` cannot read the current revisions at all, an approved record
+fails. Three `note:` lines mean that nothing was compared for that source. One names a source that
+has no current record here. One says that the check ran outside a `.sqlreview` project: say that
+the revisions were not compared. The third says that the record commit is not in this clone, so the
+working-tree reviews were used.
 
 When a record already exists for the tag, run `check` on it at step 0, before you reuse any claim.
 

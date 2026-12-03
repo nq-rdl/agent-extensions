@@ -7,10 +7,14 @@ fails (exit 4), and `render` marks a stale draft claim `[held]`. The guard refus
 with a stale claim. A record whose own evidence array was updated to the new revision still fails, so
 a current review does not hide a claim that describes the old one.
 
+A draft is compared with the working-tree reviews, the newest records. An approved record is compared
+with the reviews at its own commit, so a published record stays valid after a later review revision.
+
 All fixtures are synthetic.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -29,6 +33,7 @@ class StaleClaims(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.p = Project(self._tmp.name)  # one review of SQL_V1 at revision 2
+        self.base = git(self.p.root, "rev-parse", "HEAD")  # the commit that holds revision 2
 
     def publish_revision_3(self):
         path = self.p.root / ".sqlreview/reviews" / SLUG / "review.json"
@@ -40,6 +45,7 @@ class StaleClaims(unittest.TestCase):
         doc["revision"] = 3
         path.write_text(json.dumps(doc, indent=2))
         self.p.commit("review revision 3")
+        self.head = git(self.p.root, "rev-parse", "HEAD")  # the commit that holds revision 3
 
     def check(self, doc):
         self.p.write(RECORD, json.dumps(doc))
@@ -53,8 +59,9 @@ class StaleClaims(unittest.TestCase):
         r = self.check(record(status="draft"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("held:", r.stderr)
-        r = self.check(record())
+        r = self.check(record(commit=self.base))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("note:", r.stderr)
 
     def test_a_draft_that_cites_an_older_revision_gets_a_held_line(self):
         self.publish_revision_3()
@@ -67,13 +74,13 @@ class StaleClaims(unittest.TestCase):
 
     def test_an_approved_record_that_cites_an_older_revision_fails(self):
         self.publish_revision_3()
-        r = self.check(record())
+        r = self.check(record(commit=self.head))
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertIn(f"approved: C1: review {SLUG} revision 2 is older than the current revision 3", r.stdout)
 
     def test_updating_the_evidence_array_does_not_hide_the_stale_claim(self):
         self.publish_revision_3()
-        doc = record()
+        doc = record(commit=self.head)
         doc["evidence"][0]["revision"] = 3
         r = self.check(doc)
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
@@ -90,7 +97,7 @@ class StaleClaims(unittest.TestCase):
 
     def test_a_rejected_claim_may_keep_its_old_source(self):
         self.publish_revision_3()
-        doc = record()
+        doc = record(commit=self.head)
         doc["claims"][0].update(decision="rejected", final=None)
         doc["claims"].append(claim("C4", "summary", "Encounter-level falls extract."))
         doc["evidence"][0]["revision"] = 3
@@ -113,15 +120,127 @@ class StaleClaims(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("- [held] Adults who presented", r.stdout)
         self.assertIn("- Age is the patient's age on the day they arrived.", r.stdout)
-        r = self.render(record())
+        r = self.render(record(commit=self.head))
         self.assertEqual(r.returncode, 4)
         self.assertEqual(r.stdout, "")
 
-    def test_outside_a_project_nothing_is_compared(self):
+    def test_outside_a_project_nothing_is_compared_and_it_says_so(self):
         self.publish_revision_3()
         with tempfile.TemporaryDirectory() as tmp:
             r = run(RELEASE, ["check", "--stdin"], tmp, stdin=json.dumps(record()))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "ok")
+        self.assertIn("note: not in a .sqlreview project, so claim revisions are not compared", r.stderr)
+
+    def test_an_approved_record_stays_valid_after_a_later_review_revision(self):
+        self.p.tag("v1.0.0")
+        self.publish_revision_3()
+        doc = record(commit=self.base)
+        r = self.check(doc)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("note:", r.stderr)
+        r = self.render(doc)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("[held]", r.stdout)
+        self.assertEqual(self.guard(doc)[0], "allow")
+
+    def test_an_approved_record_is_compared_with_the_reviews_at_its_own_commit(self):
+        self.publish_revision_3()
+        r = self.check(record(commit=self.head))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn(f"approved: C1: review {SLUG} revision 2 is older than the current revision 3", r.stdout)
+
+    def test_an_unresolvable_commit_falls_back_to_the_working_tree_and_says_so(self):
+        note = "note: the record commit is not in this clone, so claims are compared with the working-tree reviews"
+        r = self.check(record())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stderr.count(note), 1, r.stderr)
+        self.publish_revision_3()
+        r = self.check(record())
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("revision 2 is older than the current revision 3", r.stdout)
+        self.assertIn(note, r.stderr)
+
+    def test_a_draft_is_compared_with_the_working_tree_whatever_its_commit(self):
+        self.publish_revision_3()
+        r = self.check(record(status="draft", commit=self.base))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("held: C1:", r.stderr)
+        self.assertNotIn("the record commit is not in this clone", r.stderr)
+
+    def review_path(self):
+        return self.p.root / ".sqlreview/reviews" / SLUG / "review.json"
+
+    def symlink_review(self):
+        path = self.review_path()
+        real = path.with_name("real-review.json")
+        path.rename(real)
+        path.symlink_to(real.name)
+
+    def test_a_symlinked_review_is_not_skipped(self):
+        self.symlink_review()
+        want = f"C1: review {SLUG} has a current record that cannot be read"
+        r = self.check(record(status="draft"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"held: {want}; ", r.stderr)
+        self.assertNotIn("no current record", r.stderr)
+        r = self.check(record())
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn(f"approved: {want}", r.stdout)
+
+    def test_a_review_with_a_non_integer_revision_or_invalid_json_is_not_skipped(self):
+        path = self.review_path()
+        want = f"C1: review {SLUG} has a current record that cannot be read"
+        for body in ('{"revision": 2.5}', '{"revision": "2"}', "{not json"):
+            with self.subTest(body=body):
+                path.write_text(body)
+                r = self.check(record())
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn(f"approved: {want}", r.stdout)
+                r = self.check(record(status="draft"))
+                self.assertIn(f"held: {want}; ", r.stderr)
+
+    def test_a_symlinked_review_at_the_record_commit_is_not_skipped(self):
+        self.symlink_review()
+        self.p.commit("symlink the review")
+        r = self.check(record(commit=git(self.p.root, "rev-parse", "HEAD")))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn(f"approved: C1: review {SLUG} has a current record that cannot be read", r.stdout)
+
+    def test_a_cited_revision_above_the_current_one_is_called_newer(self):
+        doc = record(status="draft")
+        doc["claims"][0]["sources"][0]["revision"] = 5
+        doc["evidence"][0]["revision"] = 5
+        r = self.check(doc)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"held: C1: review {SLUG} revision 5 is newer than the current revision 2; ", r.stderr)
+        self.assertIn("same branch", r.stderr)
+        self.assertNotIn("re-derive", r.stderr)
+        self.assertNotIn("older", r.stderr)
+        doc = record(commit=self.base)
+        doc["claims"][0]["sources"][0]["revision"] = 5
+        doc["evidence"][0]["revision"] = 5
+        r = self.check(doc)
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn(f"approved: C1: review {SLUG} revision 5 is newer than the current revision 2", r.stdout)
+
+    def failing_git(self, tmp):
+        real = shutil.which("git")
+        fake = Path(tmp) / "git"
+        fake.write_text('#!/bin/sh\nfor a in "$@"; do [ "$a" = ls-tree ] && exit 1; done\n'
+                        f'exec "{real}" "$@"\n')
+        fake.chmod(0o755)
+        return {"PATH": f"{tmp}:{os.environ['PATH']}"}
+
+    def test_a_failed_revision_map_fails_an_approved_record(self):
+        note = "note: the current review revisions could not be read, so claim revisions are not compared"
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self.failing_git(tmp)
+            self.p.write(RECORD, json.dumps(record(commit=self.base)))
+            r = run(RELEASE, ["check", RECORD], self.p.root, env=env)
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+            self.assertIn("approved: the current review revisions could not be read", r.stdout)
+            self.assertIn(note, r.stderr)
 
     def test_a_review_with_no_current_record_is_not_compared_and_says_so(self):
         doc = record(status="draft")
@@ -143,7 +262,7 @@ class StaleClaims(unittest.TestCase):
 
     def test_the_guard_refuses_a_stale_approved_record_and_allows_the_draft(self):
         self.publish_revision_3()
-        decision, reason = self.guard(record())
+        decision, reason = self.guard(record(commit=self.head))
         self.assertEqual(decision, "deny")
         self.assertIn("older than the current revision 3", reason)
         self.assertEqual(self.guard(record(status="draft"))[0], "allow")
@@ -159,6 +278,10 @@ class SkillContract(unittest.TestCase):
         self.assertIn("held:", body)
         self.assertIn("older than the current revision", body)
         self.assertIn("re-derive", body)
+        self.assertIn("newer than the current revision", body)
+        self.assertIn("at its own commit", body)
+        self.assertIn("cannot be read", body)
+        self.assertIn("outside a `.sqlreview` project", body)
 
 
 if __name__ == "__main__":

@@ -71,14 +71,24 @@
 #                            has lower-case letters, digits and hyphens, as the guard needs
 #   check FILE | check --stdin
 #                            validate a release record (.sqlreview/releases/<tag>/release.json):
-#                            one violation per line, exit 4; "ok" otherwise. Inside the project,
+#                            one violation per line, exit 4. "ok" otherwise. Inside the project,
 #                            an approved record without a criteria table fails when the sidecar
-#                            at its commit has a live criterion, and a kept or pending claim whose
-#                            review or scope source cites another revision than the current record
+#                            at its commit has a live criterion. A kept or pending claim whose
+#                            review or scope source cites another revision than the current one
 #                            fails an approved record ("approved: C<n>: review <slug> revision <n>
-#                            is older than the current revision <m>") and is a "held:" line on
-#                            stderr for a draft (exit 0). A source with no current record gets a
-#                            "note:" line and is not compared. render marks a held draft claim [held]
+#                            is older than the current revision <m>", or "is newer than") and is a
+#                            "held:" line on stderr for a draft (exit 0). Two rules say what
+#                            "current" means. A draft is compared with the working-tree reviews,
+#                            the newest records. An approved record is compared with the reviews
+#                            in git at its own commit, so a published record stays valid after a
+#                            later revision. If that commit is not in this clone, the working tree
+#                            is used and a "note:" line says so. A review or scope file that is not
+#                            a plain file with a whole-number revision is not skipped: it is a
+#                            violation for an approved record and a "held:" line for a draft. A
+#                            source with no current record gets a "note:" line and is not compared.
+#                            Outside a project a "note:" line says that nothing is compared. If the
+#                            revisions cannot be read, an approved record fails. render marks a
+#                            held draft claim [held]
 #   render FILE              the paste-ready release body (Markdown) from a valid record; a draft
 #                            shows its pending claims and open questions. Before the limitations
 #                            comes "## Criteria in this release" (the criteria table), or one line:
@@ -187,17 +197,29 @@ def question_errors:
     (if .resolution == null then empty
      elif (.resolution | str) and (.resolved_by | str) and (.resolved_at | str) then empty
      else "\($id): a resolution needs resolved_by and resolved_at" end);
-# A kept or pending claim whose review or scope source cites a revision other than the current record in this project
-# (#589). $cur is {review: {slug: revision}, scope: {slug: revision}}, or null outside a project. A rejected claim may
-# keep its old source. A slug with no current record here is not compared (cur_missing names it).
+# A kept or pending claim whose review or scope source cites a revision other than the current record (#589).
+# $cur is {review: {slug: revision}, scope: {slug: revision}}, or null when nothing is compared. A value is the
+# revision, or "unreadable" for a file that is not a plain file with a whole-number revision. A rejected claim may
+# keep its old source. A slug with no current record is not compared (cur_missing names it). Each finding is
+# {msg, hint}: an approved record shows msg as a violation, and a draft shows msg and hint as a held line.
 def stale_sources($cur):
   if $cur == null or .decision == "rejected" then empty else
-    .id as $cid
+    (.id | safe_id("^C[1-9][0-9]*$")) as $cid
     | .sources | arr | .[] | objects | select(.kind == "review" or .kind == "scope")
     | select((.slug | str) and (.revision | type) == "number")
     | ($cur[.kind][.slug]) as $now
-    | select($now != null and $now != .revision)
-    | "\($cid | safe_id("^C[1-9][0-9]*$")): \(.kind) \(.slug | safe_slug) revision \(.revision) is \(if .revision < $now then "older than" else "not" end) the current revision \($now)"
+    | select($now != null)
+    | if $now == "unreadable" then
+        {msg: "\($cid): \(.kind) \(.slug | safe_slug) has a current record that cannot be read",
+         hint: "fix the review file and check again"}
+      elif $now == .revision then empty
+      elif .revision < $now then
+        {msg: "\($cid): \(.kind) \(.slug | safe_slug) revision \(.revision) is older than the current revision \($now)",
+         hint: "re-derive or reword the claim"}
+      else
+        {msg: "\($cid): \(.kind) \(.slug | safe_slug) revision \(.revision) is newer than the current revision \($now)",
+         hint: "check that the record and the reviews come from the same branch"}
+      end
   end;
 def cur_missing($cur):
   if $cur == null or .decision == "rejected" then empty else
@@ -209,7 +231,7 @@ def cur_missing($cur):
 def stale_claim($cur): [stale_sources($cur)] | length > 0;
 def held_lines($cur):
   if type == "object" and .status == "draft" then
-    (.claims | arr | .[] | objects | stale_sources($cur) | "held: \(.); re-derive or reword the claim"),
+    (.claims | arr | .[] | objects | stale_sources($cur) | "held: \(.msg); \(.hint)"),
     (.claims | arr | .[] | objects | cur_missing($cur) | "note: \(.)")
   elif type == "object" then (.claims | arr | .[] | objects | cur_missing($cur) | "note: \(.)")
   else empty end;
@@ -237,7 +259,7 @@ def release_errors($cur):
       (.questions | arr | map(objects | .id) | group_by(.)[] | select(length > 1) | "duplicate question id \(.[0] | safe_id("^Q[1-9][0-9]*$"))"),
       (if .status != "approved" then empty else
          (.claims | arr | .[] | objects | select(.decision == "pending") | "approved: \(.id | safe_id("^C[1-9][0-9]*$")) is pending"),
-         (.claims | arr | .[] | objects | stale_sources($cur) | "approved: \(.)"),
+         (.claims | arr | .[] | objects | stale_sources($cur) | "approved: \(.msg)"),
          (.questions | arr | .[] | objects | select(.resolution == null) | "approved: \(.id | safe_id("^Q[1-9][0-9]*$")) is unresolved"),
          (((.criteria | type) == "object") as $itemised
           | ("summary", "assumptions") as $s
@@ -289,36 +311,100 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
   return 4
 }
 
-# The current revision of every review and scope in this project, as {review: {slug: n}, scope: {slug: n}}, read
-# from the working tree like evidence (the newest records). Prints null outside a project or without jq input.
+# The current revision of every review and scope, as {review: {slug: n}, scope: {slug: n}}. A file that is not a plain
+# file with a whole-number revision gets the value "unreadable". For an approved record the reviews are read from git at
+# the record's own commit, so a published record stays valid after a later revision. A draft, and an approved record
+# whose commit is not in this clone, read the working tree (the newest records). $1 is the record file. $2 "quiet"
+# prints no note. Prints null with a note outside a project (status 0), and null with status 1 when the map fails.
 rl_current_revisions() {
-  local root d f out='{"review":{},"scope":{}}' slug kind rev
-  root="$(sr_find_root 2>/dev/null)" || { printf 'null'; return 0; }
+  local root commit="" out='{"review":{},"scope":{}}' quiet="${2:-}"
+  root="$(sr_find_root 2>/dev/null)" || {
+    [ "$quiet" = quiet ] || printf 'note: not in a .sqlreview project, so claim revisions are not compared\n' >&2
+    printf 'null'; return 0
+  }
+  commit="$(jq -r 'select(type == "object" and .status == "approved") | .commit | strings' "$1" 2>/dev/null)"
+  case "$commit" in ""|*[!0-9a-f]*) commit="" ;; esac
+  if [ -n "$commit" ]; then
+    if command -v git >/dev/null 2>&1 && commit="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)"; then
+      :
+    else
+      [ "$quiet" = quiet ] || printf 'note: the record commit is not in this clone, so claims are compared with the working-tree reviews\n' >&2
+      commit=""
+    fi
+  fi
+  if [ -n "$commit" ]; then out="$(rl_revisions_at_commit "$root" "$commit" "$out")" || { printf 'null'; return 1; }
+  else out="$(rl_revisions_in_tree "$root" "$out")" || { printf 'null'; return 1; }
+  fi
+  printf '%s' "$out"
+}
+
+# <map> <kind> <slug> <revision or "unreadable"> -> the map with one more entry. Fails when jq fails.
+rl_revisions_add() {
+  case "$4" in
+    unreadable) printf '%s' "$1" | jq -c --arg k "$2" --arg s "$3" '.[$k][$s] = "unreadable"' ;;
+    *) printf '%s' "$1" | jq -c --arg k "$2" --arg s "$3" --argjson r "$4" '.[$k][$s] = $r' ;;
+  esac
+}
+
+# stdin: a JSON document. Prints its revision when that is a whole number, else "unreadable".
+rl_whole_revision() {
+  local rev
+  rev="$(jq -r '.revision | numbers' 2>/dev/null)" || { printf 'unreadable'; return 0; }
+  case "$rev" in ""|*[!0-9]*) printf 'unreadable' ;; *) printf '%s' "$rev" ;; esac
+}
+
+rl_revisions_in_tree() { # <root> <map>
+  local root="$1" out="$2" d f slug kind rev
   for d in "$root/$SR_DIR"/reviews/*/; do
     [ -d "$d" ] || continue
     slug="${d%/}"; slug="${slug##*/}"
     for kind in review scope; do
       f="$d$kind.json"
-      [ -f "$f" ] && [ ! -L "$f" ] || continue
-      rev="$(jq -r '.revision | numbers' "$f" 2>/dev/null)" || continue
-      case "$rev" in ""|*[!0-9]*) continue ;; esac
-      out="$(printf '%s' "$out" | jq -c --arg k "$kind" --arg s "$slug" --argjson r "$rev" '.[$k][$s] = $r')" || return 0
+      [ -e "$f" ] || [ -L "$f" ] || continue
+      if [ -f "$f" ] && [ ! -L "$f" ]; then rev="$(rl_whole_revision < "$f")"; else rev=unreadable; fi
+      out="$(rl_revisions_add "$out" "$kind" "$slug" "$rev")" || return 1
     done
   done
   printf '%s' "$out"
 }
 
-# Validate a record read from $1 (a file) and print its violations; returns 4 when any. Inside a project, a claim
-# that cites an older review or scope revision is a violation of an approved record, and a "held:" line on stderr
-# for a draft (#589).
+rl_revisions_at_commit() { # <root> <commit> <map>
+  local root="$1" commit="$2" out="$3" listing meta path rel slug kind mode rev tab
+  tab="$(printf '\t')"
+  listing="$(git -C "$root" ls-tree -r "$commit" -- "$SR_DIR/reviews" 2>/dev/null)" || return 1
+  while IFS="$tab" read -r meta path; do
+    case "$path" in "$SR_DIR"/reviews/*/review.json|"$SR_DIR"/reviews/*/scope.json) ;; *) continue ;; esac
+    rel="${path#"$SR_DIR"/reviews/}"; slug="${rel%/*}"; kind="${rel##*/}"; kind="${kind%.json}"
+    case "$slug" in */*|"") continue ;; esac
+    mode="${meta%% *}"
+    case "$mode" in
+      100644|100755) rev="$(git -C "$root" show "$commit:./$path" 2>/dev/null | rl_whole_revision)" ;;
+      *) rev=unreadable ;;
+    esac
+    out="$(rl_revisions_add "$out" "$kind" "$slug" "$rev")" || return 1
+  done <<EOF
+$listing
+EOF
+  printf '%s' "$out"
+}
+
+# Validate a record read from $1 (a file) and print its violations; returns 4 when any. A claim that cites another
+# review or scope revision than the current one is a violation of an approved record, and a "held:" line on stderr
+# for a draft (#589). If the current revisions cannot be read, an approved record fails.
 rl_check_file() {
-  local out more cur
-  cur="$(rl_current_revisions)"
+  local out more cur crc=0 failed=""
+  cur="$(rl_current_revisions "$1")" || crc=$?
+  if [ "$crc" -ne 0 ]; then
+    cur=null
+    printf 'note: the current review revisions could not be read, so claim revisions are not compared\n' >&2
+    jq -e 'type == "object" and .status == "approved"' "$1" >/dev/null 2>&1 && failed='approved: the current review revisions could not be read'
+  fi
   out="$(jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$cur" "$RL_JQ"' release_errors($cur)' "$1" 2>/dev/null)" || { printf 'not valid JSON\n'; return 4; }
   jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$cur" "$RL_JQ"' held_lines($cur)' "$1" >&2 2>/dev/null || true
   more="$(rl_itemised_without_table "$1")"
-  [ -z "$out" ] && [ -z "$more" ] && return 0
+  [ -z "$out" ] && [ -z "$more" ] && [ -z "$failed" ] && return 0
   [ -z "$out" ] || printf '%s\n' "$out"
+  [ -z "$failed" ] || printf '%s\n' "$failed"
   [ -z "$more" ] || printf '%s\n' "$more"
   return 4
 }
@@ -347,7 +433,9 @@ cmd_render() {
   [ -f "$1" ] || sr_die 2 "no such file: $1"
   local errs
   errs="$(rl_check_file "$1")" || { printf '%s\n' "$errs" >&2; exit 4; }
-  jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$(rl_current_revisions)" "$RL_JQ"' render($cur)' "$1"
+  local cur
+  cur="$(rl_current_revisions "$1" quiet)" || cur=null
+  jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$cur" "$RL_JQ"' render($cur)' "$1"
 }
 
 # One review directory -> one JSON row on stdout.
