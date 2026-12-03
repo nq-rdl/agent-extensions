@@ -150,12 +150,14 @@ bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row pe
 A `waived` row is a red check that a human accepted at the hand-off head. The row prints the check, `by`, `at` and
 source only. It does not print `issue` or `head_sha`. Take those two from the matching item of `gate_waivers` in the
 `ledger get` entry. Copy each waiver into the record as `ci_waivers` (check, head_sha, issue, by, at and source).
-A `lapsed` row names another head. It does not pass the release, so do not copy it. Name each waiver to the analyst
+A `lapsed` row is for another head, so it is not copied. Name each waiver to the analyst
 with its check, `by`, date and source comment. A waiver does not accept a changed execution environment
 or missing output coverage. Those gates keep their own checks. The researcher-facing body does not show
 the waivers. When `release.sh check` runs inside the project on an approved record, it compares `ci_waivers` with the
 ledger at the record commit. Each entry must match a waiver of the ledger, and every waiver of the hand-off head must
-be named.
+be named. Copy the ledger entry ticket into the record as `ticket`. The check then compares only with that entry. An
+approved record whose hand-off waived a check must name it in `ci_waivers`. This rule also applies to an existing
+record that is written or checked again.
 
 A claim that needs a missing manifest, schema or validation result is a question, not a fact.
 Say which source is missing.
@@ -341,6 +343,7 @@ Write the whole record to `.sqlreview/releases/<tag>/release.json` (the guard va
                         "change": "changed", "previous_state": "not-applied",
                         "decided_by": "<analyst>", "decided_at": "<UTC ISO>"}],
               "status": "complete", "held_reasons": []},
+ "ticket": "<owner/repo#n>",
  "ci_waivers": [{"check": "<check name>", "head_sha": "<hand-off head>", "issue": "<owner/repo#n>",
                  "by": "<human login>", "at": "<date>", "source": "<waiver comment URL>"}]}
 ```
@@ -351,6 +354,7 @@ Write the whole record to `.sqlreview/releases/<tag>/release.json` (the guard va
 claim is decided and every question is resolved, and the `criteria` table (the object `release.sh
 criteria` printed, with your row decisions) is `complete` (empty `held_reasons`) with no `pending` row. Copy
 `text`, `state` and `change` as printed. `ci_waivers` is optional: leave it out when the hand-off waived no check.
+`ticket` is optional when the ledger has one entry.
 
 ```bash
 bash "$S/release.sh" check ".sqlreview/releases/<tag>/release.json"    # exit 4 → one violation per line

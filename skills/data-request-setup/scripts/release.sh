@@ -217,16 +217,31 @@ def ci_waiver_errors:
 # Each ci_waivers entry must be one of the gate_waivers of the ledger, and every waiver of a hand-off head must be named.
 def ci_ident: {check, head_sha, issue, by, at, source};
 def ci_ledger_errors($ledger):
-  ([$ledger.entries[] | (.gate_waivers // [])[] | ci_ident]) as $known
+  (.ticket | if type == "string" then . else null end) as $t
   | ((.ci_waivers | if type == "array" then . else [] end)) as $cw
-  | ([$cw[] | select(type == "object") | ci_ident]) as $named
-  | ($cw | to_entries[] | select(.value | type == "object") | select(.value | ci_ident as $x | any($known[]; . == $x) | not)
-     | "approved: ci_waivers[\(.key)]: no matching waiver in the ledger at the record commit"),
-    ($ledger.entries[] | select(.handoff | type == "object") | .handoff.head_sha as $h
-     | (.gate_waivers // [])[] | select(.head_sha == $h)
-     | select(ci_ident as $x | any($named[]; . == $x) | not)
-     | (if .check | test("[[:cntrl:]]") then "a check" else "check \(.check)" end) as $c
-     | "approved: the hand-off waived \($c), and ci_waivers does not name it");
+  | ([$ledger.entries[] | select(.handoff | type == "object") | select((.gate_waivers // []) | length > 0)
+      | .handoff.head_sha as $h | select(any(.gate_waivers[]; .head_sha == $h))] | length > 0) as $held
+  | ($ledger.entries
+     | if $t != null then map(select(.ticket == $t))
+       elif length <= 1 then .
+       else null end) as $entries
+  | if $entries == null then
+      (if ($cw | length) > 0 or $held then "approved: the ledger has several entries, so the record needs ticket" else empty end)
+    else
+      ([$entries[] | (.gate_waivers // [])[] | ci_ident]) as $known
+      | ([$cw[] | select(type == "object") | ci_ident]) as $named
+      | ($cw | to_entries[] | select(.value | type == "object") | select(.value | ci_ident as $x | any($known[]; . == $x) | not)
+         | "approved: ci_waivers[\(.key)]: no matching waiver in the ledger at the record commit"),
+        ($entries[] | select(.handoff | type == "object") | .handoff.head_sha as $h
+         | (.gate_waivers // [])[] | select(.head_sha == $h)
+         | select(ci_ident as $x | any($named[]; . == $x) | not)
+         | (if .check | test("[[:cntrl:]]") then "a check" else "check \(.check)" end) as $c
+         | "approved: the hand-off waived \($c), and ci_waivers does not name it")
+    end;
+def ticket_errors:
+  if has("ticket") | not then empty
+  elif (.ticket | type) == "string" and (.ticket | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$")) then empty
+  else "ticket must be owner/repo#n" end;
 def release_errors:
   if type != "object" then "not a JSON object"
   else
@@ -258,6 +273,7 @@ def release_errors:
             else "approved: no kept claim in \($s)" end)
        end),
       ci_waiver_errors,
+      ticket_errors,
       rc_errors
   end;
 def src_label:
@@ -304,19 +320,25 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
 }
 
 # An approved record checked inside its project (same conditions as rl_itemised_without_table) is compared
-# with the ledger at its commit: every ci_waivers entry is a ledger waiver, and every waiver of the hand-off head
-# is named (#570). Prints the violations and returns 4 when found. Elsewhere only the shape rules run, and a
-# note says that the waivers were not compared.
+# with the ledger: every ci_waivers entry is a ledger waiver, and every waiver of the hand-off head is named
+# (#570). The ledger is the one at the record commit. When that commit is not in this clone, the working-tree
+# ledger is used and a note says so. Prints the violations and returns 4 when found. Outside a project, or
+# without git, only the shape rules run, and a note says that the waivers were not compared.
 rl_ledger_waivers() { # <record file>
-  local commit root status led out n
+  local commit root status led out n rc intree
   n="$(jq -r 'select(type == "object") | (.ci_waivers | if type == "array" then length else 0 end)' "$1" 2>/dev/null)"
   status="$(jq -r 'select(type == "object") | .status | strings' "$1" 2>/dev/null)"
   [ "$status" = draft ] && return 0
   commit="$(jq -r 'select(type == "object" and .status == "approved") | .commit | strings' "$1" 2>/dev/null)"
-  root=""
+  root=""; intree=0
   case "$commit" in ""|*[!0-9a-f]*) ;; *)
     if command -v git >/dev/null 2>&1 && root="$(sr_find_root)"; then
-      commit="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)" || root=""
+      if resolved="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)"; then
+        commit="$resolved"
+      else
+        intree=1
+        printf 'note: the record commit is not in this clone, so the working-tree ledger was used\n' >&2
+      fi
     else root=""; fi ;;
   esac
   if [ -z "$root" ]; then
@@ -324,9 +346,12 @@ rl_ledger_waivers() { # <record file>
     return 0
   fi
   led="$(mktemp)" || return 0
-  if git -C "$root" show "$commit:./.sqlreview/ledger.json" > "$led" 2>/dev/null &&
+  if { if [ "$intree" = 1 ]; then cat -- "$root/.sqlreview/ledger.json" > "$led" 2>/dev/null
+       else git -C "$root" show "$commit:./.sqlreview/ledger.json" > "$led" 2>/dev/null; fi; } &&
      jq -e --arg mode store -f "$SR_SCRIPT_DIR/sqlreview-ledger.jq" "$led" >/dev/null 2>&1; then
     out="$(jq -r -L "$SR_SCRIPT_DIR" --slurpfile ledger "$led" "$RL_JQ"' ci_ledger_errors($ledger[0])' "$1" 2>/dev/null)"
+    rc=$?
+    [ "$rc" -eq 0 ] || out='approved: ci_waivers cannot be checked: the ledger comparison failed'
   elif [ "${n:-0}" -gt 0 ]; then
     out='approved: ci_waivers cannot be checked: no valid ledger at the record commit'
   else out=''; fi
