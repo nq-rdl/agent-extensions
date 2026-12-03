@@ -124,13 +124,21 @@ class StaleClaims(unittest.TestCase):
         self.assertEqual(r.returncode, 4)
         self.assertEqual(r.stdout, "")
 
-    def test_outside_a_project_nothing_is_compared_and_it_says_so(self):
+    def test_outside_a_project_a_draft_is_not_compared_and_it_says_so(self):
         self.publish_revision_3()
         with tempfile.TemporaryDirectory() as tmp:
-            r = run(RELEASE, ["check", "--stdin"], tmp, stdin=json.dumps(record()))
+            r = run(RELEASE, ["check", "--stdin"], tmp, stdin=json.dumps(record(status="draft")))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.strip(), "ok")
         self.assertIn("note: not in a .sqlreview project, so claim revisions are not compared", r.stderr)
+
+    def test_outside_a_project_an_approved_record_fails_closed(self):
+        # The ci_waivers comparison (#570) needs the project ledger, so an approved record outside a project fails.
+        self.publish_revision_3()
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run(RELEASE, ["check", "--stdin"], tmp, stdin=json.dumps(record()))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("approved: no project found for the record", r.stdout)
 
     def test_an_approved_record_stays_valid_after_a_later_review_revision(self):
         self.p.tag("v1.0.0")

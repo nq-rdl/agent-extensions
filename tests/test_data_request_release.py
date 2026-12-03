@@ -1514,8 +1514,30 @@ class AmendGate(unittest.TestCase):
         self.assertIn("open: P4", r.stderr)
 
 
+_SHARED = []
+
+
+def shared_project():
+    """One project for tests that only need a project to exist: an approved record is checked inside one (#570)."""
+    if not _SHARED:
+        tmp = tempfile.TemporaryDirectory()
+        project = Project(tmp.name)
+        # The default record cites the scope at revision 2, and an approved record is compared at its commit (#589).
+        CriteriaProject.scope(project, None, revision=2)
+        project.commit("scope")
+        _SHARED.append((tmp, project))
+    return _SHARED[0][1]
+
+
+def in_shared_project(doc):
+    """The record with the placeholder commit replaced by a real commit of the shared project."""
+    if isinstance(doc, dict) and doc.get("commit") == "a" * 40:
+        doc = dict(doc, commit=git(shared_project().root, "rev-parse", "HEAD"))
+    return doc
+
+
 def violations(doc):
-    r = run(RELEASE, ["check", "--stdin"], REPO, stdin=json.dumps(doc))
+    r = run(RELEASE, ["check", "--stdin"], shared_project().root, stdin=json.dumps(in_shared_project(doc)))
     return r.returncode, r.stdout + r.stderr
 
 
@@ -1534,10 +1556,11 @@ class Check(unittest.TestCase):
     def test_file_argument(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "release.json"
-            f.write_text(json.dumps(record()))
-            self.assertEqual(run(RELEASE, ["check", str(f)], tmp).returncode, 0)
+            f.write_text(json.dumps(in_shared_project(record())))
+            cwd = shared_project().root
+            self.assertEqual(run(RELEASE, ["check", str(f)], cwd).returncode, 0)
             f.write_text("{not json")
-            self.assertEqual(run(RELEASE, ["check", str(f)], tmp).returncode, 4)
+            self.assertEqual(run(RELEASE, ["check", str(f)], cwd).returncode, 4)
 
     def test_shape(self):
         self.assertViolation(record(kind="review"), "kind must be release")
@@ -1625,8 +1648,8 @@ class Render(unittest.TestCase):
     def render(self, doc):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "release.json"
-            f.write_text(json.dumps(doc))
-            return run(RELEASE, ["render", str(f)], tmp)
+            f.write_text(json.dumps(in_shared_project(doc)))
+            return run(RELEASE, ["render", str(f)], shared_project().root)
 
     def test_approved_body(self):
         r = self.render(record())
@@ -1670,8 +1693,13 @@ class Guard(unittest.TestCase):
             event = {"tool_name": tool, "cwd": tmp,
                      "tool_input": {"file_path": f"{tmp}/.sqlreview/{rel}"}}
             if content is not None:
+                try:
+                    content = json.dumps(in_shared_project(json.loads(content)))
+                except ValueError:
+                    # Content that is not JSON is passed on unchanged, so the guard meets the malformed write itself.
+                    pass
                 event["tool_input"]["content"] = content
-            r = subprocess.run(["bash", str(GUARD)], input=json.dumps(event), text=True,
+            r = subprocess.run(["bash", str(GUARD)], input=json.dumps(event), text=True, cwd=shared_project().root,
                                capture_output=True, env=clean_env(), timeout=60)
             if not r.stdout.strip():
                 return "allow", ""
@@ -1886,8 +1914,8 @@ class AmendRecordGuard(unittest.TestCase):
 def render_record(doc):
     with tempfile.TemporaryDirectory() as tmp:
         f = Path(tmp) / "release.json"
-        f.write_text(json.dumps(doc))
-        return run(RELEASE, ["render", str(f)], tmp)
+        f.write_text(json.dumps(in_shared_project(doc)))
+        return run(RELEASE, ["render", str(f)], shared_project().root)
 
 
 class CriteriaProject(Project):

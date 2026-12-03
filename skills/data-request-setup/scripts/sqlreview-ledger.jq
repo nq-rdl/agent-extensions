@@ -86,7 +86,10 @@ def entry_checks:
    ["verification", (.verification | type == "object" and (.status | IN("unverified", "partial", "verified")) and
      (.commands | strings) and (.at | nonempty))],
    ["handoff", (if has("handoff") then (.handoff | handoff_object and
-     (if has("run_commit") then (.run_commit | type == "string" and test("^[0-9a-f]{40}$")) else true end)) else true end)],
+     (if has("run_commit") then (.run_commit | type == "string" and test("^[0-9a-f]{40}$")) else true end) and
+     # Waivers hold for one head, so an entry that holds any needs a full lowercase hand-off head commit.
+     ((($entry.gate_waivers // []) | if type == "array" then length == 0 else true end) or
+      (.head_sha | type == "string" and test("\\A[0-9a-f]{40}\\z")))) else true end)],
    ["handoff_history", (if has("handoff_history") then (.handoff_history | type == "array" and all(.[]; handoff_object)) else true end)],
    ["gate_waivers", (if has("gate_waivers") then (.gate_waivers | type == "array" and all(.[]; waiver) and
      length == (map([.gate, .check, .head_sha]) | unique | length)) else true end)],

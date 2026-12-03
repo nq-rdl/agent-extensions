@@ -149,6 +149,39 @@ do not silently update `answers.yaml` or convert engineer choices into analyst a
 
 An evidence item with `not_implemented: true` is not implemented by this SQL. Say so wherever the notes show it.
 
+Then read the CI waivers of the hand-off (#570). Set `TICKET` to the ticket of the request's ledger entry. Run
+`bash "$S/sqlreview.sh" ledger get "$TICKET"`. The hand-off head is `handoff.head_sha` of that entry. If the entry has
+no `handoff` and no `gate_waivers`, no waiver applies. Leave `ci_waivers` out of the record and tell the
+analyst that the hand-off record is missing. If the entry has `gate_waivers` and no `handoff`, stop. The check
+refuses that entry for an approved record, so the engineer must record the hand-off first. Then run:
+
+```bash
+bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row per waiver: waived or lapsed
+```
+
+A `waived` row is a red check that a human accepted at the hand-off head. The row prints the check, `by`, `at` and
+source only. It does not print `issue` or `head_sha`. Take those two from the matching item of `gate_waivers` in the
+`ledger get` entry. Copy each waiver into the record as `ci_waivers` (check, head_sha, issue, by, at and source).
+A `lapsed` row is for another head, so it is not copied. Name each waiver to the analyst
+with its check, `by`, date and source comment. A waiver does not accept a changed execution environment
+or missing output coverage. Those gates keep their own checks. The researcher-facing body does not show
+the waivers. When `release.sh check` runs inside the project on an approved record, it compares `ci_waivers` with the
+ledger at the record commit. The project is the one that holds the record path. Each entry must match a waiver of the
+ledger at the hand-off head, and every waiver of the hand-off head must be named. Copy the ledger entry ticket into the
+record as `ticket`. The check then compares only with that entry. A ticket that is not in the ledger fails the check
+when the record names a waiver or the ledger holds any waiver. An approved record whose hand-off waived a check must
+name it in `ci_waivers`. This rule also applies to an existing record that is written or checked again.
+
+The check also fails closed when it cannot compare. It refuses an entry that holds `gate_waivers` when its
+`handoff.head_sha` is not a full 40-character lowercase commit. It refuses an approved record that has a commit when no
+project is found for the record. It refuses the record when it cannot create a temporary file. A record path that
+passes through a symlink is resolved to its physical path before the project is found. Run `--stdin` from inside the
+project.
+
+The check never reads the working-tree ledger. If the record commit is not in the clone, the check fails. Fetch the
+commit, or run `git fetch --unshallow`, and check again. A ledger at the record commit that is not valid also fails the
+check.
+
 A claim that needs a missing manifest, schema or validation result is a question, not a fact.
 Say which source is missing.
 
@@ -332,7 +365,10 @@ Write the whole record to `.sqlreview/releases/<tag>/release.json` (the guard va
                         "proposed_note": "…", "final_note": "…", "decision": "accepted",
                         "change": "changed", "previous_state": "not-applied",
                         "decided_by": "<analyst>", "decided_at": "<UTC ISO>"}],
-              "status": "complete", "held_reasons": []}}
+              "status": "complete", "held_reasons": []},
+ "ticket": "<owner/repo#n>",
+ "ci_waivers": [{"check": "<check name>", "head_sha": "<hand-off head>", "issue": "<owner/repo#n>",
+                 "by": "<human login>", "at": "<date>", "source": "<waiver comment URL>"}]}
 ```
 
 `evidence` copies `slug`, `revision` and `applies` from `release.sh evidence`. `section` is
@@ -340,7 +376,8 @@ Write the whole record to `.sqlreview/releases/<tag>/release.json` (the guard va
 `reworded` (new `final`) or `rejected` (`final` is null). `status` is `approved` only when every
 claim is decided and every question is resolved, and the `criteria` table (the object `release.sh
 criteria` printed, with your row decisions) is `complete` (empty `held_reasons`) with no `pending` row. Copy
-`text`, `state` and `change` as printed.
+`text`, `state` and `change` as printed. `ci_waivers` is optional: leave it out when the hand-off waived no check.
+`ticket` is optional when the ledger has one entry. When the record has a `ticket`, it must be in the ledger.
 
 ```bash
 bash "$S/release.sh" check ".sqlreview/releases/<tag>/release.json"    # exit 4 → one violation per line

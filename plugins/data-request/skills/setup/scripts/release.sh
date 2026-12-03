@@ -262,6 +262,83 @@ def question_errors:
     (if .resolution == null then empty
      elif (.resolution | str) and (.resolved_by | str) and (.resolved_at | str) then empty
      else "\($id): a resolution needs resolved_by and resolved_at" end);
+# CI waivers that the triage hand-off recorded in the ledger (gate_waivers, #570), copied into the record so the
+# release names who accepted a red check. The rules are those of the ledger waiver def, without gate and reason.
+# ci_human keeps the agent list of sqlreview-ledger.jq human: a test checks that the two lists are equal.
+def ci_human: type == "string" and test("\\S") and (contains("@") | not) and (test("\\[bot\\]$") | not) and
+  (ascii_downcase | IN("claude", "codex", "copilot", "github-actions", "agent") | not);
+def ci_one($w):
+  if type != "object" then "\($w): every waiver must be an object"
+  elif keys != ["at", "by", "check", "head_sha", "issue", "source"] then
+    "\($w): keys must be at, by, check, head_sha, issue and source"
+  elif any(.[]; type != "string") then "\($w): every field must be a string"
+  elif any(.[]; test("[\\t\\r\\n]")) then "\($w): no field may hold a tab or a line break"
+  else
+    (if .check | test("\\S") then empty else "\($w): check is empty" end),
+    (if .at | test("\\S") then empty else "\($w): at is empty" end),
+    (if .head_sha | test("^[0-9a-f]{40}$") then empty else "\($w): head_sha must be a full commit hash" end),
+    (if .issue | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$") then empty
+     else "\($w): issue must be owner/repo#n" end),
+    (if .by | ci_human then empty else "\($w): by must be a human login, not an agent, a bot or an email" end),
+    (if .source | test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/[1-9][0-9]*#(issuecomment-[0-9]+|pullrequestreview-[0-9]+|discussion_r[0-9]+)$")
+     then empty else "\($w): source must be a GitHub comment URL" end)
+  end;
+def ci_waiver_errors:
+  if has("ci_waivers") | not then empty
+  elif (.ci_waivers | type) != "array" then "ci_waivers must be an array"
+  else
+    (.ci_waivers | to_entries | map(.key as $k | {v: .value, e: [.value | ci_one("ci_waivers[\($k)]")]})) as $rows
+    | $rows[].e[],
+      # A duplicate is looked for only among the entries that pass the shape rules.
+      (if [$rows[] | select(.e == []) | .v | [.check, .head_sha]] | (length != (unique | length))
+       then "ci_waivers: a check and head appear twice" else empty end)
+  end;
+# The waivers the ledger holds at the record commit, compared with the record ($ledger is the validated store).
+# Each ci_waivers entry must be a gate_waiver of the ledger at the hand-off head, and every waiver of the hand-off
+# head must be named. A ticket that is in no entry is an error whenever a comparison is needed: the record names a
+# waiver, or the ledger holds any gate_waivers at all. Then an unknown ticket cannot pass without a comparison.
+def ci_ident: {check, head_sha, issue, by, at, source};
+def ci_ledger_errors($ledger):
+  (.ticket | if type == "string" then . else null end) as $t
+  | ((.ci_waivers | if type == "array" then . else [] end)) as $cw
+  | ([$ledger.entries[] | select(.handoff | type == "object") | select((.gate_waivers // []) | length > 0)
+      | .handoff.head_sha as $h | select(any(.gate_waivers[]; .head_sha == $h))] | length > 0) as $held
+  | ([$ledger.entries[] | select((.gate_waivers // []) | length > 0)] | length > 0) as $anywaiver
+  | ($ledger.entries
+     | if $t != null then map(select(.ticket == $t))
+       elif length <= 1 then .
+       else null end) as $entries
+  | ([$ledger.entries[] | select((.gate_waivers // []) | length > 0)
+      | select((.handoff | type) != "object" or ((.handoff.head_sha | type == "string" and test("\\A[0-9a-f]{40}\\z")) | not))]
+     | length > 0) as $badany
+  | if $entries == null then
+      (if ($cw | length) > 0 or $held or $badany then "approved: the ledger has several entries, so the record needs ticket" else empty end)
+    elif $t != null and ($entries | length) == 0 then
+      (if ($cw | length) > 0 or $anywaiver then "approved: the record ticket is not in the ledger" else empty end)
+    else
+      ([$entries[] | select((.gate_waivers // []) | length > 0)
+        | if (.handoff | type) != "object" then "approved: the ledger entry holds gate_waivers without a hand-off"
+          elif (.handoff.head_sha | type == "string" and test("\\A[0-9a-f]{40}\\z")) then empty
+          else "approved: the hand-off head is not a full commit, so ci_waivers cannot be checked" end]) as $bad
+      | ([$entries[] | (.gate_waivers // [])[] | ci_ident]) as $any
+      | ([$entries[] | select(.handoff | type == "object") | .handoff.head_sha as $h
+          | (.gate_waivers // [])[] | select(.head_sha == $h) | ci_ident]) as $known
+      | ([$cw[] | select(type == "object") | ci_ident]) as $named
+      | if ($bad | length) > 0 then $bad[] else
+        ($cw | to_entries[] | select(.value | type == "object")
+         | select(.value | ci_ident as $x | any($known[]; . == $x) | not)
+         | if (.value | ci_ident as $x | any($any[]; . == $x))
+           then "approved: ci_waivers[\(.key)]: not a waiver at the hand-off head"
+           else "approved: ci_waivers[\(.key)]: no matching waiver in the ledger at the record commit" end),
+        ($known[] | select(. as $x | any($named[]; . == $x) | not)
+         | (if .check | test("[[:cntrl:]]") then "a check" else "check \(.check)" end) as $c
+         | "approved: the hand-off waived \($c), and ci_waivers does not name it")
+        end
+    end;
+def ticket_errors:
+  if has("ticket") | not then empty
+  elif (.ticket | type) == "string" and (.ticket | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$")) then empty
+  else "ticket must be owner/repo#n" end;
 # A kept or pending claim whose review or scope source cites a revision other than the current record (#589).
 # $cur is {review: {slug: revision}, scope: {slug: revision}}, or null when nothing is compared. A value is the
 # revision, or "unreadable" for a file that is not a plain file with a whole-number revision. A rejected claim may
@@ -342,6 +419,8 @@ def release_errors($cur):
           | if any(.claims | arr | .[] | objects; .section == $s and kept and limitation_shown($itemised)) then empty
             else "approved: no kept claim in \($s)" end)
        end),
+      ci_waiver_errors,
+      ticket_errors,
       rc_errors
   end;
 def src_label:
@@ -384,6 +463,81 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
              type == "object" and .withdrawn == null)' >/dev/null 2>&1 || return 0
   tag="$(jq -r '.tag | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))' "$1" 2>/dev/null)"
   printf 'approved: criteria are itemised at %s; embed the release.sh criteria table\n' "${tag:-the release commit}"
+  return 4
+}
+
+# The project root of a record at <root>/.sqlreview/releases/<tag>/release.json, so a check run from another
+# directory still reads the ledger of the project that holds the record. Prints nothing for any other path.
+rl_record_root() { # <record file>
+  local f dir base link abs root tagpart n=0
+  f="$1"
+  # Follow a symlinked record file, then resolve the directory physically, so a path reached through a link maps to its project.
+  while [ -L "$f" ] && [ "$n" -lt 20 ]; do
+    link="$(readlink "$f")" || return 1
+    case "$link" in /*) f="$link" ;; *) f="$(dirname -- "$f")/$link" ;; esac
+    n=$((n + 1))
+  done
+  [ "$n" -lt 20 ] || return 1
+  dir="$(cd -P -- "$(dirname -- "$f")" 2>/dev/null && pwd -P)" || return 1
+  base="$(basename -- "$f")"
+  abs="$dir/$base"
+  root="${abs%/.sqlreview/releases/*/release.json}"
+  [ "$root" != "$abs" ] && [ -d "$root/.sqlreview" ] || return 1
+  tagpart="${abs#"$root"/.sqlreview/releases/}"; tagpart="${tagpart%/release.json}"
+  case "$tagpart" in ""|*/*) return 1 ;; esac
+  printf '%s\n' "$root"
+}
+
+# An approved record checked inside its project (same conditions as rl_itemised_without_table) is compared
+# with the ledger: every ci_waivers entry is a ledger waiver at the hand-off head, and every waiver of the
+# hand-off head is named (#570). The project is the one that holds the record path, else the one found from
+# the current directory. The ledger is the one at the record commit. When that commit is not in this clone,
+# the check fails and says to fetch it: the working-tree ledger is never a substitute. A ledger at the commit
+# that is not valid also fails. Prints the violations and returns 4 when found. An approved record with a commit
+# also fails when no project or no git is found, because the waivers cannot be compared. The record path is
+# resolved physically first, so a path reached through a symlink still maps to its project.
+rl_ledger_waivers() { # <record file>
+  local commit root status led out n rc resolved
+  n="$(jq -r 'select(type == "object") | (.ci_waivers | if type == "array" then length else 0 end)' "$1" 2>/dev/null)"
+  status="$(jq -r 'select(type == "object") | .status | strings' "$1" 2>/dev/null)"
+  [ "$status" = draft ] && return 0
+  commit="$(jq -r 'select(type == "object" and .status == "approved") | .commit | strings' "$1" 2>/dev/null)"
+  case "$commit" in ""|*[!0-9a-f]*)
+    # No usable commit: the shape rules report it, and there is no commit to read the ledger at.
+    [ "${n:-0}" -gt 0 ] && printf 'note: ci_waivers were not compared with the ledger\n' >&2
+    return 0 ;;
+  esac
+  if ! command -v git >/dev/null 2>&1; then
+    printf 'approved: git is not available, so ci_waivers cannot be checked\n'
+    return 4
+  fi
+  root="$(rl_record_root "$1")" || root="$(sr_find_root)" || root=""
+  if [ -z "$root" ]; then
+    printf 'approved: no project found for the record, so ci_waivers cannot be checked\n'
+    return 4
+  fi
+  if resolved="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)"; then
+    commit="$resolved"
+  else
+    printf 'approved: the record commit is not in this clone, so ci_waivers cannot be checked. Fetch the commit or run git fetch --unshallow\n'
+    return 4
+  fi
+  led="$(mktemp)" || { printf 'approved: ci_waivers cannot be checked: no temporary file\n'; return 4; }
+  if ! git -C "$root" cat-file -e "$commit:./.sqlreview/ledger.json" 2>/dev/null; then
+    # No ledger at the commit: there is nothing to compare, which is fine only when the record names no waiver.
+    if [ "${n:-0}" -gt 0 ]; then out='approved: ci_waivers cannot be checked: no valid ledger at the record commit'
+    else out=''; fi
+  elif git -C "$root" show "$commit:./.sqlreview/ledger.json" > "$led" 2>/dev/null &&
+       jq -e --arg mode store -f "$SR_SCRIPT_DIR/sqlreview-ledger.jq" "$led" >/dev/null 2>&1; then
+    out="$(jq -r -L "$SR_SCRIPT_DIR" --slurpfile ledger "$led" "$RL_JQ"' ci_ledger_errors($ledger[0])' "$1" 2>/dev/null)"
+    rc=$?
+    [ "$rc" -eq 0 ] || out='approved: ci_waivers cannot be checked: the ledger comparison failed'
+  else
+    out='approved: the ledger at the record commit is not valid, so ci_waivers cannot be checked'
+  fi
+  rm -f -- "$led"
+  [ -z "$out" ] && return 0
+  printf '%s\n' "$out"
   return 4
 }
 
@@ -490,7 +644,7 @@ EOF
 # review or scope revision than the current one is a violation of an approved record, and a "held:" line on stderr
 # for a draft (#589). If the current revisions cannot be read, an approved record fails.
 rl_check_file() {
-  local out more cur crc=0 failed=""
+  local out more cur crc=0 failed="" waivers
   cur="$(rl_current_revisions "$1")" || crc=$?
   if [ "$crc" -ne 0 ]; then
     cur=null
@@ -507,10 +661,12 @@ rl_check_file() {
   out="$(jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$cur" "$RL_JQ"' release_errors($cur)' "$1" 2>/dev/null)" || { printf 'not valid JSON\n'; return 4; }
   jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$cur" "$RL_JQ"' held_lines($cur)' "$1" >&2 2>/dev/null || true
   more="$(rl_itemised_without_table "$1")"
-  [ -z "$out" ] && [ -z "$more" ] && [ -z "$failed" ] && return 0
+  waivers="$(rl_ledger_waivers "$1")"
+  [ -z "$out" ] && [ -z "$more" ] && [ -z "$failed" ] && [ -z "$waivers" ] && return 0
   [ -z "$out" ] || printf '%s\n' "$out"
   [ -z "$failed" ] || printf '%s\n' "$failed"
   [ -z "$more" ] || printf '%s\n' "$more"
+  [ -z "$waivers" ] || printf '%s\n' "$waivers"
   return 4
 }
 
