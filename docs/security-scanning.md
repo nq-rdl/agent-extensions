@@ -32,6 +32,12 @@ that GitHub creates for the upload never fails a PR. `scan.sh` documents why.
 
 ## Reading the results
 
+SkillSpector's own `message.text` is only the rule's category label, and code scanning shows nothing else. The
+detail sits in each result's `properties`, where the alert page never reads it. `merge-sarif.sh` rebuilds the
+message from `explanation`, `code_snippet` and `remediation` (clipped, with `message.markdown` for the alert page),
+adds the confidence to the label, and gives each OWASP-mapped rule the mapping's one-line reason as its
+`fullDescription`. A result with none of those properties keeps its message unchanged.
+
 Each result carries `properties["owasp-ast10"]` (for example `AST03`) and a
 `owasp-ast10/<id>` tag. Each rule carries the same tag and a `helpUri` to the
 OWASP risk page. In the Security tab, filter code-scanning alerts with

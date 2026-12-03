@@ -158,6 +158,54 @@ class SkillSpectorOwaspTest(unittest.TestCase):
         self.assertTrue(rules["TM4"]["helpUri"].endswith("/ast06"))
         self.assertNotIn("helpUri", rules["ZZ9"])
 
+    def test_message_carries_the_detail_the_alert_ui_never_reads(self):
+        detailed = result("TM1")
+        detailed["message"] = {"text": "Tool Parameter Abuse"}
+        detailed["properties"] = {
+            "confidence": 0.85,
+            "explanation": "A destructive command takes a quoted path.\n  Check it.",
+            "code_snippet": 'jq --slurpfile rm "$work/x.json"\n  `tick`',
+            "remediation": "Quote the path and validate it.",
+            "evidence": ["ignored"],
+        }
+        merged = self.merge({"alpha": report([detailed, result("PE2")], rules=["TM1"])})
+        first, plain = merged["runs"][0]["results"]
+        self.assertEqual(
+            first["message"]["text"],
+            "Tool Parameter Abuse (confidence 0.85)\nA destructive command takes a quoted path. Check it."
+            "\nMatched: jq --slurpfile rm \"$work/x.json\" 'tick'\nFix: Quote the path and validate it.",
+        )
+        self.assertEqual(
+            first["message"]["markdown"].split("\n\n"),
+            [
+                "**Tool Parameter Abuse (confidence 0.85)**",
+                "A destructive command takes a quoted path. Check it.",
+                "Matched: `jq --slurpfile rm \"$work/x.json\" 'tick'`",
+                "Fix: Quote the path and validate it.",
+            ],
+        )
+        self.assertNotIn("evidence", first["message"]["text"])
+        self.assertEqual(plain["message"], {"text": "PE2 finding"})  # nothing to add: unchanged
+
+    def test_long_detail_is_clipped_and_non_string_detail_ignored(self):
+        noisy = result("TM1")
+        noisy["properties"] = {"explanation": "x" * 1000, "code_snippet": ["not", "a", "string"], "remediation": 7}
+        merged = self.merge({"alpha": report([noisy])})
+        text = merged["runs"][0]["results"][0]["message"]["text"]
+        self.assertEqual(text.split("\n")[1], "x" * 400 + "…")
+        self.assertEqual(len(text.split("\n")), 2)
+
+    def test_mapped_rules_gain_a_description_and_declared_ones_keep_theirs(self):
+        merged = self.merge({"alpha": report([result("TM1"), result("ZZ9")], rules=["TM1"])})
+        rules = {r["id"]: r for r in merged["runs"][0]["tool"]["driver"]["rules"]}
+        self.assertEqual(rules["TM1"]["fullDescription"], {"text": MAP["families"]["TM"]["why"]})
+        self.assertEqual(rules["TM1"]["shortDescription"], {"text": "TM1"})
+        self.assertNotIn("fullDescription", rules["ZZ9"])
+        declared = report([result("TM1")])
+        declared["runs"][0]["tool"]["driver"]["rules"] = [{"id": "TM1", "fullDescription": {"text": "scanner text"}}]
+        kept = self.merge({"alpha": declared})["runs"][0]["tool"]["driver"]["rules"][0]
+        self.assertEqual(kept["fullDescription"], {"text": "scanner text"})
+
     def test_skillspector_ast10_is_not_owasp_ast10(self):
         # SkillSpector's AST10 is its Python-AST deserialization rule (OWASP AST04).
         merged = self.merge({"alpha": report([result("AST10"), result("AST4")])})

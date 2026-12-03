@@ -1,0 +1,3 @@
+kind: Changed
+body: SkillSpector alerts carry the scanner's explanation, matched text and fix in the message, and mapped rules get a description
+time: 2026-12-03T00:00:01.000000000Z
