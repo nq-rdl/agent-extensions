@@ -157,8 +157,16 @@ of the issue body or of a comment you read, as GitHub gives it.
 each slug appears once. ``sqlreview.sh status`` counts a hand-off for a review only when this list
 names its current revision and SQL hash. A handoff without the list counts only while its
 ``head_sha`` is a commit in the clone that contains the review's ``git_commit``, and the review is
-not dated after the hand-off. ``handoff_history`` is optional. It keeps earlier handoff objects,
-each with at least ``pr``, ``head_sha`` and ``date``, after a new hand-off replaces them.
+not dated after the hand-off. When the hand-off ``date`` is a UTC timestamp such as
+``2026-12-03T10:00:00Z``, the check compares the full time with the review ``recorded_at``. When
+the date is a bare day, the check compares days only, so only a ``reviews`` list detects a new
+revision on the same day. A handoff without ``reviews`` needs the hand-off head in local history.
+A shallow clone that lacks the head or the review commit stops the hand-off from counting.
+A fetch, or a new hand-off with ``reviews``, restores it. A ``reviews`` value that is not a list
+reads as unbound. A slug migration after a hand-off makes a bound hand-off read as unbound,
+because the ``reviews`` list names the old slug. Status then names the hand-off path again.
+``handoff_history`` is optional. It keeps earlier handoff objects after a new hand-off replaces
+them. Each item has the same fields as ``handoff``.
 
 ``gate_waivers`` is optional. Each waiver has exactly the fields ``gate``, ``check``,
 ``head_sha``, ``issue``, ``by``, ``at``, ``source`` and ``reason``. ``gate`` is ``ci``, the

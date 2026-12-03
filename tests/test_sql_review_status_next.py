@@ -897,6 +897,11 @@ class HandoffContract(unittest.TestCase):
             self.assertIn(token, rst)
         ledger = " ".join((root / "ledger.rst").read_text().split())
         self.assertIn("``handoff.reviews`` is optional", ledger)
+        self.assertIn("needs the hand-off head in local history", ledger)
+        self.assertIn("only a ``reviews`` list detects a new revision on the same day", ledger)
+        self.assertIn("A slug migration after a hand-off", ledger)
+        script = " ".join((root.parent.parent / "data-request-setup" / "scripts" / "sqlreview.sh").read_text().split())
+        self.assertIn("needs the hand-off head in local history", script)
 
 
 class StatusAmendment(unittest.TestCase):
