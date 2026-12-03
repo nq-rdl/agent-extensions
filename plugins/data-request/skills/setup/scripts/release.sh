@@ -182,7 +182,33 @@ def question_errors:
     (if .resolution == null then empty
      elif (.resolution | str) and (.resolved_by | str) and (.resolved_at | str) then empty
      else "\($id): a resolution needs resolved_by and resolved_at" end);
-def release_errors:
+# A kept or pending claim whose review or scope source cites a revision other than the current record in this project
+# (#589). $cur is {review: {slug: revision}, scope: {slug: revision}}, or null outside a project. A rejected claim may
+# keep its old source. A slug with no current record here is not compared (cur_missing names it).
+def stale_sources($cur):
+  if $cur == null or .decision == "rejected" then empty else
+    .id as $cid
+    | .sources | arr | .[] | objects | select(.kind == "review" or .kind == "scope")
+    | select((.slug | str) and (.revision | type) == "number")
+    | ($cur[.kind][.slug]) as $now
+    | select($now != null and $now != .revision)
+    | "\($cid | safe_id("^C[1-9][0-9]*$")): \(.kind) \(.slug | safe_slug) revision \(.revision) is \(if .revision < $now then "older than" else "not" end) the current revision \($now)"
+  end;
+def cur_missing($cur):
+  if $cur == null or .decision == "rejected" then empty else
+    .id as $cid
+    | .sources | arr | .[] | objects | select(.kind == "review" or .kind == "scope")
+    | select((.slug | str) and (.revision | type) == "number" and $cur[.kind][.slug] == null)
+    | "\($cid | safe_id("^C[1-9][0-9]*$")): \(.kind) \(.slug | safe_slug) has no current record here, so its revision is not compared"
+  end;
+def stale_claim($cur): [stale_sources($cur)] | length > 0;
+def held_lines($cur):
+  if type == "object" and .status == "draft" then
+    (.claims | arr | .[] | objects | stale_sources($cur) | "held: \(.); re-derive or reword the claim"),
+    (.claims | arr | .[] | objects | cur_missing($cur) | "note: \(.)")
+  elif type == "object" then (.claims | arr | .[] | objects | cur_missing($cur) | "note: \(.)")
+  else empty end;
+def release_errors($cur):
   if type != "object" then "not a JSON object"
   else
     (.evidence | arr) as $ev
@@ -206,6 +232,7 @@ def release_errors:
       (.questions | arr | map(objects | .id) | group_by(.)[] | select(length > 1) | "duplicate question id \(.[0] | safe_id("^Q[1-9][0-9]*$"))"),
       (if .status != "approved" then empty else
          (.claims | arr | .[] | objects | select(.decision == "pending") | "approved: \(.id | safe_id("^C[1-9][0-9]*$")) is pending"),
+         (.claims | arr | .[] | objects | stale_sources($cur) | "approved: \(.)"),
          (.questions | arr | .[] | objects | select(.resolution == null) | "approved: \(.id | safe_id("^Q[1-9][0-9]*$")) is unresolved"),
          (((.criteria | type) == "object") as $itemised
           | ("summary", "assumptions") as $s
@@ -218,20 +245,20 @@ def src_label:
   if .kind == "review" then "review \(.slug) \(.item) r\(.revision)"
   elif .kind == "scope" then "scope \(.slug)\(if .item then " " + .item else "" end) r\(.revision)"
   else "file \(.path)@\(.ref)" end;
-def claim_line:
-  "- \(if .decision == "pending" then "[pending] " + .proposed else .final end)"
+def claim_line($cur):
+  "- \(if stale_claim($cur) then "[held] " else "" end)\(if .decision == "pending" then "[pending] " + .proposed else .final end)"
   + " <!-- \(.id): \(.sources | map(src_label) | join("; ")) -->";
-def section_lines($s):
+def section_lines($s; $cur):
   ((.criteria | type) == "object") as $itemised
-  | [.claims[] | select(.section == $s and (kept or .decision == "pending") and limitation_shown($itemised)) | claim_line]
+  | [.claims[] | select(.section == $s and (kept or .decision == "pending") and limitation_shown($itemised)) | claim_line($cur)]
   | if length == 0 then ["_No claims yet._"] else . end | join("\n");
-def render:
+def render($cur):
   (if .status == "draft"
    then "> **Draft, not approved.** Resolve the pending claims and open questions below before release.\n\n"
    else "" end)
-  + "## Extraction Summary\n\n" + section_lines("summary") + "\n\n"
+  + "## Extraction Summary\n\n" + section_lines("summary"; $cur) + "\n\n"
   + rc_section
-  + "## Extraction Assumptions / Important limitations\n\n" + section_lines("assumptions") + "\n"
+  + "## Extraction Assumptions / Important limitations\n\n" + section_lines("assumptions"; $cur) + "\n"
   + ([.questions[] | select(.resolution == null) | "- \(.id): \(.text)"]
      | if length == 0 then "" else "\n## Open questions (resolve before release)\n\n" + join("\n") + "\n" end);
 '
@@ -257,10 +284,33 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
   return 4
 }
 
-# Validate a record read from $1 (a file) and print its violations; returns 4 when any.
+# The current revision of every review and scope in this project, as {review: {slug: n}, scope: {slug: n}}, read
+# from the working tree like evidence (the newest records). Prints null outside a project or without jq input.
+rl_current_revisions() {
+  local root d f out='{"review":{},"scope":{}}' slug kind rev
+  root="$(sr_find_root 2>/dev/null)" || { printf 'null'; return 0; }
+  for d in "$root/$SR_DIR"/reviews/*/; do
+    [ -d "$d" ] || continue
+    slug="${d%/}"; slug="${slug##*/}"
+    for kind in review scope; do
+      f="$d$kind.json"
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      rev="$(jq -r '.revision | numbers' "$f" 2>/dev/null)" || continue
+      case "$rev" in ""|*[!0-9]*) continue ;; esac
+      out="$(printf '%s' "$out" | jq -c --arg k "$kind" --arg s "$slug" --argjson r "$rev" '.[$k][$s] = $r')" || return 0
+    done
+  done
+  printf '%s' "$out"
+}
+
+# Validate a record read from $1 (a file) and print its violations; returns 4 when any. Inside a project, a claim
+# that cites an older review or scope revision is a violation of an approved record, and a "held:" line on stderr
+# for a draft (#589).
 rl_check_file() {
-  local out more
-  out="$(jq -r -L "$SR_SCRIPT_DIR" "$RL_JQ"' release_errors' "$1" 2>/dev/null)" || { printf 'not valid JSON\n'; return 4; }
+  local out more cur
+  cur="$(rl_current_revisions)"
+  out="$(jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$cur" "$RL_JQ"' release_errors($cur)' "$1" 2>/dev/null)" || { printf 'not valid JSON\n'; return 4; }
+  jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$cur" "$RL_JQ"' held_lines($cur)' "$1" >&2 2>/dev/null || true
   more="$(rl_itemised_without_table "$1")"
   [ -z "$out" ] && [ -z "$more" ] && return 0
   [ -z "$out" ] || printf '%s\n' "$out"
@@ -292,7 +342,7 @@ cmd_render() {
   [ -f "$1" ] || sr_die 2 "no such file: $1"
   local errs
   errs="$(rl_check_file "$1")" || { printf '%s\n' "$errs" >&2; exit 4; }
-  jq -r -L "$SR_SCRIPT_DIR" "$RL_JQ"' render' "$1"
+  jq -r -L "$SR_SCRIPT_DIR" --argjson cur "$(rl_current_revisions)" "$RL_JQ"' render($cur)' "$1"
 }
 
 # One review directory -> one JSON row on stdout.

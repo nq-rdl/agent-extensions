@@ -337,6 +337,19 @@ bash "$S/release.sh" check ".sqlreview/releases/<tag>/release.json"    # exit 4 
 bash "$S/release.sh" render ".sqlreview/releases/<tag>/release.json" > ".sqlreview/releases/<tag>/release.md"
 ```
 
+Inside the project, `check` also compares each claim's review or scope source with the current
+record. A claim that cites an older revision describes the old review. In a draft, `check` prints
+`held: <claim>: review <slug> revision <n> is older than the current revision <m>; re-derive or
+reword the claim` on stderr, and `render` shows the claim as `[held]`. Show each held claim to the
+analyst as held. Re-derive it from the current review and the release files, or reword it, and put
+the new wording to the analyst as in step 5. In an approved record the same finding is a violation
+(exit 4), so the guard refuses the record and `render` refuses to render it. Updating the record's
+`evidence` revision does not clear the finding: only the claim's own source counts. A rejected claim
+can keep its old source. A `note:` line names a source that has no current record here: say that
+its revision was not compared.
+
+When a record already exists for the tag, run `check` on it at step 0, before you reuse any claim.
+
 Show the rendered body. It is paste-ready for the release: each claim carries its sources in an
 HTML comment, which GitHub does not display. The confirmed technical review is not changed; a
 disagreement with a review item goes to the engineer through `/data-request:analyse --update`.

@@ -502,7 +502,8 @@ case "$rel" in
     [ -n "$checker" ] || decide deny "SQL Review guard cannot find sqlreview.sh, so it cannot find release.sh next to it. Reinstall data-request@rdl-agent-extensions before writing $rel."
     command -v jq >/dev/null 2>&1 || decide deny "Release records are validated with jq, which is not installed. Install jq (>= 1.6) before writing $rel."
     content="$(field .tool_input.content)"
-    out="$(printf '%s' "$content" | bash "$(dirname "$checker")/release.sh" check --stdin 2>&1)" ||
+    # The check compares each cited review revision with the current records of this record's own project (#589).
+    out="$(printf '%s' "$content" | SQLREVIEW_ROOT="${abs%/.sqlreview/*}" bash "$(dirname "$checker")/release.sh" check --stdin 2>&1)" ||
       decide deny "$rel rejected by release.sh check: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//'). Put each claim to the analyst via AskUserQuestion and record decided_by and decided_at only from an answered question; keep status draft while any claim is pending or any question is open."
     expected_tag="${rel#releases/}"; expected_tag="${expected_tag%/*}"
     printf '%s' "$content" | jq -e --arg t "$expected_tag" '.tag == $t' >/dev/null ||
