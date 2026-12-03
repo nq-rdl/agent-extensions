@@ -180,8 +180,9 @@ and bot logins are refused. The ``by`` rule refuses known agent logins only, so 
 the ``source`` comment and confirms its author, as for a waiver. One run and fingerprint have at most one
 acceptance. A key line that starts with a package name is a pin, also in a dotted
 form such as ``query-builder.rev``. A manifest that names a pinned package in another pin form is compared as
-a whole file. These forms are a dependency table header or dotted key with the name as a whole part, and a quoted PEP 508
-string where the name is followed by a specifier or marker. Any edit to that manifest holds
+a whole file. These forms are a dependency table header or dotted key with the name as a whole part, a name used as a
+key inside an inline table, and a PEP 508 string where the name is followed by a specifier or marker, also in a
+triple-quoted string. Any edit to that manifest holds
 the release, and the acceptance path applies. A bare quoted name in a task, a list of extras or a task table
 header is not a pin. The command reads
 acceptances only from the ledger committed at the head. A CI waiver in ``gate_waivers`` never
