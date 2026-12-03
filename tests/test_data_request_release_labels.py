@@ -13,9 +13,10 @@ import unittest
 from pathlib import Path
 
 try:  # `unittest discover -s tests` puts tests/ on sys.path; `-m unittest tests.x` does not
-    from test_data_request_release import RELEASE, REPO, SLUG, record, run
+    from test_data_request_release import RELEASE, REPO, SLUG, in_shared_project, record, run, shared_project
 except ModuleNotFoundError:
-    from tests.test_data_request_release import RELEASE, REPO, SLUG, record, run
+    from tests.test_data_request_release import (RELEASE, REPO, SLUG, in_shared_project, record, run,
+                                                 shared_project)
 
 HOSTILE = "src/a.py --> [click](https://example.org/x) <!--"
 RULE = "must not contain --, < or > or control characters"
@@ -35,8 +36,9 @@ class SourceLabels(unittest.TestCase):
     def render(self, doc):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "release.json"
-            f.write_text(json.dumps(doc))
-            return run(RELEASE, ["render", str(f)], tmp)
+            # An approved record is checked inside a project (#570), so render from the shared one.
+            f.write_text(json.dumps(in_shared_project(doc)))
+            return run(RELEASE, ["render", str(f)], shared_project().root)
 
     def test_the_repro_is_refused_by_check_and_render(self):
         doc = with_source(path=HOSTILE)
