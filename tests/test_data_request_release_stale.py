@@ -444,3 +444,71 @@ class SkillContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class RevisionScanCost(unittest.TestCase):
+    """The revision map reads only the reviews that the record cites (#589).
+
+    The guard hook has a 10 second timeout, and a timed-out hook lets the write proceed. A scan that starts
+    several processes for every committed review would run past it, so the test counts processes instead of time.
+    """
+
+    OTHERS = 200
+    MAX_CALLS = 25
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.p = Project(self._tmp.name)
+        for n in range(self.OTHERS):
+            self.p.write(f".sqlreview/reviews/sql__v1__other{n:03d}/review.json", json.dumps({"revision": 1}))
+            self.p.write(f".sqlreview/reviews/sql__v1__other{n:03d}/scope.json", json.dumps({"revision": 1}))
+        self.p.commit("many reviews")
+        self.head = git(self.p.root, "rev-parse", "HEAD")
+        self.counter = Path(self._tmp.name).parent / f"{Path(self._tmp.name).name}-calls.txt"
+        self.addCleanup(lambda: self.counter.unlink() if self.counter.exists() else None)
+
+    def wrappers(self):
+        bindir = Path(self._tmp.name).parent / f"{Path(self._tmp.name).name}-bin"
+        bindir.mkdir()
+        self.addCleanup(shutil.rmtree, bindir, True)
+        for name in ("git", "jq"):
+            real = shutil.which(name)
+            fake = bindir / name
+            fake.write_text(f'#!/bin/sh\necho {name} >> "{self.counter}"\nexec "{real}" "$@"\n')
+            fake.chmod(0o755)
+        return {"PATH": f"{bindir}:{os.environ['PATH']}"}
+
+    def counted_check(self, doc):
+        self.p.write(RECORD, json.dumps(doc))
+        r = run(RELEASE, ["check", RECORD], self.p.root, env=self.wrappers())
+        calls = self.counter.read_text().split() if self.counter.exists() else []
+        return r, len(calls)
+
+    def test_an_approved_record_reads_only_the_cited_reviews(self):
+        r, calls = self.counted_check(record(commit=self.head))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(calls, self.MAX_CALLS, f"{calls} git and jq calls")
+
+    def test_a_stale_approved_record_is_still_refused_with_many_reviews(self):
+        path = self.p.root / ".sqlreview/reviews" / SLUG / "review.json"
+        doc = json.loads(path.read_text())
+        doc["revision"] = 3
+        path.write_text(json.dumps(doc))
+        self.p.commit("review revision 3")
+        head = git(self.p.root, "rev-parse", "HEAD")
+        r, calls = self.counted_check(record(commit=head))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn(f"approved: C1: review {SLUG} revision 2 is older than the current revision 3", r.stdout)
+        self.assertLess(calls, self.MAX_CALLS, f"{calls} git and jq calls")
+
+    def test_a_draft_reads_only_the_cited_reviews(self):
+        path = self.p.root / ".sqlreview/reviews" / SLUG / "review.json"
+        doc = json.loads(path.read_text())
+        doc["revision"] = 3
+        path.write_text(json.dumps(doc))
+        r, calls = self.counted_check(record(status="draft"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"held: C1: review {SLUG} revision 2 is older than the current revision 3", r.stderr)
+        self.assertLess(calls, self.MAX_CALLS, f"{calls} git and jq calls")

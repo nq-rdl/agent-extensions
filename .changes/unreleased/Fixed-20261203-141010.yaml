@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: the release check reads only the cited reviews, so the guard hook stays inside its timeout (#589)'
+time: 2026-12-03T14:10:10Z

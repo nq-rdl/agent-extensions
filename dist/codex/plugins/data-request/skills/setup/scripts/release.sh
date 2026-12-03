@@ -325,7 +325,7 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
   return 4
 }
 
-# The current revision of every review and scope, as {review: {slug: n}, scope: {slug: n}}. A file that is not a plain
+# The current revision of every review and scope that a claim cites, as {review: {slug: n}, scope: {slug: n}}. A file that is not a plain
 # file with a whole-number revision gets the value "unreadable". For an approved record the reviews are read from git at
 # the record's own commit, so a published record stays valid after a later revision. A draft reads the working tree,
 # the newest records. $1 is the record file. $2 "quiet" prints no note. Prints null with a note outside a project
@@ -333,7 +333,7 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
 # clone (there is no fallback to the working tree, which could fail a valid historical record), and status 4 when
 # it is not an ancestor of HEAD (and not HEAD itself).
 rl_current_revisions() {
-  local root commit="" crc=0 out='{"review":{},"scope":{},"at_commit":false}' quiet="${2:-}"
+  local root commit="" crc=0 out='{"review":{},"scope":{},"at_commit":false}' quiet="${2:-}" pairs
   root="$(sr_find_root 2>/dev/null)" || {
     [ "$quiet" = quiet ] || printf 'note: not in a .sqlreview project, so claim revisions are not compared\n' >&2
     printf 'null'; return 0
@@ -348,18 +348,34 @@ rl_current_revisions() {
     # Status 1 means not an ancestor. Other statuses (no HEAD yet) say nothing useful.
     [ "$crc" -ne 1 ] || { printf 'null'; return 4; }
   fi
-  if [ -n "$commit" ]; then out="$(rl_revisions_at_commit "$root" "$commit" "$out")" || { printf 'null'; return 1; }
-  else out="$(rl_revisions_in_tree "$root" "$out")" || { printf 'null'; return 1; }
+  pairs="$(rl_cited_pairs "$1")"
+  if [ -n "$commit" ]; then out="$(rl_revisions_at_commit "$root" "$commit" "$out" "$pairs")" || { printf 'null'; return 1; }
+  else out="$(rl_revisions_in_tree "$root" "$out" "$pairs")" || { printf 'null'; return 1; }
   fi
   printf '%s' "$out"
 }
 
-# <map> <kind> <slug> <revision or "unreadable"> -> the map with one more entry. Fails when jq fails.
-rl_revisions_add() {
-  case "$4" in
-    unreadable) printf '%s' "$1" | jq -c --arg k "$2" --arg s "$3" '.[$k][$s] = "unreadable"' ;;
-    *) printf '%s' "$1" | jq -c --arg k "$2" --arg s "$3" --argjson r "$4" '.[$k][$s] = $r' ;;
-  esac
+# $1 is the record file. Prints each review or scope that a claim cites, as "kind<TAB>slug" lines without repeats.
+# The map holds only these, because the checks look up nothing else, so a project with many reviews costs the same
+# as one with few (#589). A slug that fails the safe-slug rule never matches a record directory, so it is left out.
+rl_cited_pairs() {
+  local kind slug tab
+  tab="$(printf '\t')"
+  jq -r '[.claims? | arrays | .[] | objects | .sources? | arrays | .[] | objects
+          | select(.kind == "review" or .kind == "scope") | select(.slug | type == "string")
+          | [.kind, .slug]] | unique | .[] | @tsv' "$1" 2>/dev/null |
+    while IFS="$tab" read -r kind slug; do
+      case "$slug" in ""|.|..|*[!A-Za-z0-9_%.-]*) continue ;; esac
+      printf '%s\t%s\n' "$kind" "$slug"
+    done
+}
+
+# <map> then stdin lines "kind<TAB>slug<TAB>revision or unreadable" -> the map with those entries, from one jq process.
+# Fails when jq fails.
+rl_revisions_merge() {
+  jq -nRc --argjson m "$1" '
+    reduce (inputs | split("\t")) as $l ($m;
+      .[$l[0]][$l[1]] = (if $l[2] == "unreadable" then "unreadable" else ($l[2] | tonumber) end))'
 }
 
 # stdin: a JSON document. Prints its revision when that is a whole number, else "unreadable".
@@ -369,39 +385,43 @@ rl_whole_revision() {
   case "$rev" in ""|*[!0-9]*) printf 'unreadable' ;; *) printf '%s' "$rev" ;; esac
 }
 
-rl_revisions_in_tree() { # <root> <map>
-  local root="$1" out="$2" d f slug kind rev
-  for d in "$root/$SR_DIR"/reviews/*/; do
-    [ -d "$d" ] || continue
-    slug="${d%/}"; slug="${slug##*/}"
-    for kind in review scope; do
-      f="$d$kind.json"
-      [ -e "$f" ] || [ -L "$f" ] || continue
-      if [ -f "$f" ] && [ ! -L "$f" ]; then rev="$(rl_whole_revision < "$f")"; else rev=unreadable; fi
-      out="$(rl_revisions_add "$out" "$kind" "$slug" "$rev")" || return 1
-    done
-  done
-  printf '%s' "$out"
+rl_revisions_in_tree() { # <root> <map> <cited pairs>
+  local root="$1" out="$2" pairs="$3" f slug kind rev tab lines=""
+  tab="$(printf '\t')"
+  while IFS="$tab" read -r kind slug; do
+    [ -n "$kind" ] || continue
+    f="$root/$SR_DIR/reviews/$slug/$kind.json"
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    if [ -f "$f" ] && [ ! -L "$f" ]; then rev="$(rl_whole_revision < "$f")"; else rev=unreadable; fi
+    lines="$lines$kind$tab$slug$tab$rev
+"
+  done <<EOF
+$pairs
+EOF
+  printf '%s' "$lines" | rl_revisions_merge "$out"
 }
 
-rl_revisions_at_commit() { # <root> <commit> <map>
-  local root="$1" commit="$2" out="$3" listing meta path rel slug kind mode rev tab
+rl_revisions_at_commit() { # <root> <commit> <map> <cited pairs>
+  local root="$1" commit="$2" out="$3" pairs="$4" listing meta path rel slug kind mode rev tab nl lines=""
   tab="$(printf '\t')"
+  nl="
+"
   listing="$(git -C "$root" ls-tree -r "$commit" -- "$SR_DIR/reviews" 2>/dev/null)" || return 1
   while IFS="$tab" read -r meta path; do
     case "$path" in "$SR_DIR"/reviews/*/review.json|"$SR_DIR"/reviews/*/scope.json) ;; *) continue ;; esac
     rel="${path#"$SR_DIR"/reviews/}"; slug="${rel%/*}"; kind="${rel##*/}"; kind="${kind%.json}"
     case "$slug" in */*|"") continue ;; esac
+    case "$nl$pairs$nl" in *"$nl$kind$tab$slug$nl"*) ;; *) continue ;; esac
     mode="${meta%% *}"
     case "$mode" in
       100644|100755) rev="$(git -C "$root" show "$commit:./$path" 2>/dev/null | rl_whole_revision)" ;;
       *) rev=unreadable ;;
     esac
-    out="$(rl_revisions_add "$out" "$kind" "$slug" "$rev")" || return 1
+    lines="$lines$kind$tab$slug$tab$rev$nl"
   done <<EOF
 $listing
 EOF
-  printf '%s' "$out"
+  printf '%s' "$lines" | rl_revisions_merge "$out"
 }
 
 # Validate a record read from $1 (a file) and print its violations; returns 4 when any. A claim that cites another
