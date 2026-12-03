@@ -1,0 +1,3 @@
+kind: Fixed
+body: status ignores a legacy hand-off with an unreadable date, or on the recorded day of a revision above 1
+time: 2026-12-03T17:01:00Z
