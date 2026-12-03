@@ -67,7 +67,8 @@
 #                            commit}, run_in_head, status, changes: [{kind, path, from, to}], environment_sha256,
 #                            acceptance, hold}. The acceptance is read only from the ledger entry of TICKET. Without
 #                            --ticket it is read only when the ledger has exactly one entry.
-#                            kind: runtime_ref or framework_ref (.copier-answers.yml),
+#                            kind: runtime_ref or framework_ref (.copier-answers.yml), answers_unparsed (a value of one of
+#                            them that the single-line rule cannot read: the blob id of the file),
 #                            runtime_pin or framework_pin (the rdl-extract or query-builder line of pyproject.toml
 #                            or pixi.toml), pin_unparsed (a manifest that names rdl-extract or query-builder in a
 #                            form that the single-line rule cannot read, such as a split or dotted table or a
@@ -789,13 +790,26 @@ split("\n") | map(select(test("^[[:space:]]*#") | not) | clean | select(length >
 | [$l[] | select(key("rdl-extract"))] as $r | [$l[] | select(key("query-builder"))] as $q
 | {runtime: ($r | joined), framework: ($q | joined),
    unparsed: ([$l[] | select(names and ((key("rdl-extract") or key("query-builder")) | not))] | length > 0)}'
+# The text of .copier-answers.yml on stdin to the value of the top-level key $k, as PyYAML reads it: the last line
+# wins. A value that starts with a block, anchor, alias, tag, flow or other marker is true, which no string value can be. An empty
+# value is null.
+RL_ANSWER_JQ='
+split("\n") | map(select(startswith($k + ":"))) | if length == 0 then null else
+  (.[-1] | .[($k | length + 1):] | sub("^[[:space:]]+"; "")) as $v
+  | if ($v | test("^[|>&*!\\[{]")) then true
+    else ($v | sub("[[:space:]]+#[^\"\u0027]*$"; "") | sub("[[:space:]]+$"; "") | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
+            | if length > 0 then . else null end) end end'
 rl_env_at() { # <commit>
-  local c="$1" answers="" rt=null fw=null f pins='{}' line pin rp fp up lock=null
+  local c="$1" answers="" au=null rt=null fw=null f pins='{}' line pin rp fp up lock=null
   if answers="$(git -C "$SR_ROOT" show "$c:./.copier-answers.yml" 2>/dev/null)"; then
-    rt="$(printf '%s\n' "$answers" | sed -n 's/^runtime_ref:[[:space:]]*//p' | head -n 1 | jq -Rc 'sub("[[:space:]]+$"; "") | sub("^[\"'"'"']"; "") | sub("[\"'"'"']$"; "") | select(length > 0)')"
-    fw="$(printf '%s\n' "$answers" | sed -n 's/^framework_ref:[[:space:]]*//p' | head -n 1 | jq -Rc 'sub("[[:space:]]+$"; "") | sub("^[\"'"'"']"; "") | sub("[\"'"'"']$"; "") | select(length > 0)')"
-    [ -n "$rt" ] || rt=null
-    [ -n "$fw" ] || fw=null
+    rt="$(printf '%s\n' "$answers" | jq -Rsc --arg k runtime_ref "$RL_ANSWER_JQ")" || return 2
+    fw="$(printf '%s\n' "$answers" | jq -Rsc --arg k framework_ref "$RL_ANSWER_JQ")" || return 2
+    # A value form that the single-line rule cannot read fails closed: the blob id of the file stands in.
+    if [ "$rt" = true ] || [ "$fw" = true ]; then
+      au="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$c:./.copier-answers.yml" 2>/dev/null)" && au="\"$au\"" || return 2
+      [ "$rt" != true ] || rt=null
+      [ "$fw" != true ] || fw=null
+    fi
   fi
   for f in pyproject.toml pixi.toml; do
     rp=null fp=null up=null
@@ -813,8 +827,8 @@ rl_env_at() { # <commit>
       '.[$f] = {runtime: $r, framework: $q, unparsed: $u}')" || return 2
   done
   lock="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$c:./pixi.lock" 2>/dev/null)" && lock="\"$lock\"" || lock=null
-  jq -nc --argjson rt "$rt" --argjson fw "$fw" --argjson pins "$pins" --argjson lock "$lock" \
-    '{runtime_ref: $rt, framework_ref: $fw, pins: $pins, lock: $lock}'
+  jq -nc --argjson rt "$rt" --argjson fw "$fw" --argjson au "$au" --argjson pins "$pins" --argjson lock "$lock" \
+    '{runtime_ref: $rt, framework_ref: $fw, answers_unparsed: $au, pins: $pins, lock: $lock}'
 }
 
 cmd_environment() {
@@ -869,10 +883,11 @@ cmd_environment() {
   doc="$(jq -n --argjson r "$r" --argjson h "$h" --arg run_ref "$run_ref" --arg run "$run" --arg head_ref "$head_ref" \
     --arg head "$head" --argjson inhead "$inhead" --arg fp "$fp" --argjson acc "${acc:-null}" '
     def change($kind; $path; $a; $b): if $a == $b then empty else {kind: $kind, path: $path, from: $a, to: $b} end;
-    def empty_env: .runtime_ref == null and .framework_ref == null and .lock == null
+    def empty_env: .runtime_ref == null and .framework_ref == null and .answers_unparsed == null and .lock == null
       and all(.pins[]; .runtime == null and .framework == null and .unparsed == null);
     [change("runtime_ref"; ".copier-answers.yml"; $r.runtime_ref; $h.runtime_ref),
      change("framework_ref"; ".copier-answers.yml"; $r.framework_ref; $h.framework_ref),
+     change("answers_unparsed"; ".copier-answers.yml"; $r.answers_unparsed; $h.answers_unparsed),
      (("pyproject.toml", "pixi.toml") as $f
       | change("runtime_pin"; $f; $r.pins[$f].runtime; $h.pins[$f].runtime),
         change("framework_pin"; $f; $r.pins[$f].framework; $h.pins[$f].framework),

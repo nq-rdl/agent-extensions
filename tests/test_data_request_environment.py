@@ -408,6 +408,61 @@ class UnparsedPins(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["status"], "not-pinned")
 
 
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class AnswersForms(unittest.TestCase):
+    """.copier-answers.yml is read as PyYAML reads it: the last duplicate wins, and a value form that the
+    single-line rule cannot read fails closed."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.c = Child(self._tmp.name, pinned=False)
+
+    def answers(self, text):
+        self.c.write(".copier-answers.yml", text)
+        self.c.commit("answers")
+
+    def verdict(self, code):
+        r = self.c.environment()
+        self.assertEqual(r.returncode, code, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_the_last_duplicate_key_is_the_value(self):
+        self.answers("runtime_ref: v1\nproject_slug: x\nruntime_ref: v2\n")
+        self.c.run_commit = self.c.head()
+        self.answers("runtime_ref: v0\nproject_slug: x\nruntime_ref: v2\n")
+        self.assertEqual(self.verdict(0)["status"], "unchanged")
+        self.answers("runtime_ref: v0\nproject_slug: x\nruntime_ref: v3\n")
+        doc = self.verdict(12)
+        change = next(ch for ch in doc["changes"] if ch["kind"] == "runtime_ref")
+        self.assertEqual((change["from"], change["to"]), ("v2", "v3"))
+
+    def test_an_unreadable_value_form_holds_when_the_file_changes(self):
+        for form in ("|\n  {rev}", ">\n  {rev}", "&pin {rev}", "*pin{rev}", "[{rev}]", "{{tag: {rev}}}"):
+            for key in ("runtime_ref", "framework_ref"):
+                with self.subTest(form=form, key=key):
+                    self.answers("{}: {}\n".format(key, form.format(rev="v1")))
+                    self.c.run_commit = self.c.head()
+                    self.answers("{}: {}\n".format(key, form.format(rev="v9")))
+                    doc = self.verdict(12)
+                    self.assertEqual([(ch["kind"], ch["path"]) for ch in doc["changes"]],
+                                     [("answers_unparsed", ".copier-answers.yml")])
+
+    def test_a_plain_value_that_reads_unparsed_is_a_value(self):
+        self.answers("runtime_ref: unparsed\n")
+        self.c.run_commit = self.c.head()
+        self.answers("runtime_ref: v2\n")
+        doc = self.verdict(12)
+        self.assertEqual([ch["kind"] for ch in doc["changes"]], ["runtime_ref"])
+
+    def test_an_unreadable_value_form_does_not_hold_while_the_file_is_unchanged(self):
+        self.answers("runtime_ref: |\n  v1\n")
+        self.c.run_commit = self.c.head()
+        self.c.write("README.md", "docs\n")
+        self.c.commit("docs")
+        self.assertEqual(self.verdict(0)["status"], "unchanged")
+
+
 OTHER_TICKET = "example-org/service-desk#90211"
 
 
