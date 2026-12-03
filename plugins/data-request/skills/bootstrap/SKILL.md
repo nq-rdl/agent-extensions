@@ -347,7 +347,7 @@ Keep build progress distinct from an unpublished scope draft.
 3. **Outputs** — each output column (or the grain plus columns) and what one row means. Where
    the extract has more than one output, name each output with its delivery kind (sheet, file or
    internal). Tell the engineer that the runbook, the data dictionary and the UAT checklist must
-   list the same outputs with the same delivery kind before the hand-off.
+   list the same outputs with the same delivery kind before the hand-off. The hand-off check reads only marked outputs, so every delivered output needs a `-- @extract:` marker, also for a single output.
 4. **Candidate assumptions** — every point where the request leaves more than one reasonable
    reading; propose the decision and its rationale. Exclude imported house/intake confirmations.
    Offer the remaining items in batches of at most four per

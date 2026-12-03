@@ -81,7 +81,7 @@ history line that records the rename may keep the old name. An SQL change withou
 report it as a blocker. A change that adds, removes or renames an output, or changes its
 delivery kind, also changes the data dictionary. Run
 `bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/release.sh" outputs --runbook <runbook> --dictionary <data dictionary> --uat <UAT checklist>`
-and report each `coverage stop:` line as a blocker. If the repository has no runbook or UAT checklist, say so. Do not
+and report each `coverage stop:` line as a blocker. A missing document is a coverage stop that blocks the hand-off, so report a missing runbook, data dictionary or UAT checklist as a blocker. Do not
 add an `AMD-` entry to `specs/amendments.md`, which records changes to released extracts;
 put the decision and its reason in the pull request.
 
