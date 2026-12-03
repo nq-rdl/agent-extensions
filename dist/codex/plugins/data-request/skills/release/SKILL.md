@@ -145,8 +145,9 @@ An evidence item with `not_implemented: true` is not implemented by this SQL. Sa
 
 Then read the CI waivers of the hand-off (#570). Set `TICKET` to the ticket of the request's ledger entry. Run
 `bash "$S/sqlreview.sh" ledger get "$TICKET"`. The hand-off head is `handoff.head_sha` of that entry. If the entry has
-no `handoff`, there is no hand-off head, so no waiver applies. Leave `ci_waivers` out of the record and tell the
-analyst that the hand-off record is missing. Then run:
+no `handoff` and no `gate_waivers`, no waiver applies. Leave `ci_waivers` out of the record and tell the
+analyst that the hand-off record is missing. If the entry has `gate_waivers` and no `handoff`, stop. The check
+refuses that entry for an approved record, so the engineer must record the hand-off first. Then run:
 
 ```bash
 bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row per waiver: waived or lapsed
@@ -164,6 +165,12 @@ ledger at the hand-off head, and every waiver of the hand-off head must be named
 record as `ticket`. The check then compares only with that entry. A ticket that is not in the ledger fails the check
 when the record names a waiver or the ledger holds any waiver. An approved record whose hand-off waived a check must
 name it in `ci_waivers`. This rule also applies to an existing record that is written or checked again.
+
+The check also fails closed when it cannot compare. It refuses an entry that holds `gate_waivers` when its
+`handoff.head_sha` is not a full 40-character lowercase commit. It refuses an approved record that has a commit when no
+project is found for the record. It refuses the record when it cannot create a temporary file. A record path that
+passes through a symlink is resolved to its physical path before the project is found. Run `--stdin` from inside the
+project.
 
 The check never reads the working-tree ledger. If the record commit is not in the clone, the check fails. Fetch the
 commit, or run `git fetch --unshallow`, and check again. A ledger at the record commit that is not valid also fails the

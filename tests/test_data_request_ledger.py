@@ -129,6 +129,22 @@ class Ledger(unittest.TestCase):
         self.run_helper('set', TICKET, str(self.draft), ok=False)
         self.assertEqual(self.dest.read_bytes(), before)
 
+    def test_a_handoff_head_must_be_a_full_commit_only_when_the_entry_holds_waivers(self):
+        waiver = {'gate': 'ci', 'check': 'Unit tests', 'head_sha': 'b' * 40, 'issue': TICKET, 'by': 'engineer-handle',
+                  'at': '2026-09-29', 'reason': 'Known failure',
+                  'source': 'https://github.com/rdl-service-desk/service-desk/pull/3#issuecomment-123'}
+        handoff = {'pr': 'rdl-service-desk/service-desk#3', 'head_sha': 'b' * 7, 'reviewer': 'analyst-handle',
+                   'board_state': 'In review', 'date': '2026-09-29'}
+        # Without waivers a short head stays valid, so a ledger saved before this rule is still readable.
+        self.save(dict(entry(), handoff=handoff, gate_waivers=[]))
+        self.save(dict(entry(), handoff=handoff))
+        before = self.dest.read_bytes()
+        for head in ('b' * 7, 'B' * 40, 'b' * 40 + ' '):
+            with self.subTest(head=head):
+                self.save(dict(entry(), handoff=dict(handoff, head_sha=head), gate_waivers=[waiver]), ok=False)
+                self.assertEqual(self.dest.read_bytes(), before)
+        self.save(dict(entry(), handoff=dict(handoff, head_sha='b' * 40), gate_waivers=[waiver]))
+
     def test_duplicate_and_invalid_store_fail_visibly(self):
         self.save()
         doc = json.loads(self.dest.read_text()); doc['entries'].append(copy.deepcopy(doc['entries'][0]))
@@ -325,6 +341,7 @@ class Ledger(unittest.TestCase):
         # Placeholders stand for values the agent fills in; substitute synthetic ones.
         example = block.group(1).replace("'<64 lowercase hex characters>'", "'" + 'a' * 64 + "'")
         example = example.replace('<owner>/<repo>', 'example-org/example-request')
+        example = example.replace("'<40 lowercase hex characters>'", "'" + 'b' * 40 + "'")
         doc = yaml.safe_load(example)
         self.assertNotIn('sql', doc['evidence_revision'], 'the scaffold sweep refuses a field named sql')
         self.assertIn('sql_commit', doc['evidence_revision'])

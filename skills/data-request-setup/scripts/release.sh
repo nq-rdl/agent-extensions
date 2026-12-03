@@ -228,16 +228,24 @@ def ci_ledger_errors($ledger):
      | if $t != null then map(select(.ticket == $t))
        elif length <= 1 then .
        else null end) as $entries
+  | ([$ledger.entries[] | select((.gate_waivers // []) | length > 0)
+      | select((.handoff | type) != "object" or ((.handoff.head_sha | type == "string" and test("\\A[0-9a-f]{40}\\z")) | not))]
+     | length > 0) as $badany
   | if $entries == null then
-      (if ($cw | length) > 0 or $held then "approved: the ledger has several entries, so the record needs ticket" else empty end)
+      (if ($cw | length) > 0 or $held or $badany then "approved: the ledger has several entries, so the record needs ticket" else empty end)
     elif $t != null and ($entries | length) == 0 then
       (if ($cw | length) > 0 or $anywaiver then "approved: the record ticket is not in the ledger" else empty end)
     else
-      ([$entries[] | (.gate_waivers // [])[] | ci_ident]) as $any
+      ([$entries[] | select((.gate_waivers // []) | length > 0)
+        | if (.handoff | type) != "object" then "approved: the ledger entry holds gate_waivers without a hand-off"
+          elif (.handoff.head_sha | type == "string" and test("\\A[0-9a-f]{40}\\z")) then empty
+          else "approved: the hand-off head is not a full commit, so ci_waivers cannot be checked" end]) as $bad
+      | ([$entries[] | (.gate_waivers // [])[] | ci_ident]) as $any
       | ([$entries[] | select(.handoff | type == "object") | .handoff.head_sha as $h
           | (.gate_waivers // [])[] | select(.head_sha == $h) | ci_ident]) as $known
       | ([$cw[] | select(type == "object") | ci_ident]) as $named
-      | ($cw | to_entries[] | select(.value | type == "object")
+      | if ($bad | length) > 0 then $bad[] else
+        ($cw | to_entries[] | select(.value | type == "object")
          | select(.value | ci_ident as $x | any($known[]; . == $x) | not)
          | if (.value | ci_ident as $x | any($any[]; . == $x))
            then "approved: ci_waivers[\(.key)]: not a waiver at the hand-off head"
@@ -245,6 +253,7 @@ def ci_ledger_errors($ledger):
         ($known[] | select(. as $x | any($named[]; . == $x) | not)
          | (if .check | test("[[:cntrl:]]") then "a check" else "check \(.check)" end) as $c
          | "approved: the hand-off waived \($c), and ci_waivers does not name it")
+        end
     end;
 def ticket_errors:
   if has("ticket") | not then empty
@@ -330,8 +339,18 @@ rl_itemised_without_table() { # <record file>; prints the violation, returns 4 w
 # The project root of a record at <root>/.sqlreview/releases/<tag>/release.json, so a check run from another
 # directory still reads the ledger of the project that holds the record. Prints nothing for any other path.
 rl_record_root() { # <record file>
-  local abs root tagpart
-  abs="$(sr_abspath "$1")" || return 1
+  local f dir base link abs root tagpart n=0
+  f="$1"
+  # Follow a symlinked record file, then resolve the directory physically, so a path reached through a link maps to its project.
+  while [ -L "$f" ] && [ "$n" -lt 20 ]; do
+    link="$(readlink "$f")" || return 1
+    case "$link" in /*) f="$link" ;; *) f="$(dirname -- "$f")/$link" ;; esac
+    n=$((n + 1))
+  done
+  [ "$n" -lt 20 ] || return 1
+  dir="$(cd -P -- "$(dirname -- "$f")" 2>/dev/null && pwd -P)" || return 1
+  base="$(basename -- "$f")"
+  abs="$dir/$base"
   root="${abs%/.sqlreview/releases/*/release.json}"
   [ "$root" != "$abs" ] && [ -d "$root/.sqlreview" ] || return 1
   tagpart="${abs#"$root"/.sqlreview/releases/}"; tagpart="${tagpart%/release.json}"
@@ -344,30 +363,36 @@ rl_record_root() { # <record file>
 # hand-off head is named (#570). The project is the one that holds the record path, else the one found from
 # the current directory. The ledger is the one at the record commit. When that commit is not in this clone,
 # the check fails and says to fetch it: the working-tree ledger is never a substitute. A ledger at the commit
-# that is not valid also fails. Prints the violations and returns 4 when found. Outside a project, or without
-# git, only the shape rules run, and a note says that the waivers were not compared.
+# that is not valid also fails. Prints the violations and returns 4 when found. An approved record with a commit
+# also fails when no project or no git is found, because the waivers cannot be compared. The record path is
+# resolved physically first, so a path reached through a symlink still maps to its project.
 rl_ledger_waivers() { # <record file>
   local commit root status led out n rc resolved
   n="$(jq -r 'select(type == "object") | (.ci_waivers | if type == "array" then length else 0 end)' "$1" 2>/dev/null)"
   status="$(jq -r 'select(type == "object") | .status | strings' "$1" 2>/dev/null)"
   [ "$status" = draft ] && return 0
   commit="$(jq -r 'select(type == "object" and .status == "approved") | .commit | strings' "$1" 2>/dev/null)"
-  root=""
-  case "$commit" in ""|*[!0-9a-f]*) ;; *)
-    if command -v git >/dev/null 2>&1 && { root="$(rl_record_root "$1")" || root="$(sr_find_root)"; }; then
-      if resolved="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)"; then
-        commit="$resolved"
-      else
-        printf 'approved: the record commit is not in this clone, so ci_waivers cannot be checked. Fetch the commit or run git fetch --unshallow\n'
-        return 4
-      fi
-    else root=""; fi ;;
-  esac
-  if [ -z "$root" ]; then
+  case "$commit" in ""|*[!0-9a-f]*)
+    # No usable commit: the shape rules report it, and there is no commit to read the ledger at.
     [ "${n:-0}" -gt 0 ] && printf 'note: ci_waivers were not compared with the ledger\n' >&2
-    return 0
+    return 0 ;;
+  esac
+  if ! command -v git >/dev/null 2>&1; then
+    printf 'approved: git is not available, so ci_waivers cannot be checked\n'
+    return 4
   fi
-  led="$(mktemp)" || return 0
+  root="$(rl_record_root "$1")" || root="$(sr_find_root)" || root=""
+  if [ -z "$root" ]; then
+    printf 'approved: no project found for the record, so ci_waivers cannot be checked\n'
+    return 4
+  fi
+  if resolved="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)"; then
+    commit="$resolved"
+  else
+    printf 'approved: the record commit is not in this clone, so ci_waivers cannot be checked. Fetch the commit or run git fetch --unshallow\n'
+    return 4
+  fi
+  led="$(mktemp)" || { printf 'approved: ci_waivers cannot be checked: no temporary file\n'; return 4; }
   if ! git -C "$root" cat-file -e "$commit:./.sqlreview/ledger.json" 2>/dev/null; then
     # No ledger at the commit: there is nothing to compare, which is fine only when the record names no waiver.
     if [ "${n:-0}" -gt 0 ]; then out='approved: ci_waivers cannot be checked: no valid ledger at the record commit'

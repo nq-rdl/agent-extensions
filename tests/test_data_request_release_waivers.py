@@ -16,7 +16,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_data_request_release import REPO, RELEASE, Project, git, record, run, violations
+from test_data_request_release import (REPO, RELEASE, Project, git, in_shared_project, record, run,
+                                       shared_project, violations)
 
 WAIVER = {"check": "Unit tests", "head_sha": "b" * 40, "issue": "example-org/child-repo#7",
           "by": "engineer-login", "at": "2026-12-01",
@@ -37,8 +38,16 @@ class CiWaivers(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def test_a_valid_waiver_passes(self):
-        code, out = violations(record(ci_waivers=[WAIVER]))
-        self.assertEqual(code, 0, out)
+        # An approved record is compared with the ledger, so the project needs the waiver in its ledger.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Project(tmp)
+            waived = {**WAIVER, "gate": "ci", "reason": "Known failure"}
+            entry = ledger_entry([waived], ticket=WAIVER["issue"])
+            project.write(".sqlreview/ledger.json", json.dumps({"schemaVersion": 1, "entries": [entry]}))
+            project.commit("ledger")
+            doc = record(ci_waivers=[WAIVER], commit=git(project.root, "rev-parse", "HEAD"))
+            r = run(RELEASE, ["check", "--stdin"], project.root, stdin=json.dumps(doc))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_each_rule_is_named(self):
         cases = [({"by": "claude"}, "ci_waivers[0]: by must be a human login"),
@@ -63,8 +72,8 @@ class CiWaivers(unittest.TestCase):
     def test_render_keeps_waivers_out_of_the_researcher_body(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "release.json"
-            f.write_text(json.dumps(record(ci_waivers=[WAIVER])))
-            r = run(RELEASE, ["render", str(f)], tmp)
+            f.write_text(json.dumps(in_shared_project(record(ci_waivers=[WAIVER], status="draft"))))
+            r = run(RELEASE, ["render", str(f)], shared_project().root)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertNotIn("Unit tests", r.stdout)
             self.assertNotIn("issuecomment", r.stdout)
@@ -173,8 +182,47 @@ class LedgerCrossCheck(unittest.TestCase):
         code, out = self.check()
         self.assertEqual(code, 0, out)
 
-    def test_an_entry_without_a_handoff_asks_for_no_waiver(self):
+    def test_an_entry_with_waivers_and_no_handoff_is_refused(self):
         self.commit_ledger([ledger_entry([ledger_waiver()], handoff=False)])
+        for waivers in (None, [self.named()]):
+            with self.subTest(waivers=waivers):
+                code, out = self.check(waivers)
+                self.assertEqual(code, 4, out)
+                self.assertIn("approved: the ledger entry holds gate_waivers without a hand-off", out)
+
+    def test_an_entry_with_no_waivers_and_no_handoff_is_valid(self):
+        self.commit_ledger([ledger_entry([], handoff=False)])
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def with_head(self, head, waivers=None):
+        entry = ledger_entry(waivers if waivers is not None else [ledger_waiver()])
+        entry["handoff"]["head_sha"] = head
+        return entry
+
+    def test_a_handoff_head_that_is_not_a_full_commit_is_refused(self):
+        message = "approved: the hand-off head is not a full commit, so ci_waivers cannot be checked"
+        for head in (HEAD[:7], HEAD.upper(), HEAD + " ", HEAD + "\n", " " + HEAD):
+            with self.subTest(head=head):
+                self.commit_ledger([self.with_head(head, [ledger_waiver(head_sha=HEAD)])])
+                for waivers in (None, [self.named()]):
+                    code, out = self.check(waivers)
+                    self.assertEqual(code, 4, out)
+                    # The ledger check refuses the head first, so either message holds the line.
+                    self.assertTrue(message in out or "the ledger at the record commit is not valid" in out, out)
+
+    def test_a_short_head_in_one_of_several_entries_needs_a_ticket(self):
+        other = "example-org/child-repo#8"
+        entry = self.with_head(HEAD[:7], [ledger_waiver(head_sha=HEAD[:7])])
+        self.commit_ledger([entry, ledger_entry([], ticket=other)])
+        code, out = self.check()
+        self.assertEqual(code, 4, out)
+        self.assertTrue("so the record needs ticket" in out or "the ledger at the record commit is not valid" in out, out)
+
+    def test_a_short_head_without_waivers_is_not_an_error(self):
+        entry = ledger_entry([])
+        entry["handoff"]["head_sha"] = HEAD[:7]
+        self.commit_ledger([entry])
         code, out = self.check()
         self.assertEqual(code, 0, out)
 
@@ -337,14 +385,50 @@ class LedgerCrossCheck(unittest.TestCase):
         code, out = self.check(status="draft")
         self.assertEqual(code, 0, out)
 
-    def test_outside_a_project_the_shape_check_runs_and_a_note_is_printed(self):
+    def test_an_approved_record_outside_a_project_is_refused(self):
+        message = "approved: no project found for the record, so ci_waivers cannot be checked"
         with tempfile.TemporaryDirectory() as tmp:
-            for waivers, note in (([WAIVER], True), (None, False)):
+            for waivers in ([WAIVER], None):
                 with self.subTest(waivers=waivers):
                     doc = record(**({"ci_waivers": waivers} if waivers else {}))
                     r = run(RELEASE, ["check", "--stdin"], tmp, stdin=json.dumps(doc))
-                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                    self.assertEqual("note: ci_waivers were not compared with the ledger" in r.stderr, note, r.stderr)
+                    self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                    self.assertIn(message, r.stdout)
+
+    def test_a_draft_record_outside_a_project_is_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run(RELEASE, ["check", "--stdin"], tmp, stdin=json.dumps(record(status="draft")))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def record_file(self):
+        doc = record(commit=git(self.project.root, "rev-parse", "HEAD"))
+        target = self.project.root / ".sqlreview" / "releases" / "v1.0.0" / "release.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(doc))
+        return target
+
+    def test_a_record_reached_through_a_symlink_is_compared_with_its_project(self):
+        self.commit_ledger([ledger_entry([ledger_waiver()])])
+        target = self.record_file()
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        file_link = Path(elsewhere.name) / "file-link.json"
+        file_link.symlink_to(target)
+        dir_link = Path(elsewhere.name) / "dir-link"
+        dir_link.symlink_to(target.parent)
+        for path in (file_link, dir_link / "release.json"):
+            with self.subTest(path=path.name):
+                r = run(RELEASE, ["check", str(path)], "/")
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn("the hand-off waived check Unit tests, and ci_waivers does not name it", r.stdout)
+
+    def test_a_failing_temporary_file_fails_closed(self):
+        self.commit_ledger([ledger_entry([ledger_waiver()])])
+        target = self.record_file()
+        r = run(RELEASE, ["check", str(target)], self.project.root, env={"TMPDIR": "/nonexistent-dir-for-test"})
+        code, out = r.returncode, r.stdout + r.stderr
+        self.assertEqual(code, 4, out)
+        self.assertIn("approved: ci_waivers cannot be checked: no temporary file", out)
 
 
 @unittest.skipUnless(shutil.which("jq"), "the contract tests run release.sh and jq")
