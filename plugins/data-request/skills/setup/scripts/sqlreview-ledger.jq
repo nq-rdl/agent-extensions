@@ -35,6 +35,17 @@ def waiver:
   type == "object" and all(.[]; plain) and keys == ["at", "by", "check", "gate", "head_sha", "issue", "reason", "source"] and
   .gate == "ci" and (.check | nonempty) and (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and
   (.issue | ticket) and (.by | human) and (.at | nonempty) and (.source | comment_url) and (.reason | nonempty);
+# The reviews that a hand-off handed off (#600): each slug once, with its revision and the SHA-256 of the reviewed SQL.
+def handoff_reviews:
+  type == "array" and length > 0 and
+  all(.[]; type == "object" and keys == ["revision", "slug", "sql_sha256"] and (.slug | nonempty) and
+    (.revision | type == "number" and . >= 1 and . == floor) and (.sql_sha256 | type == "string" and test("^[0-9a-f]{64}$"))) and
+  length == (map(.slug) | unique | length);
+# One hand-off object: the live handoff and each item of handoff_history share these fields.
+def handoff_object:
+  type == "object" and (.pr | ticket) and (.head_sha | nonempty) and (.reviewer | identity) and
+  (.board_state | nonempty) and (.date | nonempty) and
+  (if has("reviews") then (.reviews | handoff_reviews) else true end);
 # One [field, passed] pair per rule, so a refusal can name the field and never the value.
 def entry_checks:
   . as $entry |
@@ -64,11 +75,11 @@ def entry_checks:
    ["next_action", (.next_action | nonempty)],
    ["verification", (.verification | type == "object" and (.status | IN("unverified", "partial", "verified")) and
      (.commands | strings) and (.at | nonempty))],
-   ["handoff", (if has("handoff") then (.handoff | type == "object" and (.pr | ticket) and
-     (.head_sha | nonempty) and
+   ["handoff", (if has("handoff") then (.handoff | handoff_object and
      # Waivers hold for one head, so an entry that holds any needs a full lowercase hand-off head commit.
      ((($entry.gate_waivers // []) | if type == "array" then length == 0 else true end) or
-      (.head_sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))) and (.reviewer | identity) and (.board_state | nonempty) and (.date | nonempty)) else true end)],
+      (.head_sha | type == "string" and test("\\A[0-9a-f]{40}\\z")))) else true end)],
+   ["handoff_history", (if has("handoff_history") then (.handoff_history | type == "array" and all(.[]; handoff_object)) else true end)],
    ["gate_waivers", (if has("gate_waivers") then (.gate_waivers | type == "array" and all(.[]; waiver) and
      length == (map([.gate, .check, .head_sha]) | unique | length)) else true end)]]
   end;

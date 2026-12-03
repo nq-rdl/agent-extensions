@@ -1,13 +1,10 @@
 ---
 name: intake
 license: CC-BY-4.0
-description: Interview the Data Analyst on the research decisions of a data request
-  — cohort and age limits, code-set edges, outcomes and windows, identifiers and presentation,
-  governance and the grain — then itemise the research criteria, fill answers.yaml,
-  write answers.intake.json (schema 2) and, on approval, render the data-analysis-scaffold
-  over a request-template repo with copier. Needs no .sqlreview/. Re-running walks
-  through what changed. Use before the engineer's $data-request:bootstrap, whenever
-  an analyst fills or revises answers.yaml.
+description: Interview the Data Analyst on a request's research decisions (cohort,
+  code sets, outcomes and windows, identifiers, governance, grain), fill answers.yaml,
+  write answers.intake.json (schema 2) and, on approval, render the scaffold with
+  copier. Use before $data-request:bootstrap.
 compatibility: answers.intake.json schemaVersion 1 or 2, validated by data-analysis-scaffold
   validate-answers or a generated child's scripts/validate_answers.py (sidecar checks
   from scaffold v0.5.1; schema 2 and validate-answers --fingerprints need a scaffold

@@ -1,13 +1,9 @@
 ---
 name: explain
 license: CC-BY-4.0
-description: 'Walk a Data Analyst through reviewed SQL, step by step, against its
-  review document, JSON and scope: each logic step with its lines, the assumptions
-  and limitations that govern it (by id), outputs and open questions — pausing for
-  the analyst at every step, then accept for release preparation, send back or amend
-  presentation. Produces no formal review report; a small state marker lets a later
-  run resume from what changed. Use after $data-request:analyse, when the analyst
-  receives SQL for review or wants to understand a change to it.'
+description: Walk a Data Analyst through reviewed SQL step by step against its review
+  and scope, pausing at each step, then accept it for release, send it back or amend
+  presentation. Use after $data-request:analyse, or when reviewed SQL changes.
 compatibility: .sqlreview schema 2 (schema 1 remains readable) (docs/specs/2026-09-15-sql-review-plugin-design.md);
   bash 3.2+, jq >= 1.6.
 metadata:

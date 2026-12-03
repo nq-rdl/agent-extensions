@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: one binding hand-off in any ledger entry for the same SQL path now counts, so a stale entry no longer blocks it'
+time: 2026-12-03T16:00:00.000000000Z
