@@ -143,6 +143,20 @@ do not silently update `answers.yaml` or convert engineer choices into analyst a
 
 An evidence item with `not_implemented: true` is not implemented by this SQL. Say so wherever the notes show it.
 
+Then read the CI waivers of the hand-off (#570). Set `TICKET` to the ticket of the request's ledger entry. Read
+the hand-off head from `bash "$S/sqlreview.sh" ledger get "$TICKET"` (`handoff.head_sha`). Then run:
+
+```bash
+bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row per waiver: waived or lapsed
+```
+
+A `waived` row is a red check that a human accepted at the hand-off head. Copy each one into the
+record as `ci_waivers` (check, head_sha, issue, by, at and source, from `ledger get`). A `lapsed` row
+names another head. It does not pass the release, so do not copy it. Name each waiver to the analyst
+with its check, `by`, date and source comment. A waiver does not accept a changed execution environment
+or missing output coverage. Those gates keep their own checks. The researcher-facing body does not show
+the waivers.
+
 A claim that needs a missing manifest, schema or validation result is a question, not a fact.
 Say which source is missing.
 
@@ -326,7 +340,9 @@ Write the whole record to `.sqlreview/releases/<tag>/release.json` (the guard va
                         "proposed_note": "…", "final_note": "…", "decision": "accepted",
                         "change": "changed", "previous_state": "not-applied",
                         "decided_by": "<analyst>", "decided_at": "<UTC ISO>"}],
-              "status": "complete", "held_reasons": []}}
+              "status": "complete", "held_reasons": []},
+ "ci_waivers": [{"check": "<check name>", "head_sha": "<hand-off head>", "issue": "<owner/repo#n>",
+                 "by": "<human login>", "at": "<date>", "source": "<waiver comment URL>"}]}
 ```
 
 `evidence` copies `slug`, `revision` and `applies` from `release.sh evidence`. `section` is
@@ -334,7 +350,7 @@ Write the whole record to `.sqlreview/releases/<tag>/release.json` (the guard va
 `reworded` (new `final`) or `rejected` (`final` is null). `status` is `approved` only when every
 claim is decided and every question is resolved, and the `criteria` table (the object `release.sh
 criteria` printed, with your row decisions) is `complete` (empty `held_reasons`) with no `pending` row. Copy
-`text`, `state` and `change` as printed.
+`text`, `state` and `change` as printed. `ci_waivers` is optional: leave it out when the hand-off waived no check.
 
 ```bash
 bash "$S/release.sh" check ".sqlreview/releases/<tag>/release.json"    # exit 4 → one violation per line

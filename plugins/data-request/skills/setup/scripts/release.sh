@@ -182,6 +182,34 @@ def question_errors:
     (if .resolution == null then empty
      elif (.resolution | str) and (.resolved_by | str) and (.resolved_at | str) then empty
      else "\($id): a resolution needs resolved_by and resolved_at" end);
+# CI waivers that the triage hand-off recorded in the ledger (gate_waivers, #570), copied into the record so the
+# release names who accepted a red check. The rules are those of the ledger waiver def, without gate and reason.
+# ci_human keeps the agent list of sqlreview-ledger.jq human: a test checks that the two lists are equal.
+def ci_human: type == "string" and test("\\S") and (contains("@") | not) and (test("\\[bot\\]$") | not) and
+  (ascii_downcase | IN("claude", "codex", "copilot", "github-actions", "agent") | not);
+def ci_waiver_errors:
+  if has("ci_waivers") | not then empty
+  elif (.ci_waivers | type) != "array" then "ci_waivers must be an array"
+  else
+    (.ci_waivers | to_entries[] | "ci_waivers[\(.key)]" as $w | .value
+     | if type != "object" then "\($w): every waiver must be an object"
+       elif keys != ["at", "by", "check", "head_sha", "issue", "source"] then
+         "\($w): keys must be at, by, check, head_sha, issue and source"
+       elif any(.[]; type != "string") then "\($w): every field must be a string"
+       elif any(.[]; test("[\\t\\r\\n]")) then "\($w): no field may hold a tab or a line break"
+       else
+         (if .check | test("\\S") then empty else "\($w): check is empty" end),
+         (if .at | test("\\S") then empty else "\($w): at is empty" end),
+         (if .head_sha | test("^[0-9a-f]{40}$") then empty else "\($w): head_sha must be a full commit hash" end),
+         (if .issue | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$") then empty
+          else "\($w): issue must be owner/repo#n" end),
+         (if .by | ci_human then empty else "\($w): by must be a human login, not an agent, a bot or an email" end),
+         (if .source | test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/[1-9][0-9]*#(issuecomment-[0-9]+|pullrequestreview-[0-9]+|discussion_r[0-9]+)$")
+          then empty else "\($w): source must be a GitHub comment URL" end)
+       end),
+    (if [.ci_waivers[] | objects | [.check, .head_sha]] | (length != (unique | length))
+     then "ci_waivers: a check and head appear twice" else empty end)
+  end;
 def release_errors:
   if type != "object" then "not a JSON object"
   else
@@ -212,6 +240,7 @@ def release_errors:
           | if any(.claims | arr | .[] | objects; .section == $s and kept and limitation_shown($itemised)) then empty
             else "approved: no kept claim in \($s)" end)
        end),
+      ci_waiver_errors,
       rc_errors
   end;
 def src_label:
