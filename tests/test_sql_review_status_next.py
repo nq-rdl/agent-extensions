@@ -624,9 +624,9 @@ class StatusStageOrder(StatusNext):
             # The hand-off belongs to the ticket of another SQL file. This review's ticket has none.
             ("other ticket", [ledger_entry(ticket=a, handoff=self.handoff(), stage_evidence=self.evidence("sql/v1/other.sql")),
                               ledger_entry(ticket=b, stage_evidence=self.evidence(SQL))], OPERATOR_NEXT),
-            # Every ticket that names this SQL must record a hand-off.
+            # Any ticket that names this SQL may record the hand-off. One without a hand-off does not block it.
             ("one of two", [ledger_entry(ticket=a, handoff=self.handoff(), stage_evidence=self.evidence(SQL)),
-                            ledger_entry(ticket=b, stage_evidence=self.evidence(SQL))], OPERATOR_NEXT),
+                            ledger_entry(ticket=b, stage_evidence=self.evidence(SQL))], explain),
             ("own ticket", [ledger_entry(ticket=a, stage_evidence=self.evidence("sql/v1/other.sql")),
                             ledger_entry(ticket=b, handoff=self.handoff(), stage_evidence=self.evidence(SQL))], explain),
         ]
@@ -718,6 +718,19 @@ class HandoffBinding(unittest.TestCase):
         StatusNext.reviewed, StatusNext.scope, StatusNext.review, StatusNext.handoff)
     EXPLAIN = f"/data-request:explain {SQL} to walk the analyst through the review"
 
+    @staticmethod
+    def evidence(*paths):
+        stages = ledger_entry()["stage_evidence"]
+        stages["draft"] = dict(stages["draft"], artifacts=[{"path": p, "sha256": "0" * 64} for p in paths])
+        return stages
+
+    def two_entries(self, first, second):
+        a, b = "example-org/service-desk#1", "example-org/service-desk#2"
+        kw = {"stage_evidence": self.evidence(SQL)}
+        entries = [ledger_entry(ticket=a, **kw, **({"handoff": first} if first else {})),
+                   ledger_entry(ticket=b, **kw, **({"handoff": second} if second else {}))]
+        self.write_ledger(*entries)
+
     def write_ledger(self, *entries):
         path = self.p.root / ".sqlreview" / "ledger.json"
         path.write_text(json.dumps({"schemaVersion": 1, "entries": list(entries)}, indent=2))
@@ -760,6 +773,26 @@ class HandoffBinding(unittest.TestCase):
         stale = [dict(self.bound()[0], revision=self.bound()[0]["revision"] + 1)]
         self.write_ledger(ledger_entry(handoff=self.handoff(reviews=stale)))
         self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_a_stale_reviews_list_on_one_entry_does_not_block_a_bound_hand_off_on_another(self):
+        self.sql(SQL_V1)
+        self.review()
+        stale = [dict(self.bound()[0], revision=self.bound()[0]["revision"] + 1)]
+        self.two_entries(self.handoff(reviews=stale), self.handoff(reviews=self.bound()))
+        self.assertEqual(self.row()["next"], self.EXPLAIN)
+
+    def test_two_stale_hand_offs_do_not_count(self):
+        self.sql(SQL_V1)
+        self.review()
+        stale = [dict(self.bound()[0], revision=self.bound()[0]["revision"] + 1)]
+        self.two_entries(self.handoff(reviews=stale), self.handoff(reviews=stale))
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_an_entry_without_a_hand_off_does_not_block_a_bound_hand_off(self):
+        self.sql(SQL_V1)
+        self.review()
+        self.two_entries(None, self.handoff(reviews=self.bound()))
+        self.assertEqual(self.row()["next"], self.EXPLAIN)
 
     def test_an_older_hand_off_counts_only_while_its_head_contains_the_review(self):
         # The reproduction of #600: the first hand-off has no reviews list. Revision 2 reviews SQL that was

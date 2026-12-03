@@ -19,7 +19,7 @@
 #                                              and the move that migrates a legacy-encoded slug); exit 3 when not initialised,
 #                                              which includes a .sqlreview/ without config.json (a triage ledger alone);
 #                                              a current review names the operator run, UAT and the triage hand-off
-#                                              before explain until its own ledger entry has a handoff object (the
+#                                              before explain until any ledger entry has a handoff object (an
 #                                              entry whose artifact records its sql_path, else the only one) that
 #                                              handed off this review: its reviews list names the slug, revision and
 #                                              sql_sha256, or, for an older handoff without that list, its head_sha
@@ -359,14 +359,15 @@ _status_handoffs() {
 }
 
 # Sets SR_HANDOFF for one current review (#600). The hand-offs that decide are those of every entry that records the
-# review's path, else the one-entry rule. Each of them must have handed off this review:
+# review's path, else the one-entry rule. The review counts as handed off when any one of them handed it off, and an
+# entry with no hand-off or a stale one does not block another entry. A hand-off binds the review when:
 #   - a handoff with a reviews list names the review's slug, revision and sql_sha256 (the record of the hand-off);
 #   - an older handoff without that list counts only when its head_sha is a commit here that contains the review's
 #     git_commit, and the review was not recorded on a later date than the hand-off.
 # A newer review revision or changed SQL therefore names the operator run, UAT and the hand-off again. The handoff
 # object stays in the ledger as the record of the earlier hand-off.
 _status_handoff_for() { # <sql_path> <slug>
-  local path="$1" slug="$2" hs="" line rev doc gc rat head ok=1 legacy day hday hdate
+  local path="$1" slug="$2" hs="" line rev doc gc rat head ok=0 legacy day hday hdate later dated=0
   local dpat='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
   local tpat='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
   SR_HANDOFF=0
@@ -394,30 +395,37 @@ _status_handoff_for() { # <sql_path> <slug>
   case "$rev" in *"$SR_NL"*) ;; *) return 0 ;; esac
   gc="${rev%%"$SR_NL"*}"; rat="${gc#*"$SR_TAB"}"; gc="${gc%%"$SR_TAB"*}"
   day="${rat:0:10}"
+  # Any one hand-off that binds the review is enough: an entry with no hand-off or a stale one does not block it.
   while IFS= read -r line; do
     case "$line" in
-      bound) ;;
+      bound) ok=1; break ;;
       legacy"$SR_TAB"*)
         legacy="${line#legacy"$SR_TAB"}"; head="${legacy%%"$SR_TAB"*}"; hdate="${legacy#*"$SR_TAB"}"; hday="${hdate:0:10}"
-        case "$gc" in ""|*[!0-9a-f]*) ok=0; break ;; esac
-        case "$head" in ""|*[!0-9a-f]*) ok=0; break ;; esac
-        git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$head" >/dev/null 2>&1 || { ok=0; break; }
+        case "$gc" in ""|*[!0-9a-f]*) continue ;; esac
+        case "$head" in ""|*[!0-9a-f]*) continue ;; esac
+        git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$head" >/dev/null 2>&1 || continue
         # A hand-off date and a recorded_at that both read YYYY-MM-DDTHH:MM:SSZ compare as UTC timestamps, so a
         # revision recorded later on the hand-off day is newer. Otherwise both days as YYYY-MM-DD compare as text:
         # a review recorded on a later day is newer, and the same day counts. A date that does not parse leaves
         # the commit test to decide.
+        later=0
         case "$rat" in
           $tpat) case "$hdate" in
-                   $tpat) if [[ "$rat" > "$hdate" ]]; then ok=0; break; fi
-                          continue ;;
+                   $tpat) [[ "$rat" > "$hdate" ]] && later=1
+                          dated=1 ;;
                  esac ;;
         esac
-        case "$day" in
-          $dpat) case "$hday" in
-                   $dpat) if [[ "$day" > "$hday" ]]; then ok=0; break; fi ;;
-                 esac ;;
-        esac ;;
-      *) ok=0; break ;;
+        if [ "${dated:-0}" = 0 ]; then
+          case "$day" in
+            $dpat) case "$hday" in
+                     $dpat) [[ "$day" > "$hday" ]] && later=1 ;;
+                   esac ;;
+          esac
+        fi
+        dated=0
+        [ "$later" = 0 ] || continue
+        ok=1; break ;;
+      *) ;;
     esac
   done <<SR_EOF
 ${rev#*"$SR_NL"}

@@ -155,12 +155,17 @@ of the issue body or of a comment you read, as GitHub gives it.
 ``handoff.reviews`` is optional, so older entries stay valid. Each item has exactly ``slug``,
 ``revision`` (a whole number of 1 or more) and ``sql_sha256`` (64 lowercase hex characters), and
 each slug appears once. ``sqlreview.sh status`` counts a hand-off for a review only when this list
-names its current revision and SQL hash. A handoff without the list counts only while its
+names its current revision and SQL hash. When several entries record the review's SQL path, one
+binding hand-off in any entry is enough. An entry with no hand-off or a stale one does not block it.
+When no entry binds the review, status does not count a hand-off. A handoff without the list counts only while its
 ``head_sha`` is a commit in the clone that contains the review's ``git_commit``, and the review is
 not dated after the hand-off. When the hand-off ``date`` is a UTC timestamp such as
 ``2026-12-03T10:00:00Z``, the check compares the full time with the review ``recorded_at``. When
 the date is a bare day, the check compares days only, so only a ``reviews`` list detects a new
-revision on the same day. A handoff without ``reviews`` needs the hand-off head in local history.
+revision on the same day. A legacy hand-off date that is neither a bare ``YYYY-MM-DD`` day nor a
+``YYYY-MM-DDTHH:MM:SSZ`` timestamp leaves the head-ancestry test alone to decide. Free text, a local
+time, an offset and fractional seconds are all such dates. Only a ``reviews`` list then detects a
+later revision on the same commit. A handoff without ``reviews`` needs the hand-off head in local history.
 A shallow clone that lacks the head or the review commit stops the hand-off from counting.
 A fetch, or a new hand-off with ``reviews``, restores it. A ``reviews`` value that is not a list
 reads as unbound. A slug migration after a hand-off makes a bound hand-off read as unbound,
