@@ -789,6 +789,53 @@ class HandoffBinding(unittest.TestCase):
         self.write_ledger(ledger_entry(handoff=dict(HANDOFF, head_sha="commit-the-gate-was-checked-on")))
         self.assertEqual(self.row()["next"], OPERATOR_NEXT)
 
+    def rerecord(self, recorded_at, revision=2):
+        # The same SQL commit: only the revision and the record time change, as in a re-review.
+        old = self.review_json()
+        fp = {k: old[k] for k in ("sql_sha256", "git_commit", "git_dirty") if k in old}
+        doc = review_doc(SLUG, SQL, revision=revision, recorded_at=recorded_at, **fp)
+        self.p.write_json(SLUG, "review.json", doc)
+        self.assertEqual(self.row()["state"], "current")
+
+    def test_a_timestamped_hand_off_compares_the_time_on_the_same_day(self):
+        self.sql(SQL_V1)
+        self.review()
+        stamped = self.handoff(date="2026-10-01T10:00:00Z")
+        self.write_ledger(ledger_entry(handoff=stamped))
+        self.rerecord("2026-10-01T12:00:00Z")
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+        self.rerecord("2026-10-01T09:00:00Z")
+        self.assertEqual(self.row()["next"], self.EXPLAIN)
+        self.rerecord("2026-10-01T10:00:00Z")
+        self.assertEqual(self.row()["next"], self.EXPLAIN)
+
+    def test_a_bare_day_hand_off_keeps_the_day_rule(self):
+        # Only a reviews binding detects a new revision on the same day as a bare-day hand-off.
+        self.sql(SQL_V1)
+        self.review()
+        self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-10-01")))
+        self.rerecord("2026-10-01T23:00:00Z")
+        self.assertEqual(self.row()["next"], self.EXPLAIN)
+        self.rerecord("2026-10-02T00:00:00Z")
+        self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
+    def test_a_timestamp_that_does_not_parse_falls_back_to_the_day_rule(self):
+        self.sql(SQL_V1)
+        self.review()
+        self.write_ledger(ledger_entry(handoff=self.handoff(date="2026-10-01T10:00:00+10:00")))
+        self.rerecord("2026-10-01T12:00:00Z")
+        self.assertEqual(self.row()["next"], self.EXPLAIN)
+
+    def test_reviews_that_is_not_an_array_reads_as_unbound(self):
+        self.sql(SQL_V1)
+        self.review()
+        for bad in ("x", None, {"slug": SLUG}):
+            with self.subTest(reviews=bad):
+                path = self.p.root / ".sqlreview" / "ledger.json"
+                path.write_text(json.dumps({"schemaVersion": 1, "entries": [
+                    ledger_entry(handoff=dict(self.handoff(), reviews=bad))]}))
+                self.assertEqual(self.row()["next"], OPERATOR_NEXT)
+
     def test_the_earlier_hand_off_stays_as_history_after_the_new_one(self):
         self.sql(SQL_V1)
         self.review()

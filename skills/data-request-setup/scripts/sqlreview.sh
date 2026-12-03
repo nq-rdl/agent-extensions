@@ -23,7 +23,11 @@
 #                                              entry whose artifact records its sql_path, else the only one) that
 #                                              handed off this review: its reviews list names the slug, revision and
 #                                              sql_sha256, or, for an older handoff without that list, its head_sha
-#                                              contains the review's git_commit and the review is not dated later;
+#                                              contains the review's git_commit and the review is not recorded later
+#                                              (by time when the hand-off date is a UTC timestamp, else by day; a
+#                                              handoff reviews list not an array counts as unbound); such an older
+#                                              handoff needs the hand-off head in local history, so a fetch or a
+#                                              new hand-off with reviews restores it;
 #                                              a new review revision or changed SQL names them again (#600), open lift
 #                                              entries before that; a bound path outside sql/v<N>/ names the move first
 #                                              missing bundled templates: JSON missing_templates, else one stderr line;
@@ -362,7 +366,9 @@ _status_handoffs() {
 # A newer review revision or changed SQL therefore names the operator run, UAT and the hand-off again. The handoff
 # object stays in the ledger as the record of the earlier hand-off.
 _status_handoff_for() { # <sql_path> <slug>
-  local path="$1" slug="$2" hs="" line rev doc gc rat head ok=1 legacy day hday
+  local path="$1" slug="$2" hs="" line rev doc gc rat head ok=1 legacy day hday hdate
+  local dpat='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+  local tpat='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
   SR_HANDOFF=0
   if [ -n "$path" ]; then
     case "$SR_HANDOFF_MAP" in
@@ -380,26 +386,36 @@ _status_handoff_for() { # <sql_path> <slug>
     . as $r
     | ([.git_commit | strings][0] // "") + "\t" + ([.recorded_at | strings][0] // ""),
       ($hs[] | if type != "object" then "none"
-               elif (.reviews | type) == "array" then
-                 (if any(.reviews[]; type == "object" and .slug == $slug and .revision == $r.revision
-                         and .sql_sha256 == $r.sql_sha256) then "bound" else "unbound" end)
+               elif has("reviews") then
+                 (if (.reviews | type) == "array" and any(.reviews[]; type == "object" and .slug == $slug
+                         and .revision == $r.revision and .sql_sha256 == $r.sql_sha256)
+                  then "bound" else "unbound" end)
                else "legacy\t" + (.head_sha | tostring) + "\t" + (.date | tostring) end)' "$doc" 2>/dev/null)" || return 0
   case "$rev" in *"$SR_NL"*) ;; *) return 0 ;; esac
   gc="${rev%%"$SR_NL"*}"; rat="${gc#*"$SR_TAB"}"; gc="${gc%%"$SR_TAB"*}"
-  day="$(printf '%s' "$rat" | cut -c1-10)"
+  day="${rat:0:10}"
   while IFS= read -r line; do
     case "$line" in
       bound) ;;
       legacy"$SR_TAB"*)
-        legacy="${line#legacy"$SR_TAB"}"; head="${legacy%%"$SR_TAB"*}"; hday="$(printf '%s' "${legacy#*"$SR_TAB"}" | cut -c1-10)"
+        legacy="${line#legacy"$SR_TAB"}"; head="${legacy%%"$SR_TAB"*}"; hdate="${legacy#*"$SR_TAB"}"; hday="${hdate:0:10}"
         case "$gc" in ""|*[!0-9a-f]*) ok=0; break ;; esac
         case "$head" in ""|*[!0-9a-f]*) ok=0; break ;; esac
         git -C "$SR_ROOT" merge-base --is-ancestor "$gc" "$head" >/dev/null 2>&1 || { ok=0; break; }
-        # Both dates as YYYY-MM-DD compare as text. A review recorded on a later day than the hand-off is newer.
-        # A hand-off on the same day counts. A date that does not parse leaves the commit test to decide.
-        case "$day$hday" in
-          [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
-            [ "$(printf '%s\n%s\n' "$day" "$hday" | sort | tail -n 1)" = "$hday" ] || { ok=0; break; } ;;
+        # A hand-off date and a recorded_at that both read YYYY-MM-DDTHH:MM:SSZ compare as UTC timestamps, so a
+        # revision recorded later on the hand-off day is newer. Otherwise both days as YYYY-MM-DD compare as text:
+        # a review recorded on a later day is newer, and the same day counts. A date that does not parse leaves
+        # the commit test to decide.
+        case "$rat" in
+          $tpat) case "$hdate" in
+                   $tpat) if [[ "$rat" > "$hdate" ]]; then ok=0; break; fi
+                          continue ;;
+                 esac ;;
+        esac
+        case "$day" in
+          $dpat) case "$hday" in
+                   $dpat) if [[ "$day" > "$hday" ]]; then ok=0; break; fi ;;
+                 esac ;;
         esac ;;
       *) ok=0; break ;;
     esac
