@@ -158,8 +158,10 @@ prepares and publishes the release. Never direct the engineer to release.
    reviewed SQL must appear in the runbook outputs, the data dictionary and the UAT
    checklist, each with its delivery kind (sheet, file or internal). Run
    ``bash "$S/release.sh" outputs --runbook <runbook> --dictionary <data dictionary> --uat <UAT checklist>``
-   with the paths of the request's three documents. When the project holds reviews of other requests, pass ``--slug`` for each review handed off. Without ``--slug``, the check reads every review. Each document needs a Markdown table with
-   an Output column and a Delivery column. An exit 13 stops the hand-off. Report each
+   with the paths of the request's three documents. ``--slug`` names every review that the hand-off hands off.
+   Use the slugs of the reviews in ``release.sh evidence``. Pass each one. Without ``--slug``, the check reads every
+   review. The ``reviews`` list in the JSON shows which reviews were read. Check that it lists each handed-off review.
+   Each document needs a Markdown table with an Output column and a Delivery column. An exit 13 stops the hand-off. Report each
    ``coverage stop:`` line: it names the output and the document. A missing or extra output stops
    the hand-off. A missing document and a changed delivery kind also stop it. A generated shell does
    not prove coverage, because a placeholder row names no marked output. Fix the documents in

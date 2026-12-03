@@ -89,7 +89,7 @@ analyst. Do not silently change grain or cut requested text to fit Excel.
 When the draft adds, removes or renames an output, or changes a server or a delivery kind, list the
 runbook, the data dictionary and the UAT checklist as files to change in the same change. Name each
 output with its `-- @extract:` delivery kind (sheet, file or internal). The hand-off runs
-`release.sh outputs` and stops on a document that does not match the marked outputs. The check reads only marked outputs, so every delivered output needs a `-- @extract:` marker, also for a single output. SQL with no marker stops the hand-off.
+`release.sh outputs` and stops on a document that does not match the marked outputs. `--slug` names every review that the hand-off hands off. Use the slugs of the reviews in `release.sh evidence`. Pass each one. The `reviews` list in the JSON shows which reviews were read. The check reads only marked outputs, so every delivered output needs a `-- @extract:` marker, also for a single output. SQL with no marker stops the hand-off.
 
 Write the requested SQL, preserving unrelated edits. Keep indexed filter columns
 bare, transform verified anchors, and use verified encounter/event join keys. Trace

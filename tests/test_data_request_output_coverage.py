@@ -202,6 +202,73 @@ class Coverage(unittest.TestCase):
         self.assertEqual(r.returncode, 13, (r.stdout, r.stderr))
         self.assertIn("no -- @extract: marker", r.stderr)
 
+    def second_review(self, sql):
+        self.p.write(SECOND_PATH, sql)
+        self.p.commit("second sql")
+        self.p.review_commit = git(self.p.root, "rev-parse", "HEAD")
+        self.p.review(sql, slug=SECOND_SLUG, sql_path=SECOND_PATH)
+        self.p.commit("second review")
+
+    def test_an_unmarked_review_stops_when_other_reviews_have_markers(self):
+        self.second_review("SELECT 2 AS n;\n")
+        r = self.outputs()
+        self.stop(r, f"review {SECOND_SLUG}: its SQL has no -- @extract: marker, so its outputs cannot be checked")
+        self.assertNotIn(f"review {SLUG}:", r.stderr)
+
+    def test_the_json_lists_each_review_that_was_read(self):
+        self.second_review(SECOND_SQL)
+        self.write_docs(ROWS + [("linked_extract", "sheet")])
+        self.p.commit("documents")
+        out = json.loads(self.outputs().stdout)
+        self.assertEqual(sorted((x["slug"], x["outputs"]) for x in out["reviews"]),
+                         sorted([(SLUG, 3), (SECOND_SLUG, 1)]))
+        out = json.loads(self.outputs("--slug", SLUG).stdout)
+        self.assertEqual(out["reviews"], [{"slug": SLUG, "outputs": 3}])
+
+    def test_a_slug_is_never_expanded_as_a_glob(self):
+        (self.p.root / "zz-bait").write_text("x")
+        r = self.outputs("--slug", "*")
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        for bait in ("zz-bait", "docs", "specs"):
+            self.assertNotIn(bait, r.stderr)
+
+    def test_a_utf8_bom_on_a_document_is_ignored(self):
+        text = table(ROWS).encode()
+        for role, path in DOCS.items():
+            (self.p.root / path).write_bytes(b"\xef\xbb\xbf" + text)
+        r = self.outputs()
+        self.assertEqual(r.returncode, 0, (r.stdout, r.stderr))
+
+    def test_a_review_problem_does_not_add_extra_output_noise(self):
+        self.p.write(SQL_PATH, SQL + "-- @extract: late\nSELECT 3;\n")
+        self.p.commit("unreviewed change")
+        r = self.outputs()
+        self.stop(r, "not the reviewed SQL")
+        self.assertNotIn("which no reviewed SQL marks", r.stderr)
+        (self.p.root / DOCS["uat"]).unlink()
+        self.stop(self.outputs(), "UAT checklist", "does not exist", "not the reviewed SQL")
+
+    def test_a_marker_with_trailing_text_is_an_error(self):
+        sql = SQL.replace("@extract: events file", "@extract: events file -- note")
+        self.p.write(SQL_PATH, sql)
+        self.p.commit("trailing text")
+        self.p.review_commit = git(self.p.root, "rev-parse", "HEAD")
+        self.p.review(sql)
+        self.p.commit("re-review")
+        r = self.outputs()
+        self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+        self.assertIn("marker", r.stderr)
+
+    def test_guidance_says_slug_names_every_handed_off_review(self):
+        for key in ("handoff", "analyse", "draft", "fix"):
+            with self.subTest(skill=key):
+                t = self.text_of(key)
+                self.assertIn("`--slug` names every review that the hand-off hands off", t.replace("``", "`"))
+                self.assertIn("`reviews` list", t.replace("``", "`"))
+
+    def text_of(self, key):
+        return " ".join((REPO / SKILLS[key]).read_text().split())
+
     def test_all_three_documents_are_required_arguments(self):
         r = self.outputs(docs={"runbook": DOCS["runbook"], "uat": DOCS["uat"]})
         self.assertEqual(r.returncode, 1, (r.stdout, r.stderr))

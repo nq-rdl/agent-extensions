@@ -98,10 +98,10 @@
 #                            outputs tables of the three documents: Markdown tables with an Output (or Output name)
 #                            column and a Delivery (or Delivery kind) column. Every marked output must appear in each
 #                            document with its delivery kind: sheet (no flag), file or internal. JSON {status,
-#                            outputs: [{name, delivery, slugs}], documents: [{role, path, exists, tables, outputs}],
+#                            reviews: [{slug, outputs}] (one per review read), outputs: [{name, delivery, slugs}], documents: [{role, path, exists, tables, outputs}],
 #                            problems}. A missing document, a document without an outputs table, an omitted, extra
 #                            or conflicting output, a changed delivery kind, SQL that is not the reviewed SQL or SQL
-#                            with no marker is a problem: one "coverage stop: ..." line each on stderr and exit 13.
+#                            with no marker (also when other reviews have markers) is a problem: one "coverage stop: ..." line each on stderr and exit 13.
 #                            A row whose output cell is not a marker name (a template placeholder) is not read, so a
 #                            generated shell does not prove coverage. Unmarked result sets (extract_NN) are not checked.
 #                            Every review is read unless --slug SLUG (repeatable) names the reviews handed off. An unknown
@@ -875,7 +875,7 @@ rl_doc_outputs() { # <markdown file>
       fch = c; frest = substr(t, k + 1)
       return k
     }
-    { sub(/\r$/, "") }
+    { sub(/\r$/, ""); if (NR == 1 && index($0, "\357\273\277") == 1) $0 = substr($0, 4) }
     infence {
       k = fence($0)
       if (k >= flen && fch == fc && frest ~ /^[ \t]*$/) infence = 0
@@ -933,7 +933,8 @@ cmd_outputs() {
     esac
     case "$1" in
       --runbook) runbook="$2" ;; --dictionary) dictionary="$2" ;; --uat) uat="$2" ;;
-      --slug) given="$given $2" ;;
+      --slug) given="$given$2
+" ;;
     esac
     shift 2
   done
@@ -947,14 +948,16 @@ cmd_outputs() {
   trap 'rm -rf "$RL_TMP"' EXIT
   trap 'exit 2' HUP INT TERM
   local tmp="$RL_TMP"
-  : > "$tmp/markers"; : > "$tmp/problems"; : > "$tmp/docs"
+  : > "$tmp/markers"; : > "$tmp/problems"; : > "$tmp/docs"; : > "$tmp/read"
   if [ -n "$given" ]; then
-    for slug in $given; do
+    # Newline-separated and read line by line, so that no slug is split or expanded as a glob.
+    while IFS= read -r slug; do
+      [ -n "$slug" ] || continue
       sr_safe_slug "$slug"
       [ -e "$SR_REVIEWS/$slug/review.json" ] || [ -L "$SR_REVIEWS/$slug/review.json" ] ||
         sr_die 2 "unknown review slug: $slug"
       case " $names " in *" $slug "*) ;; *) names="$names $slug" ;; esac
-    done
+    done <<< "$given"
   else
     for d in "$SR_REVIEWS"/*/; do
       [ -d "$d" ] || continue
@@ -999,6 +1002,10 @@ cmd_outputs() {
       sr_die 2 "review $slug: the -- @extract: marker on line $line is not '<name>', '<name> file' or '<name> internal', as the runner needs"
     fi
     awk -F"$tab" -v s="$slug" '$1 == "ok" { print s "\t" $2 "\t" $3 }' "$tmp/m" >> "$tmp/markers"
+    line="$(grep -c '^ok' "$tmp/m" || true)"
+    printf '%s\t%s\n' "$slug" "$line" >> "$tmp/read"
+    [ "$line" -gt 0 ] ||
+      printf 'review %s: its SQL has no -- @extract: marker, so its outputs cannot be checked\n' "$slug" >> "$tmp/problems"
   done
   [ -n "$reviews" ] || [ -s "$tmp/problems" ] || sr_die 2 "no review in $SR_DIR/reviews/, so no reviewed output can be checked"
   for role in runbook dictionary uat; do
@@ -1017,7 +1024,7 @@ cmd_outputs() {
     fi
     cat "$tmp/doc.$role" >> "$tmp/docs"
   done
-  jq -n --rawfile m "$tmp/markers" --rawfile p "$tmp/problems" --slurpfile docs "$tmp/docs" '
+  jq -n --rawfile m "$tmp/markers" --rawfile p "$tmp/problems" --rawfile rd "$tmp/read" --slurpfile docs "$tmp/docs" '
     ($m | split("\n") | map(select(length > 0) | split("\t") | {slug: .[0], name: .[1], delivery: .[2]})) as $marks
     | ($marks | group_by(.name) | map({name: .[0].name, deliveries: (map(.delivery) | unique),
                                        slugs: (map(.slug) | unique)})) as $outs
@@ -1025,9 +1032,7 @@ cmd_outputs() {
     | ($p | split("\n") | map(select(length > 0))) as $review_problems
     | ($outs | map(select(.deliveries | length > 1)
         | "output \(.name) has more than one delivery in the reviewed SQL: \(.deliveries | join(", "))")) as $sql_problems
-    | (if ($marks | length) == 0 and ($review_problems | length) == 0
-       then ["the reviewed SQL has no -- @extract: marker, so no output can be checked: mark each output in the SQL"]
-       else [] end) as $none
+    | ($rd | split("\n") | map(select(length > 0) | split("\t") | {slug: .[0], outputs: (.[1] | tonumber)})) as $read
     | ([$docs[] | . as $d | "the \($label[$d.role]) \($d.path)" as $w
         | if $d.exists | not then "\($w) does not exist"
           elif $d.tables == 0 then "\($w) has no outputs table (a Markdown table with Output and Delivery columns)"
@@ -1045,11 +1050,12 @@ cmd_outputs() {
                         | ($k | length) == 1 and ($k[0] | IN("sheet", "file", "internal")) and $k[0] != $o.deliveries[0])
                   then "\($w) gives output \($o.name) the delivery \($r[0].delivery), the reviewed SQL marks it \($o.deliveries[0])"
                   else empty end),
-              ($g[] | .[0].name as $n | select([$outs[] | .name] | index($n) | not)
+              ($g[] | select($review_problems | length == 0) | .[0].name as $n | select([$outs[] | .name] | index($n) | not)
                 | "\($w) lists output \($n), which no reviewed SQL marks")
           end]) as $doc_problems
-    | ($review_problems + $sql_problems + $none + $doc_problems) as $problems
+    | ($review_problems + $sql_problems + $doc_problems) as $problems
     | {status: (if ($problems | length) == 0 then "covered" else "stop" end),
+       reviews: $read,
        outputs: [$outs[] | {name, delivery: (if (.deliveries | length) == 1 then .deliveries[0] else .deliveries end), slugs}],
        documents: [$docs[] | {role, path, exists, tables,
                               outputs: (.rows | map(.delivery |= (if IN("sheet", "file", "internal") then . else "invalid" end)) | unique)}],
