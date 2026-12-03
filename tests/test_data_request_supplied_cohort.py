@@ -745,6 +745,64 @@ class GuardBudget(unittest.TestCase):
         self.assertEqual(decision, "deny")
         self.assertIn("data/00_raw", reason)
 
+    def _script(self, name, body):
+        path = self.stubs / name
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+
+    def _env(self, budget):
+        return {"SQLREVIEW_GUARD_BUDGET": budget, "PATH": f"{self.stubs}:{os.environ['PATH']}"}
+
+    def test_a_walk_read_to_its_end_just_as_the_budget_runs_out_is_allowed(self):
+        # find lists one harmless entry and exits. Handling that entry is slow, so the clock passes the budget with
+        # the end of the list already waiting. Only the first dirname call after the entry sleeps (marker file).
+        marker = self.top / "slow-once"
+        real_dirname = shutil.which("dirname")
+        self._script("find", f': > "{marker}"\nprintf \'%s\\0\' "$1/src/pkg/a.py"\n')
+        self._script("dirname", f'if [ -e "{marker}" ]; then rm -f "{marker}"; sleep 1.3; fi\nexec "{real_dirname}" "$@"\n')
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                (decision, reason), took = self.timed(tool=tool, env=self._env("1"))
+                self.assertEqual((decision, reason), ("allow", ""))
+                self.assertLess(took, 5)
+
+    def test_an_entry_that_arrives_after_the_budget_is_denied(self):
+        self._script("find", 'sleep 1.5\nprintf \'%s\\0\' "$1/src/pkg/a.py"\n')
+        self._script("timeout", 'if [ "$2" = true ]; then exit 0; fi\nshift\nexec "$@"\n')
+        (decision, reason), took = self.timed(env=self._env("1"))
+        self.assertEqual(decision, "deny")
+        self.assertIn("narrower path inside the project", reason)
+        self.assertLess(took, 5)
+
+    def _cut_off_timeout(self, only_deep):
+        # A timeout that stops find early: half a path with no NUL, then status 124.
+        body = 'if [ "$2" = true ]; then exit 0; fi\n'
+        if only_deep:
+            body += 'case "$*" in *-mindepth*) ;; *) shift; exec "$@" ;; esac\n'
+        body += 'printf %s "$3/sr"\nexit 124\n'
+        self._script("timeout", body)
+        self._script("find", "exit 0\n")
+
+    def test_a_walk_cut_off_in_the_middle_of_a_path_is_denied(self):
+        self._cut_off_timeout(only_deep=False)
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                decision, reason = self.search(tool=tool, env=self._env("3"))
+                self.assertEqual(decision, "deny")
+                self.assertIn("narrower path inside the project", reason)
+
+    def test_a_depth_7_check_cut_off_in_the_middle_of_a_path_is_denied_for_time(self):
+        self._cut_off_timeout(only_deep=True)
+        for tool, key in (("Grep", "glob"), ("Glob", "pattern")):
+            with self.subTest(tool=tool):
+                tool_input = {"path": "src", key: "**/*"}
+                if tool == "Grep":
+                    tool_input["pattern"] = "x"
+                event = {"tool_name": tool, "cwd": str(self.root), "tool_input": tool_input}
+                decision, reason = decide(event, self._env("3"))
+                self.assertEqual(decision, "deny")
+                self.assertIn("did not finish inside its time budget", reason)
+
 
 class Wiring(unittest.TestCase):
     def test_hooks_json_routes_read_to_the_guard(self):

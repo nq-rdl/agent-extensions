@@ -342,12 +342,14 @@ EOF
       links=0
       walk_done=false
       while :; do
-        rem=$((budget - SECONDS))
-        [ "$rem" -gt 0 ] || break
+        rem=$((budget - SECONDS)); late=false
+        # Budget spent: one last 1 s read (whole seconds only, for Bash 3.2) to see an end of list that already
+        # arrived. It caps the hook at budget + 1 s, 9 s at most. Any entry then means the walk is not done.
+        if [ "$rem" -le 0 ]; then rem=1; late=true; fi
         IFS= read -r -d '' -t "$rem" entry; read_rc=$?
-        # Status 1 is the end of the list; above 128 is the read's own timeout. Only the end proves a finished walk.
-        if [ "$read_rc" -ne 0 ]; then [ "$read_rc" -gt 128 ] || walk_done=true; break; fi
-        case "$entry" in :budget) decide deny "$budget_denied" ;; esac
+        # Only status 1 is the end of the list; above 128 is the read's own timeout.
+        if [ "$read_rc" -ne 0 ] || [ "$late" = true ]; then [ "$read_rc" -ne 1 ] || walk_done=true; break; fi
+        case "$entry" in *:budget) decide deny "$budget_denied" ;; esac
         case "$entry" in */[dD][aA][tT][aA]/00_[rR][aA][wW]) decide deny "$above_denied" ;; esac
         links=$((links + 1))
         [ "$links" -le 200 ] || decide deny "$budget_denied"
@@ -377,7 +379,7 @@ EOF
     [ "$rem" -gt 0 ] || decide deny "$budget_denied"
     IFS= read -r -d '' -t "$rem" _deep < <(bounded_find "$raw_physical" -mindepth 7 -maxdepth 7 ! -path '*/.git/*' ! -path '*/node_modules/*' -print0); read_rc=$?
     if [ "$read_rc" -eq 0 ]; then
-      case "$_deep" in :budget) decide deny "$budget_denied" ;; esac
+      case "$_deep" in *:budget) decide deny "$budget_denied" ;; esac
       decide deny "$deep_denied"
     fi
     # Status 1 is the end of the list (nothing at depth 7); anything else, a read timeout included, is unfinished.
