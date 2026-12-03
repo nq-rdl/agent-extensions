@@ -17,10 +17,10 @@ from pathlib import Path
 
 try:
     import test_sql_review_layout_only as lo
-    from test_sql_review_scripts import Project, review_doc, scope_doc
+    from test_sql_review_scripts import Project, scope_doc
 except ModuleNotFoundError:
     from tests import test_sql_review_layout_only as lo
-    from tests.test_sql_review_scripts import Project, review_doc, scope_doc
+    from tests.test_sql_review_scripts import Project, scope_doc
 
 QB_PYTHON = os.environ.get("SQLREVIEW_TEST_QB_PYTHON", "")
 LIBRARY_VERSION = "0.10.0"
