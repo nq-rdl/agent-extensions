@@ -599,6 +599,38 @@ class NullSpellings(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
+class QuotedNullSpellings(unittest.TestCase):
+    """A quoted value is a literal ref, even when its text is a YAML null spelling."""
+
+    def verdict(self, before, after):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c = Child(tmp.name)
+        c.write(".copier-answers.yml", ANSWERS.format(runtime="v0.5.11", framework=before))
+        c.commit("before")
+        c.run_commit = c.head()
+        c.write(".copier-answers.yml", ANSWERS.format(runtime="v0.5.11", framework=after))
+        c.write("notes.txt", "a later docs change\n")
+        c.commit("after")
+        return c.environment()
+
+    def test_a_change_from_unquoted_null_to_a_quoted_spelling_holds(self):
+        for before, after in (("null", "'null'"), ("null", '"null"'), ("~", "'~'"), ("", "''"), ("null", '""')):
+            with self.subTest(before=before, after=after):
+                r = self.verdict(before, after)
+                self.assertEqual(r.returncode, 12, r.stderr)
+                self.assertEqual([ch["kind"] for ch in json.loads(r.stdout)["changes"]], ["framework_ref"])
+
+    def test_an_unchanged_quoted_spelling_does_not_hold(self):
+        r = self.verdict("'null'", "'null'")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_change_between_two_unquoted_null_spellings_does_not_hold(self):
+        r = self.verdict("null", "NULL")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
 class AnswersForms(unittest.TestCase):
     """.copier-answers.yml is read as PyYAML reads it: the last duplicate wins, and a value form that the
     single-line rule cannot read fails closed."""

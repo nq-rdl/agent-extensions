@@ -1227,15 +1227,17 @@ split("\n") | map(select(test("^[[:space:]]*#") | not) | clean | select(length >
      or (($l | join("\n") | test("\"\"\"|\u0027\u0027\u0027")) and ($glued > $whole or $jglued > $whole)))}'
 # The text of .copier-answers.yml on stdin to the value of the top-level key $k, as PyYAML reads it: the last line
 # wins. A value that starts with a block, anchor, alias, tag, flow or other marker is true, which no string value can be. An empty
-# value, or an unquoted ~ or null in any of its YAML spellings, is null.
+# value, or an unquoted ~ or null in any of its YAML spellings, is null. A quoted value is always a literal ref, even
+# when its text is a null spelling, and an empty quoted value is the empty string, so it differs from null.
 RL_ANSWER_JQ="$RL_COMMENT_JQ"'
 split("\n") | map(select(startswith($k + ":"))) | if length == 0 then null else
   (.[-1] | .[($k | length + 1):] | sub("^[[:space:]]+"; "")) as $v
   | if ($v | test("^[|>&*!\\[{]")) then true
     else ($v | uncomment_with(true) | sub("[[:space:]]+$"; "")
-            | (if test("^\u0027") then gsub("\u0027\u0027"; "\u0027") else . end)
-            | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
-            | if test("^(~|null|Null|NULL)$") or length == 0 then null else . end) end end'
+            | if test("^[\"\u0027]") then
+                (if test("^\u0027") then gsub("\u0027\u0027"; "\u0027") else . end)
+                | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
+              elif test("^(~|null|Null|NULL)$") or length == 0 then null else . end) end end'
 # The text of .copier-answers.yml on stdin to true when a line names runtime_ref or framework_ref in any form but
 # an exact top-level key line (a quoted key, a space before the colon, a flow mapping, an indented key), or when the line
 # after an exact key line continues it with more indentation (a multi-line plain scalar). A comment line is ignored.
