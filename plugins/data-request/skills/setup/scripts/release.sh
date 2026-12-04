@@ -61,6 +61,40 @@
 #                            malformed record or ledger holds. --no-amend-hold is for the engineer
 #                            hand-off gate: it never exits 11 and reports each open part,
 #                            malformed record or missing record on stderr as "amend note:".
+#   environment [--ticket TICKET] RUN HEAD
+#                            did the execution environment change between the commit of the operator run (RUN)
+#                            and the checked hand-off or release head (HEAD)? JSON {run: {ref, commit}, head: {ref,
+#                            commit}, run_in_head, status, changes: [{kind, path, from, to}], environment_sha256,
+#                            ledger_ok (true or false: the ledger at HEAD passes its check, null: no ledger), acceptance, hold}. The acceptance is read only from the ledger entry of TICKET. Without
+#                            --ticket it is read only when the ledger has exactly one entry.
+#                            kind: runtime_ref or framework_ref (.copier-answers.yml), answers_unparsed (a value of one of
+#                            them that the single-line rule cannot read, such as a quoted or indented key, a flow
+#                            mapping or a multi-line value: the blob id of the file),
+#                            runtime_pin or framework_pin (the rdl-extract or query-builder line of pyproject.toml
+#                            or pixi.toml), pin_unparsed (a manifest that names rdl-extract or query-builder in a
+#                            form that the single-line rule cannot read, such as a split or dotted table or a
+#                            PEP 508 string, or a triple-quoted string that spans lines: the blob id of that manifest, so any change to it holds). A manifest
+#                            that names a pinned package outside a key line, such as in a description string
+#                            or a PEP 508 string, is compared as a whole file, so any edit to it holds. The
+#                            acceptance path applies. Names match as pip does: case is ignored and a run of
+#                            hyphens, underscores or dots is one separator,
+#                            lock (pixi.lock, by blob id). Only pyproject.toml and pixi.toml at the project root,
+#                            the root pixi.lock and .copier-answers.yml are compared.
+#                            from or to is null where the file or key is absent at that commit. status:
+#                              unchanged   no execution dependency differs (a docs-only change, for example)
+#                              changed     at least one differs: the hold (exit 12)
+#                              accepted    changed, and a human acceptance in the ledger at HEAD names RUN and
+#                                          the environment_sha256 at HEAD, and its head_sha is HEAD or an
+#                                          ancestor of HEAD
+#                              not-pinned  no environment pin was found at either commit, so the environment is
+#                                          not compared (exit 0)
+#                            environment_sha256 is the fingerprint of the execution dependencies at HEAD, so an
+#                            acceptance lapses when they change again. The acceptance is read only from
+#                            .sqlreview/ledger.json committed at HEAD (environment_acceptances, see the triage
+#                            ledger reference), never from the working tree. A CI waiver (gate_waivers) never
+#                            accepts it. The applicability of each review (evidence) and the evidence of the
+#                            operator run stay separate questions. Exit 12 on the hold, with the compared
+#                            commits, the changed kinds and the next step on stderr.
 #   amend-check FILE | amend-check --stdin [--name NAME]
 #                            validate an amendment part-state record (.sqlreview/amendments/<request>.json),
 #                            as the guard does on each Write, with the rules that the amend gate applies:
@@ -142,7 +176,8 @@
 # 4 invalid record · 10 at least one review does not apply to REF (evidence), or the criteria
 # table is held (criteria) · 11 release held by the amend gate (evidence): a part in
 # .sqlreview/amendments/*.json is handed off, empty, malformed or done by a commit outside REF.
-# The JSON is still printed. 11 takes precedence over 10. --no-amend-hold never gives 11.
+# The JSON is still printed. 11 takes precedence over 10. --no-amend-hold never gives 11 ·
+# 12 the execution environment changed after the operator run and no acceptance names it (environment) ·
 # 13 output coverage stops the hand-off (outputs). The JSON is still printed.
 set -u
 SR_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
@@ -1131,6 +1166,232 @@ EOF
   printf '%s' "$out" | jq -e '. == null or .status == "complete"' >/dev/null || exit 10
 }
 
+# The execution dependencies of the project at one commit, as one JSON object: the runtime_ref and framework_ref
+# answers, the rdl-extract and query-builder pin lines of pyproject.toml and pixi.toml, and the blob id of pixi.lock.
+# A file or key that is absent is null. Paths are read from git, relative to the project root, never the work tree.
+# A trailing comment is cut at the first hash that follows a space and sits outside a quoted value. A quote opens only
+# at the start of a token, so an apostrophe inside a word, or inside the comment itself, never hides the comment.
+RL_COMMENT_JQ='
+def uncomment_with($yaml): . as $s | explode as $c
+  | reduce range(0; $c | length) as $i ({q: 0, esc: false, cut: null};
+      if .cut != null then .
+      else $c[$i] as $ch | (if $i == 0 then 32 else $c[$i - 1] end) as $p
+        | if .q != 0 then
+            (if .esc then .esc = false
+             elif $ch == 92 and .q == 34 then .esc = true
+             elif $ch == .q then (if $yaml and .q == 39 and $c[$i + 1] == 39 then .esc = true else .q = 0 end)
+             else . end)
+          elif ($ch == 34 or $ch == 39) and ([32, 9, 61, 91, 123, 44, 58, 40, 46] | index($p)) != null then .q = $ch
+          elif $ch == 35 and ([32, 9] | index($p)) != null then .cut = $i
+          else . end end)
+  | .cut as $k | if $k == null then $s else $s[0:$k] end;
+def uncomment: uncomment_with(false);
+'
+# One manifest (raw text on stdin) to {runtime, framework, unparsed}. A recognised pin is one complete line:
+# a key that starts with rdl-extract or query-builder, alone or followed by dotted parts, an equals sign and a value
+# whose braces and brackets balance. It is recorded with the TOML table header above it. These forms set unparsed:
+# a key line that is not complete, a dotted key that holds a package name after a dependency word, a table header
+# that holds a package name after a dependency word, a package name used as a key after an opening brace or a comma,
+# a PEP 508 string, quoted or triple-quoted, that holds a package name and a specifier or marker, and a triple-quoted
+# string that opens on one line and closes on a later line (its contents are not read). A bare quoted name in a list, a table header such as a task table, and a mention inside the
+# value of another key do not count. A comment-only line is ignored.
+RL_PIN_JQ="$RL_COMMENT_JQ"'
+def clean: uncomment | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
+def balanced: (split("{") | length) == (split("}") | length) and (split("[") | length) == (split("]") | length);
+def rx: "(rdl[-_.]+extract|query[-_.]+builder)";
+def keyed: test("^[A-Za-z0-9_.\"\u0027 -]+ ?=");
+def kp: if keyed then sub(" ?=.*$"; "") else "" end;
+def keyname($k): kp | test("^[\"\u0027]?(" + $k + ")[\"\u0027]?( ?\\. ?.*)?$"; "i");
+def depword: "(^|[.\\[ \"\u0027])((pypi-|optional-)?dependencies|dependency-groups|sources)[\"\u0027]? ?\\. ?";
+def depcomp($t): $t | test(depword + "(.*[.\"\u0027 ])?" + rx + "([.\"\u0027 \\]]|$)"; "i");
+def depstr: test("(^|[\\[,])[[:space:]]*[\"\u0027][[:space:]]*" + rx + "[[:space:]]*(===|==|>=|<=|~=|!=|<|>|@|\\[|;|\\()"; "i");
+def header: test("^\\[[^=]*\\]$");
+def inkey: test("[{,][[:space:]]*[\"\u0027]?[[:space:]]*" + rx + "[[:space:]]*[\"\u0027]?[[:space:]]*="; "i");
+def tqstr: test("\"\"\"|\u0027\u0027\u0027") and test(rx + "[[:space:]]*(===|==|>=|<=|~=|!=|<|>|@|\\[|;|\\()"; "i");
+def names: keyname(rx) or depcomp(kp) or depstr or inkey or tqstr or (header and depcomp(.));
+def isr: keyname("rdl[-_.]+extract") and balanced;
+def isq: keyname("query[-_.]+builder") and balanced;
+def joined: if length == 0 then null else join(" | ") end;
+def tagged: reduce .[] as $x ({h: "", out: []};
+  if ($x | header) then .h = $x else .out += [{h: .h, l: $x}] end) | .out;
+def at(f): [tagged[] | select(.l | f) | (if .h == "" then "" else .h + " " end) + .l];
+split("\n") | map(select(test("^[[:space:]]*#") | not) | clean | select(length > 0)) as $l
+| ($l | join("\n") | gsub("\\\\\n"; "") | split("\n")) as $j
+| ($l | join("") | [scan(rx; "i")] | length) as $glued
+| ($j | join("") | [scan(rx; "i")] | length) as $jglued
+| ([$l[] | [scan(rx; "i")] | length] | add // 0) as $whole
+| ($l | at(isr)) as $r | ($l | at(isq)) as $q
+| {runtime: ($r | joined), framework: ($q | joined),
+   unparsed: (([$j[] | select(names and ((isr or isq) | not))] | length > 0)
+     or ([$l[] | select(([scan("\"\"\"")] | length) % 2 == 1 or ([scan("\u0027\u0027\u0027")] | length) % 2 == 1)] | length > 0)
+     or (($l | join("\n") | test("\"\"\"|\u0027\u0027\u0027")) and ($glued > $whole or $jglued > $whole)))}'
+# The text of .copier-answers.yml on stdin to the value of the top-level key $k, as PyYAML reads it: the last line
+# wins. A value that starts with a block, anchor, alias, tag, flow or other marker is true, which no string value can be. An empty
+# value, or an unquoted ~ or null in any of its YAML spellings, is null. A quoted value is always a literal ref, even
+# when its text is a null spelling, and an empty quoted value is the empty string, so it differs from null.
+RL_ANSWER_JQ="$RL_COMMENT_JQ"'
+split("\n") | map(select(startswith($k + ":"))) | if length == 0 then null else
+  (.[-1] | .[($k | length + 1):] | sub("^[[:space:]]+"; "")) as $v
+  | if ($v | test("^[|>&*!\\[{]")) then true
+    else ($v | uncomment_with(true) | sub("[[:space:]]+$"; "")
+            | if test("^[\"\u0027]") then
+                (if test("^\u0027") then gsub("\u0027\u0027"; "\u0027") else . end)
+                | sub("^[\"\u0027]"; "") | sub("[\"\u0027]$"; "")
+              elif test("^(~|null|Null|NULL)$") or length == 0 then null else . end) end end'
+# The text of .copier-answers.yml on stdin to true when a line names runtime_ref or framework_ref in any form but
+# an exact top-level key line (a quoted key, a space before the colon, a flow mapping, an indented key), or when the line
+# after an exact key line continues it with more indentation (a multi-line plain scalar). A comment line is ignored.
+RL_ANSWER_FORMS_JQ='
+def names: test("runtime_ref|framework_ref");
+def exact: test("^(runtime_ref|framework_ref):");
+def comment: test("^[[:space:]]*#");
+split("\n") as $l
+| any(range(0; $l | length); . as $i | $l[$i] as $x
+    | ($x | comment | not) and ($x | names)
+      and (($x | exact | not)
+        or ($l[$i + 1] != null and ($l[$i + 1] | test("^[[:space:]]+[^[:space:]#]")))))'
+rl_env_at() { # <commit>
+  local c="$1" answers="" au=null rt=null fw=null f pins='{}' line pin rp fp up lock=null
+  if answers="$(git -C "$SR_ROOT" show "$c:./.copier-answers.yml" 2>/dev/null)"; then
+    rt="$(printf '%s\n' "$answers" | jq -Rsc --arg k runtime_ref "$RL_ANSWER_JQ")" || return 2
+    fw="$(printf '%s\n' "$answers" | jq -Rsc --arg k framework_ref "$RL_ANSWER_JQ")" || return 2
+    # A value form that the single-line rule cannot read fails closed: the blob id of the file stands in.
+    if [ "$rt" = true ] || [ "$fw" = true ] ||
+       [ "$(printf '%s\n' "$answers" | jq -Rsr "$RL_ANSWER_FORMS_JQ")" = true ]; then
+      au="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$c:./.copier-answers.yml" 2>/dev/null)" && au="\"$au\"" || return 2
+      [ "$rt" != true ] || rt=null
+      [ "$fw" != true ] || fw=null
+    fi
+  fi
+  for f in pyproject.toml pixi.toml; do
+    rp=null fp=null up=null
+    if line="$(git -C "$SR_ROOT" show "$c:./$f" 2>/dev/null)"; then
+      pin="$(printf '%s\n' "$line" | jq -Rsc "$RL_PIN_JQ")" || return 2
+      rp="$(printf '%s' "$pin" | jq -c .runtime)"
+      fp="$(printf '%s' "$pin" | jq -c .framework)"
+      # A form that the single-line rule cannot read (a split table, a dotted table, a PEP 508 string) fails closed:
+      # the blob id of the whole manifest stands in, so any change to that file holds.
+      if [ "$(printf '%s' "$pin" | jq .unparsed)" = true ]; then
+        up="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$c:./$f" 2>/dev/null)" && up="\"$up\"" || return 2
+      fi
+    fi
+    pins="$(printf '%s' "$pins" | jq -c --arg f "$f" --argjson r "${rp:-null}" --argjson q "${fp:-null}" --argjson u "$up" \
+      '.[$f] = {runtime: $r, framework: $q, unparsed: $u}')" || return 2
+  done
+  lock="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$c:./pixi.lock" 2>/dev/null)" && lock="\"$lock\"" || lock=null
+  jq -nc --argjson rt "$rt" --argjson fw "$fw" --argjson au "$au" --argjson pins "$pins" --argjson lock "$lock" \
+    '{runtime_ref: $rt, framework_ref: $fw, answers_unparsed: $au, pins: $pins, lock: $lock}'
+}
+
+cmd_environment() {
+  local ticket=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --ticket) [ $# -ge 2 ] && [ -z "$ticket" ] || usage
+                case "$2" in ""|-*) sr_die 1 "unsafe ticket: $2" ;; esac
+                ticket="$2"; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# -eq 2 ] || usage
+  sr_need_jq
+  command -v git >/dev/null 2>&1 || sr_die 2 "git is required to read the commits"
+  sr_require_root
+  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null cands cand sha lapsed=0 status doc needticket=0 ledger_ok=null
+  case "$run_ref" in ""|-*) sr_die 2 "unsafe ref: $run_ref" ;; esac
+  case "$head_ref" in ""|-*) sr_die 2 "unsafe ref: $head_ref" ;; esac
+  run="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$run_ref^{commit}" 2>/dev/null)" ||
+    sr_die 2 "unknown ref: $run_ref (give the commit of the operator run)"
+  head="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$head_ref^{commit}" 2>/dev/null)" ||
+    sr_die 2 "unknown ref: $head_ref (give the checked hand-off or release head)"
+  if git -C "$SR_ROOT" merge-base --is-ancestor "$run" "$head" 2>/dev/null; then inhead=true
+  elif [ $? -eq 1 ]; then inhead=false; fi
+  r="$(rl_env_at "$run")" || sr_die 2 "cannot read the execution environment at $run_ref"
+  h="$(rl_env_at "$head")" || sr_die 2 "cannot read the execution environment at $head_ref"
+  tmp="$(mktemp)" || sr_die 2 "mktemp failed"
+  printf '%s' "$h" | jq -cS . > "$tmp" || { rm -f "$tmp"; sr_die 2 "cannot fingerprint the environment"; }
+  fp="$(sr_sha256 "$tmp")" || { rm -f "$tmp"; sr_die 2 "cannot fingerprint the environment"; }
+  rm -f "$tmp"
+  # The acceptance must be committed at HEAD and the ledger must pass its schema: a waiver of another kind, an
+  # uncommitted draft or an agent login never lifts the hold.
+  if ledger="$(git -C "$SR_ROOT" show "$head:./$SR_DIR/ledger.json" 2>/dev/null)"; then
+    if printf '%s' "$ledger" | jq -e -s 'length == 1' >/dev/null 2>&1 &&
+       printf '%s' "$ledger" | jq -e --arg mode store -f "$SR_SCRIPT_DIR/sqlreview-ledger.jq" >/dev/null 2>&1; then
+      ledger_ok=true
+      # Only the entry of the ticket counts. Without --ticket the one entry of a one-entry ledger counts, so an
+      # acceptance of another ticket never lifts this hold.
+      local pool='def pool: if $ticket != "" then [.entries[] | select(.ticket == $ticket)]
+                            elif (.entries | length) == 1 then .entries else [] end;'
+      [ -n "$ticket" ] || [ "$(printf '%s' "$ledger" | jq '.entries | length')" -le 1 ] || needticket=1
+      cands="$(printf '%s' "$ledger" | jq -c --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
+        [pool[] | .ticket as $t | (.environment_acceptances // [])[]
+         | select(.run_commit == $run and .environment_sha256 == $fp)
+         | {ticket: $t, by, at, source, head_sha}] | .[]')" || cands=""
+      # An acceptance counts only when its head_sha is HEAD or an ancestor of it, so a copied entry fails.
+      acc=null
+      while IFS= read -r cand; do
+        [ -n "$cand" ] || continue
+        sha="$(printf '%s' "$cand" | jq -r .head_sha)"
+        case "$sha" in *[!0-9a-f]*|"") continue ;; esac
+        [ "${#sha}" = 40 ] || continue
+        git -C "$SR_ROOT" cat-file -e "$sha^{commit}" 2>/dev/null || continue
+        if git -C "$SR_ROOT" merge-base --is-ancestor "$sha" "$head" 2>/dev/null; then acc="$cand"; break; fi
+      done <<EOA
+$cands
+EOA
+      lapsed="$(printf '%s' "$ledger" | jq -r --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
+        [pool[] | (.environment_acceptances // [])[] | select(.run_commit == $run and .environment_sha256 != $fp)] | length')" || lapsed=0
+    else
+      ledger_ok=false
+      printf 'environment note: %s/ledger.json at the head fails the ledger check, so no acceptance is read\n' "$SR_DIR" >&2
+    fi
+  fi
+  doc="$(jq -n --argjson r "$r" --argjson h "$h" --arg run_ref "$run_ref" --arg run "$run" --arg head_ref "$head_ref" \
+    --arg head "$head" --argjson inhead "$inhead" --arg fp "$fp" --argjson acc "${acc:-null}" --argjson ledger_ok "$ledger_ok" '
+    def change($kind; $path; $a; $b): if $a == $b then empty else {kind: $kind, path: $path, from: $a, to: $b} end;
+    def empty_env: .runtime_ref == null and .framework_ref == null and .answers_unparsed == null and .lock == null
+      and all(.pins[]; .runtime == null and .framework == null and .unparsed == null);
+    [change("runtime_ref"; ".copier-answers.yml"; $r.runtime_ref; $h.runtime_ref),
+     change("framework_ref"; ".copier-answers.yml"; $r.framework_ref; $h.framework_ref),
+     change("answers_unparsed"; ".copier-answers.yml"; $r.answers_unparsed; $h.answers_unparsed),
+     (("pyproject.toml", "pixi.toml") as $f
+      | change("runtime_pin"; $f; $r.pins[$f].runtime; $h.pins[$f].runtime),
+        change("framework_pin"; $f; $r.pins[$f].framework; $h.pins[$f].framework),
+        change("pin_unparsed"; $f; $r.pins[$f].unparsed; $h.pins[$f].unparsed)),
+     change("lock"; "pixi.lock"; $r.lock; $h.lock)] as $changes
+    | (if ($r | empty_env) and ($h | empty_env) then "not-pinned"
+       elif ($changes | length) == 0 then "unchanged"
+       elif $acc != null then "accepted"
+       else "changed" end) as $status
+    | {run: {ref: $run_ref, commit: $run}, head: {ref: $head_ref, commit: $head}, run_in_head: $inhead,
+       status: $status, changes: $changes, environment_sha256: $fp, ledger_ok: $ledger_ok,
+       acceptance: (if $status == "accepted" then $acc else null end), hold: ($status == "changed")}')" ||
+    sr_die 2 "cannot assemble the environment evidence"
+  printf '%s\n' "$doc"
+  status="$(printf '%s' "$doc" | jq -r .status)"
+  local kinds
+  kinds="$(printf '%s' "$doc" | jq -r '[.changes[] | .kind + " (" + .path + ")"] | join(", ")')"
+  [ "$inhead" != false ] || printf 'environment note: the head %s does not contain the run commit %s\n' \
+    "$(printf '%s' "$head" | cut -c1-12)" "$(printf '%s' "$run" | cut -c1-12)" >&2
+  case "$status" in
+    not-pinned)
+      printf 'environment note: no environment pin was found, so the environment is not compared\n' >&2 ;;
+    accepted)
+      printf 'environment accepted: %s changed after the operator run, accepted by %s (%s)\n' "$kinds" \
+        "$(printf '%s' "$doc" | jq -r '.acceptance.by')" "$(printf '%s' "$doc" | jq -r '.acceptance.source')" >&2 ;;
+    changed)
+      printf 'environment hold: the execution environment changed between the operator run %s and the head %s: %s\n' \
+        "$(printf '%s' "$run" | cut -c1-12)" "$(printf '%s' "$head" | cut -c1-12)" "$kinds" >&2
+      [ "$needticket" = 0 ] || printf 'environment note: the ledger has several entries, so no acceptance is read: pass --ticket TICKET\n' >&2
+      [ "${lapsed:-0}" = 0 ] || printf 'environment note: an acceptance for this run names another environment, so it lapsed\n' >&2
+      [ "$ledger_ok" != false ] || printf 'next: repair the ledger first (sqlreview.sh ledger check), then read the acceptance again\n' >&2
+      printf 'next: a new authorised operator run at the head, or a human acceptance recorded in the ledger (environment_acceptances) for run %s and environment %s\n' \
+        "$(printf '%s' "$run" | cut -c1-12)" "$(printf '%s' "$fp" | cut -c1-12)" >&2
+      return 12 ;;
+  esac
+  return 0
+}
+
 cmd_amend_check() {
   sr_need_jq
   local rows kind id field rule out="" rc=0 nl='
@@ -1496,6 +1757,7 @@ case "$cmd" in
 esac
 case "$cmd" in
   evidence) cmd_evidence "$@" ;;
+  environment) cmd_environment "$@" ;;
   amend-check) cmd_amend_check "$@" ;;
   fetch-command) cmd_fetch_command "$@" ;;
   check) cmd_check "$@" ;;
