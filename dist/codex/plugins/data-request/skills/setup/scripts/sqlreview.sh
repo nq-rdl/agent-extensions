@@ -131,8 +131,10 @@
 #                                              handoff has neither. needs: supplied_kinds for a reference or handoff
 #                                              (release.sh runtime must report it yes). findings, by line or name and
 #                                              rule, never a value: header-unreadable, unsafe-declaration, kind-format,
-#                                              not-created, not-loaded, not-joined, inline-load, identifier-literal (a
-#                                              literal compared with a supplied or identifier-named column, or a quoted
+#                                              not-created, not-loaded, not-joined, no-unmatched-batch (a cohort or
+#                                              handoff with no unmatched batch), inline-load, identifier-literal (a
+#                                              literal compared with a personal, sensitive or health column, a key of a
+#                                              cohort or handoff, an identifier-named column, or a quoted
 #                                              prefix-and-digits value), no-dvc-pointer, no-template, provenance-unreadable.
 #                                              literals lists each other VALUES list for review (a recorded code list may
 #                                              use one). It never opens a file under data/. Exit 10 with findings and
@@ -826,8 +828,13 @@ SR_SUPPLIED_JQ='
 def esc: gsub("(?<c>[.*+?^${}()|\\[\\]\\\\])"; "\\\(.c)");
 def safe_id: type == "string" and test("^[A-Za-z_][A-Za-z0-9_]{0,115}$");
 def safe_file: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_.-]{0,250}\\.csv$");
-gsub("\r"; "") | split("\n") as $L
-| [range(0; $L | length) as $i | select($L[$i] | startswith("-- @supplied: "))
+gsub("\r"; "") as $txt | ($txt | split("\n")) as $L
+# $S is $L without block and line comments, so the structural tests read statements only. Line numbers hold.
+| ($txt | gsub("(?<c>/\\*[\\s\\S]*?\\*/)"; (.c | gsub("[^\n]"; ""))) | split("\n") | map(sub("--.*$"; ""))) as $S
+| def isgo: test("^[[:space:]]*GO[[:space:]]*$"; "i");
+  def blockend($from): ([range($from + 1; $L | length) | select(($L[.] | isgo) or ($L[.] | startswith("-- @")))][0]
+                        // ($L | length));
+[range(0; $L | length) as $i | select($L[$i] | startswith("-- @supplied: "))
    | {line: ($i + 1), doc: (try ($L[$i][14:] | fromjson) catch null)}] as $heads
 | ([$heads[] | .line]) as $headlines
 | [$heads[] | select(.doc | type == "object") | .doc as $d | .line as $hl
@@ -835,32 +842,45 @@ gsub("\r"; "") | split("\n") as $L
         and (($d.file // "x.csv") | safe_file)
      then ($d.table[1:] | esc) as $b | ("(\"#" + $b + "\"|\\[#" + $b + "\\]|#" + $b + "\\b)") as $t
        | ([range(0; $L | length) | select($L[.] | rtrimstr(" ") == "-- @supplied-load: " + $d.name)][0]) as $lp
-       | (if $lp == null then null
-          else ([range($lp + 1; $L | length) | select($L[.] | test("^[[:space:]]*GO[[:space:]]*$"; "i"))][0]
-                // ($L | length)) end) as $le
+       | (if $lp == null then null else blockend($lp) end) as $le
+       | ([range(0; $L | length) | select($L[.] | rtrimstr(" ") == "-- @supplied-unmatched: " + $d.name)][0]) as $up
+       | (if $up == null then null else blockend($up) end) as $ue
        | def inload($i): $lp != null and $i >= $lp and $i < $le;
+       def inunmatched($i): $up != null and $i >= $up and $i < $ue;
+       def stmtend($i): ([range($i; $L | length) | select(($S[.] | test(";[[:space:]]*$"))
+                          or (. > $i and ($S[.] | isgo)))][0] // ($L | length - 1)) as $j
+         | if $S[$j] | isgo then $j - 1 else $j end;
+       def inserts: [range(0; $L | length) | select($S[.] | test("INSERT[[:space:]]+INTO[[:space:]]+" + $t; "i"))
+                     | {start: ., end: stmtend(.)}];
        ($d.kind // "cohort") as $k
        | {line: $hl, name: $d.name, kind: $k, format: $d.format, table: $d.table, key: $d.key, file: ($d.file // null),
-          created: any($L[]; test("^[[:space:]]*CREATE[[:space:]]+TABLE[[:space:]]+" + $t; "i")),
+          created: any($S[]; test("^[[:space:]]*CREATE[[:space:]]+TABLE[[:space:]]+" + $t; "i")),
           loaded: ($lp != null),
           joined: any(range(0; $L | length); . as $i | ($headlines | index($i + 1)) == null and (inload($i) | not)
-                      and ($L[$i] | test("^[[:space:]]*(DROP|CREATE)[[:space:]]"; "i") | not)
-                      and ($L[$i] | test("(FROM|JOIN)[[:space:]]+" + $t; "i"))),
+                      and (inunmatched($i) | not)
+                      and ($S[$i] | test("^[[:space:]]*(DROP|CREATE)[[:space:]]"; "i") | not)
+                      and ($S[$i] | test("(FROM|JOIN)[[:space:]]+" + $t; "i"))),
           unmatched_batch: any($L[]; rtrimstr(" ") == "-- @supplied-unmatched: " + $d.name),
           kind_ok: (($k == "cohort" and $d.format == 1) or (($k == "reference" or $k == "handoff") and $d.format == 2)),
-          inline: [range(0; $L | length) | select(($L[.] | test("INSERT[[:space:]]+INTO[[:space:]]+" + $t; "i")
-                     and test("\\bVALUES\\b"; "i")) or (inload(.) and ($L[.] | test("\\bVALUES\\b"; "i")))) | . + 1],
-          columns: [($d.columns // [])[] | .name? | select(safe_id)],
+          inline: ([inserts[] | select(any(range(.start; .end + 1); $S[.] | test("\\bVALUES\\b"; "i"))) | .start + 1]
+                   + [range(0; $L | length) | select(inload(.) and ($S[.] | test("\\bVALUES\\b"; "i"))) | . + 1] | unique),
+          inline_all: ([inserts[] | select(any(range(.start; .end + 1); $S[.] | test("\\bVALUES\\b"; "i")))
+                        | range(.start + 1; .end + 2)]
+                       + [range(0; $L | length) | select(inload(.) and ($S[.] | test("\\bVALUES\\b"; "i"))) | . + 1] | unique),
+          columns: ([($d.columns // [])[] | select(.name? | safe_id)
+                       | select((.sensitivity // "" | type == "string") and (.sensitivity | ascii_downcase
+                                | . == "personal" or . == "sensitive" or . == "health")) | .name]
+                    + (if $k == "cohort" or $k == "handoff" then [($d.key // [])[] | select(safe_id)] else [] end)),
           needs: (if $k == "cohort" then null else "supplied_kinds" end)}
      else {unsafe: $hl} end] as $decls
-| ([$decls[] | .inline[]?]) as $inline
+| ([$decls[] | .inline_all[]?]) as $inline
 | (["urn", "mrn", "study_?id", "person_?id", "patient_?id", "participant_?id", "alias", "nhi", "ur_?number"]
    + [$decls[] | .columns[]? | esc] | unique | join("|")) as $cols
 | ("(^|[^A-Za-z0-9_])(" + $cols + ")[\"\\]]?[[:space:]]*(=|<>|!=|LIKE[[:space:]]|IN[[:space:]]*\\()[[:space:]]*(N?\u0027|[0-9])") as $cmp
 | [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null) | $L[$i] as $x
    | select(($x | test($cmp; "i")) or ($x | test("\u0027[A-Za-z]{1,8}-?[0-9]{5,}\u0027")))
    | {line: ($i + 1), rule: "identifier-literal"}] as $idlit
-| {declarations: [$decls[] | select(has("unsafe") | not) | del(.kind_ok, .inline, .columns)],
+| {declarations: [$decls[] | select(has("unsafe") | not) | del(.kind_ok, .inline, .inline_all, .columns)],
    literals: [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null)
               | select(($inline | index($i + 1)) == null) | select($L[$i] | test("\\bVALUES[[:space:]]*\\("; "i"))
               | {line: ($i + 1), rule: "values-list"}],
@@ -871,6 +891,7 @@ gsub("\r"; "") | split("\n") as $L
           (if .created then empty else {name: $d.name, rule: "not-created"} end),
           (if .loaded then empty else {name: $d.name, rule: "not-loaded"} end),
           (if .joined then empty else {name: $d.name, rule: "not-joined"} end),
+          (if .unmatched_batch or .kind == "reference" then empty else {name: $d.name, rule: "no-unmatched-batch"} end),
           (.inline[] | {name: $d.name, line: ., rule: "inline-load"})]
      + $idlit)}'
 
@@ -878,12 +899,15 @@ cmd_supplied() {
   [ $# -eq 1 ] || usage
   case "$1" in ""|-*) usage ;; esac
   sr_need_jq
-  local sql="$1" out top n name file kind ptr tpl decls i=0
+  local sql="$1" out top base n name file kind ptr tpl decls i=0
   # Read as given, like notes: the reviewed-tree rule applies here, so data/ and unreviewed sql/ are refused.
   sr_guard_input "$sql" helper-render
   [ -f "$sql" ] && [ -r "$sql" ] || sr_die 2 "no such readable file: $sql"
   out="$(jq -Rs "$SR_SUPPLIED_JQ" < "$sql")" || sr_die 2 "cannot read $sql"
+  # Paths are relative to the initialised project root (the directory holding .sqlreview/), else the git toplevel.
   top="$(git -C "$(dirname "$sql")" rev-parse --show-toplevel 2>/dev/null)" || top=""
+  base="$(sr_find_root)" || base=""
+  if [ -n "$base" ] && git -C "$base" rev-parse --show-toplevel >/dev/null 2>&1; then top="$base"; fi
   decls="$(printf '%s' "$out" | jq -c '.declarations')"
   n="$(printf '%s' "$decls" | jq 'length')"
   # Provenance by existence in the git index only. No file under data/ is opened or read.

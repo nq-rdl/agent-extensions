@@ -352,6 +352,7 @@ SQLREVIEW_INPUTS = {
     "ledger": [["check", D], ["set", "nq-rdl/x#1", D], ["get", "nq-rdl/x#1", "--against", D],
                ["--session", "check", D]],
     "slug": [[D]],
+    "supplied": [[D]],
     "fingerprint": [[D]],
     "snapshot": [[SLUG, D]],
     "move": [["sql/v1/q.sql", D]],

@@ -69,7 +69,9 @@ pointer and the template. ``needs`` names the runtime guarantee that the kind re
 Its findings name a rule and a line or a declaration, never a value. Fix each finding at the
 builder. ``identifier-literal`` and ``inline-load`` mean that a value is in the SQL: move the
 value into a supplied table. A ``literals`` entry is a ``VALUES`` list for review, because a
-recorded code list can use one. A clean result is not permission: the check cannot see every
+recorded code list can use one. ``no-unmatched-batch`` means that a
+``cohort`` or ``handoff`` declaration has no unmatched batch. The checks for a create, a join and an
+inline load read statements and skip comments. A clean result is not permission: the check cannot see every
 form of a value.
 
 The scaffold child's runbook gives ``pixi run uat-supplied`` for UAT of a supplied table. The gate

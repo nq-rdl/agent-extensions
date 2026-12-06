@@ -54,12 +54,14 @@ def reference_sql(header=CODES_HEADER):
 
 
 class Project:
-    def __init__(self, tmp, sql=COHORT_SQL, pointer=True, template=True):
-        self.root = Path(tmp)
-        git(self.root, "init", "-q", "-b", "main")
-        git(self.root, "config", "user.email", "t@example.org")
-        git(self.root, "config", "user.name", "t")
-        r = self.sqlreview("init")
+    def __init__(self, tmp, sql=COHORT_SQL, pointer=True, template=True, sub=""):
+        self.top = Path(tmp)
+        self.root = self.top / sub if sub else self.top
+        self.root.mkdir(parents=True, exist_ok=True)
+        git(self.top, "init", "-q", "-b", "main")
+        git(self.top, "config", "user.email", "t@example.org")
+        git(self.top, "config", "user.name", "t")
+        r = self.sqlreview("init", env={"SQLREVIEW_ROOT": str(self.root)})
         assert r.returncode == 0, r.stderr
         self.write(SQL_PATH, sql)
         if pointer:
@@ -68,8 +70,8 @@ class Project:
         if template:
             self.write("conf/base/supplied/sample_cohort.template.csv", "study_id,participant_urn\n")
             self.write("conf/base/supplied/sample_codes.template.csv", "code\n")
-        git(self.root, "add", "-A")
-        git(self.root, "commit", "-q", "-m", "request")
+        git(self.top, "add", "-A")
+        git(self.top, "commit", "-q", "-m", "request")
         # The supplied file itself is gitignored in a child. A FIFO here hangs any command that opens it.
         os.mkfifo(self.root / "data" / "00_raw" / "sample_cohort.csv") if pointer else None
 
@@ -78,8 +80,8 @@ class Project:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
 
-    def sqlreview(self, *args):
-        return subprocess.run(["bash", str(SQLREVIEW), *args], cwd=self.root, env=clean_env(),
+    def sqlreview(self, *args, env=None):
+        return subprocess.run(["bash", str(SQLREVIEW), *args], cwd=self.root, env={**clean_env(), **(env or {})},
                               capture_output=True, text=True, timeout=30)
 
 
@@ -201,6 +203,133 @@ class Paths(Base):
         r = p.sqlreview("supplied", "data/01_interim/x.sql")
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertEqual(r.stdout, "")
+
+
+def without_from_join(sql, keep_unmatched=False):
+    """Drop every line with FROM or JOIN, optionally keeping the line after the unmatched marker."""
+    out, prev = [], ""
+    for line in sql.splitlines():
+        keep = "FROM" not in line.upper() and "JOIN" not in line.upper()
+        if keep_unmatched and prev.startswith("-- @supplied-unmatched:"):
+            keep = True
+        if keep:
+            out.append(line)
+        prev = line
+    return "\n".join(out) + "\n"
+
+
+class Statements(Base):
+    def test_the_unmatched_batch_does_not_count_as_a_join(self):
+        sql = without_from_join(COHORT_SQL, keep_unmatched=True)
+        self.assertIn('FROM "#SampleCohort" WHERE NOT EXISTS', sql)
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertIn("not-joined", self.rules(out))
+
+    def test_another_step_that_reads_the_table_still_counts(self):
+        sql = without_from_join(COHORT_SQL, keep_unmatched=True).replace(
+            "-- @extract: cohort", '-- @extract: cohort\nSELECT 1 FROM "#SampleCohort";')
+        out, _ = self.check(self.project(sql=sql))
+        self.assertEqual(out["findings"], [])
+
+    def test_a_commented_reference_is_not_a_join(self):
+        sql = without_from_join(COHORT_SQL).replace(
+            "-- @extract: cohort",
+            '-- @extract: cohort\n-- FROM "#SampleCohort"\n/* JOIN "#SampleCohort"\n   ON 1 = 1 */')
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertIn("not-joined", self.rules(out))
+
+    def test_a_commented_create_is_not_a_create(self):
+        sql = COHORT_SQL.replace('CREATE TABLE "#SampleCohort" (', '-- CREATE TABLE "#SampleCohort" (\nSELECT 1; /*', 1)
+        sql = sql.replace('GO\nCREATE UNIQUE', '*/\nGO\nCREATE UNIQUE', 1)
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertIn("not-created", self.rules(out))
+
+    def test_a_commented_out_inline_load_is_not_a_finding(self):
+        sql = COHORT_SQL.replace("-- @extract: cohort",
+                                 "-- @extract: cohort\n-- INSERT INTO \"#SampleCohort\" VALUES ('A')\n"
+                                 "/* INSERT INTO \"#SampleCohort\" VALUES ('B') */")
+        out, _ = self.check(self.project(sql=sql))
+        self.assertNotIn("inline-load", self.rules(out))
+
+    def test_a_value_in_a_comment_is_still_an_identifier_literal(self):
+        sql = COHORT_SQL.replace("-- @extract: cohort",
+                                 f"-- @extract: cohort\n-- WHERE \"participant_urn\" = '{LEAK}'")
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertEqual(self.rules(out), {"identifier-literal"})
+
+    def test_an_inline_load_across_lines_is_a_finding(self):
+        sql = COHORT_SQL.replace("-- @extract: cohort",
+                                 "-- @extract: cohort\nINSERT INTO \"#SampleCohort\" (\"study_id\")\n"
+                                 "VALUES ('A');")
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertIn("inline-load", self.rules(out))
+        (f,) = [f for f in out["findings"] if f["rule"] == "inline-load"]
+        self.assertIsInstance(f["line"], int)
+
+    def test_a_statement_ended_by_a_semicolon_does_not_reach_a_later_values(self):
+        sql = COHORT_SQL.replace("-- @extract: cohort",
+                                 "-- @extract: cohort\nINSERT INTO \"#SampleCohort\" SELECT 1;\n"
+                                 "INSERT INTO \"#Other\" VALUES ('A');")
+        out, _ = self.check(self.project(sql=sql))
+        self.assertNotIn("inline-load", self.rules(out))
+
+    def test_the_load_block_ends_at_the_next_marker_without_a_go(self):
+        sql = reference_sql().replace("GO\n-- @extract: events", "-- @extract: events")
+        self.assertEqual(sql.count("\nGO\n"), 1)
+        out, _ = self.check(self.project(sql=sql))
+        (d,) = out["declarations"]
+        self.assertIs(d["joined"], True)
+        self.assertEqual(out["findings"], [])
+
+
+class UnmatchedBatch(Base):
+    def test_a_cohort_without_an_unmatched_batch_is_a_finding(self):
+        sql = COHORT_SQL.replace("-- @supplied-unmatched: sample_cohort", "-- note")
+        out, err = self.check(self.project(sql=sql), rc=10)
+        self.assertIn({"name": "sample_cohort", "rule": "no-unmatched-batch"}, out["findings"])
+        self.assertIn("supplied finding: no-unmatched-batch sample_cohort", err)
+
+    def test_a_handoff_without_an_unmatched_batch_is_a_finding(self):
+        sql = reference_sql(CODES_HEADER.replace('"kind": "reference"', '"kind": "handoff"'))
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertEqual(self.rules(out), {"no-unmatched-batch"})
+
+    def test_a_reference_needs_no_unmatched_batch(self):
+        out, _ = self.check(self.project(sql=reference_sql()))
+        self.assertNotIn("no-unmatched-batch", self.rules(out))
+
+
+class ColumnRule(Base):
+    def test_a_public_reference_column_is_not_an_identifier(self):
+        sql = reference_sql() + "SELECT 1 FROM \"omop\".\"events\" WHERE \"code\" = 'E11';\n"
+        out, _ = self.check(self.project(sql=sql))
+        self.assertNotIn("identifier-literal", self.rules(out))
+
+    def test_a_sensitive_reference_column_is_an_identifier(self):
+        header = CODES_HEADER.replace('"sensitivity": "public"', '"sensitivity": "Health"')
+        sql = reference_sql(header) + "SELECT 1 FROM \"omop\".\"events\" WHERE \"code\" = 'E11';\n"
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertEqual(self.rules(out), {"identifier-literal"})
+
+    def test_a_cohort_key_column_is_an_identifier(self):
+        header_sql = COHORT_SQL.replace('"sensitivity": "personal"', '"sensitivity": "public"')
+        sql = header_sql.replace("-- @extract: cohort", "-- @extract: cohort\nSELECT 1 WHERE \"study_id\" = 'A1';")
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertEqual(self.rules(out), {"identifier-literal"})
+
+
+class ProvenanceRoot(Base):
+    def test_a_project_below_the_git_toplevel_finds_its_tracked_files(self):
+        p = self.project(sub="proj")
+        self.assertNotEqual(p.root, p.top)
+        out, _ = self.check(p)
+        (d,) = out["declarations"]
+        self.assertIs(d["dvc_pointer"], True)
+        self.assertIs(d["template"], True)
+
+    def test_a_project_below_the_git_toplevel_still_reports_missing_files(self):
+        out, _ = self.check(self.project(sub="proj", pointer=False, template=False), rc=10)
+        self.assertEqual(self.rules(out), {"no-dvc-pointer", "no-template"})
 
 
 TREES = (("skills", "data-request-"), ("plugins/data-request/skills", ""),
