@@ -282,6 +282,45 @@ class Statements(Base):
         self.assertEqual(out["findings"], [])
 
 
+class WholeStatements(Base):
+    def base(self):
+        return without_from_join(COHORT_SQL, keep_unmatched=True)
+
+    def test_a_join_split_across_lines_is_a_join(self):
+        sql = self.base().replace("-- @extract: cohort",
+                                  '-- @extract: cohort\nSELECT x\nFROM\n    "#SampleCohort" c;')
+        out, _ = self.check(self.project(sql=sql))
+        self.assertNotIn("not-joined", self.rules(out))
+
+    def test_a_comma_join_is_a_join(self):
+        sql = self.base().replace("-- @extract: cohort",
+                                  '-- @extract: cohort\nSELECT x\nFROM other o,\n  "#SampleCohort" c;')
+        out, _ = self.check(self.project(sql=sql))
+        self.assertNotIn("not-joined", self.rules(out))
+
+    def test_a_values_list_in_a_later_statement_without_a_semicolon_is_not_an_inline_load(self):
+        sql = self.base().replace("-- @extract: cohort",
+                                  '-- @extract: cohort\nINSERT INTO "#SampleCohort" ("study_id")\nSELECT s.id FROM src s\n'
+                                  'SELECT * FROM (VALUES (1),(2)) v(a)\nSELECT y FROM "#SampleCohort"')
+        out, _ = self.check(self.project(sql=sql))
+        self.assertNotIn("inline-load", self.rules(out))
+        (d,) = out["declarations"]
+        self.assertIs(d["joined"], True)
+
+    def test_an_insert_select_continuation_stays_one_statement(self):
+        sql = self.base().replace("-- @extract: cohort",
+                                  '-- @extract: cohort\nINSERT INTO "#SampleCohort" ("study_id")\nSELECT 1\nUNION ALL\n'
+                                  "SELECT 2\nVALUES ('A')")
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertIn("inline-load", self.rules(out))
+
+    def test_a_delete_from_the_table_is_not_a_join(self):
+        sql = self.base().replace("-- @extract: cohort",
+                                  '-- @extract: cohort\nDELETE FROM "#SampleCohort" WHERE "study_id" IS NULL;')
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertIn("not-joined", self.rules(out))
+
+
 class UnmatchedBatch(Base):
     def test_a_cohort_without_an_unmatched_batch_is_a_finding(self):
         sql = COHORT_SQL.replace("-- @supplied-unmatched: sample_cohort", "-- note")

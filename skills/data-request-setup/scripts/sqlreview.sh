@@ -125,7 +125,8 @@
 #   supplied SQL                               read-only, value-free check of the supplied tables of one SQL file (#516):
 #                                              each -- @supplied: declaration with its name, kind (cohort, reference or
 #                                              handoff), format, table and key, and whether the script creates, loads
-#                                              (-- @supplied-load:) and joins (FROM or JOIN) the declared # table, has an
+#                                              (-- @supplied-load:) and joins (FROM, JOIN or a comma join, read across
+#                                              lines and not DELETE FROM) the declared # table, has an
 #                                              unmatched batch, and whether git tracks data/00_raw/<file>.dvc and
 #                                              conf/base/supplied/<name>.template.csv, by existence only, never content. A
 #                                              handoff has neither. needs: supplied_kinds for a reference or handoff
@@ -834,7 +835,33 @@ gsub("\r"; "") as $txt | ($txt | split("\n")) as $L
 | def isgo: test("^[[:space:]]*GO[[:space:]]*$"; "i");
   def blockend($from): ([range($from + 1; $L | length) | select(($L[.] | isgo) or ($L[.] | startswith("-- @")))][0]
                         // ($L | length));
-[range(0; $L | length) as $i | select($L[$i] | startswith("-- @supplied: "))
+# $sid holds the first line of the statement that each line belongs to. A statement ends at a semicolon, a GO line or a
+# marker. It also ends before a line that starts a new statement keyword, so T-SQL without semicolons still splits.
+def hardkw: ["INSERT", "UPDATE", "DELETE", "DECLARE", "DROP", "CREATE", "EXEC", "EXECUTE", "SET", "IF", "MERGE", "TRUNCATE"];
+def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] | length);
+($S | map(gsub("\u0027[^\u0027]*\u0027"; "\u0027\u0027") | sub("[[:space:]]+$"; ""))) as $C
+| (reduce range(0; $L | length) as $i ({sid: [], start: 0, depth: 0, fresh: true, kw: "", sel0: false, prev: ""};
+    ($C[$i]) as $c
+    | ($c | capture("^[[:space:]]*(?<w>[A-Za-z]+)")? // {w: ""} | .w | ascii_upcase) as $first
+    | if ($L[$i] | startswith("-- @")) or ($L[$i] | isgo) then .sid[$i] = $i | .fresh = true | .depth = 0 | .prev = ""
+      elif $c == "" then .sid[$i] = (if .fresh then $i else .start end)
+      else
+        (.fresh
+         or (.depth == 0
+             and ((($first | IN(hardkw[])) and .kw != "MERGE" and (($first == "SET" and .kw == "UPDATE") | not)
+                   and (($first == "IF" and .kw == "DROP") | not))
+                  or ($first == "WITH" and ($c | test("^[[:space:]]*WITH[[:space:]]+[A-Za-z_\\[]"; "i")))
+                  or ($first == "SELECT"
+                      and ((((.kw | IN("INSERT", "CREATE", "MERGE", "WITH")) and (.sel0 | not))
+                            or (.prev | test("(\\(|,|[[:space:]]UNION|[[:space:]]ALL|[[:space:]]INTERSECT|[[:space:]]EXCEPT|[[:space:]]AS|[=<>+*/-])$"; "i"))) | not))))) as $split
+        | (if $split then .start = $i | .kw = $first | .depth = 0 | .sel0 = false else . end)
+        | .sid[$i] = .start
+        | (if .depth == 0 and (($first == "SELECT") or (.kw | IN("INSERT", "CREATE", "MERGE")) and ($c | test("\\bSELECT\\b"; "i")))
+           then .sel0 = true else . end)
+        | .depth += pcount($c) | .prev = $c | .fresh = ($c | test(";$"))
+      end) | .sid) as $sid
+| ($sid | . as $a | reduce range(0; length) as $i ({}; .[$a[$i] | tostring] = $i)) as $lastof
+| [range(0; $L | length) as $i | select($L[$i] | startswith("-- @supplied: "))
    | {line: ($i + 1), doc: (try ($L[$i][14:] | fromjson) catch null)}] as $heads
 | ([$heads[] | .line]) as $headlines
 | [$heads[] | select(.doc | type == "object") | .doc as $d | .line as $hl
@@ -847,19 +874,18 @@ gsub("\r"; "") as $txt | ($txt | split("\n")) as $L
        | (if $up == null then null else blockend($up) end) as $ue
        | def inload($i): $lp != null and $i >= $lp and $i < $le;
        def inunmatched($i): $up != null and $i >= $up and $i < $ue;
-       def stmtend($i): ([range($i; $L | length) | select(($S[.] | test(";[[:space:]]*$"))
-                          or (. > $i and ($S[.] | isgo)))][0] // ($L | length - 1)) as $j
-         | if $S[$j] | isgo then $j - 1 else $j end;
+       def stmtend($i): $lastof[$sid[$i] | tostring];
        def inserts: [range(0; $L | length) | select($S[.] | test("INSERT[[:space:]]+INTO[[:space:]]+" + $t; "i"))
                      | {start: ., end: stmtend(.)}];
        ($d.kind // "cohort") as $k
        | {line: $hl, name: $d.name, kind: $k, format: $d.format, table: $d.table, key: $d.key, file: ($d.file // null),
           created: any($S[]; test("^[[:space:]]*CREATE[[:space:]]+TABLE[[:space:]]+" + $t; "i")),
           loaded: ($lp != null),
-          joined: any(range(0; $L | length); . as $i | ($headlines | index($i + 1)) == null and (inload($i) | not)
-                      and (inunmatched($i) | not)
-                      and ($S[$i] | test("^[[:space:]]*(DROP|CREATE)[[:space:]]"; "i") | not)
-                      and ($S[$i] | test("(FROM|JOIN)[[:space:]]+" + $t; "i"))),
+          joined: any([range(0; $L | length) | . as $i | select(($headlines | index($i + 1)) == null and (inload($i) | not)
+                                                         and (inunmatched($i) | not))] | group_by($sid[.])[];
+                      map($S[.]) | join(" ") | select(test("^[[:space:]]*(DROP|CREATE)[[:space:]]"; "i") | not)
+                      | gsub("DELETE[[:space:]]+FROM[[:space:]]+"; "DELETE "; "i")
+                      | test("(FROM|JOIN|,)[[:space:]]*" + $t; "i")),
           unmatched_batch: any($L[]; rtrimstr(" ") == "-- @supplied-unmatched: " + $d.name),
           kind_ok: (($k == "cohort" and $d.format == 1) or (($k == "reference" or $k == "handoff") and $d.format == 2)),
           inline: ([inserts[] | select(any(range(.start; .end + 1); $S[.] | test("\\bVALUES\\b"; "i"))) | .start + 1]
