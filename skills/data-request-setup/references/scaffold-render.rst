@@ -55,6 +55,11 @@ Run ``git status`` and ``git diff`` and confirm each of these:
 * ``answers.yaml`` and ``answers.intake.json`` are unchanged.
 * ``.copier-answers.yml`` names the scaffold, the chosen tag and the three values that you passed.
   A seed value that came through is a failed render. Render again.
+* ``runtime_ref`` is the chosen tag. A packaged render (v0.5.2 and later) pins the extract
+  runtime there, separately from ``framework_ref``. After the render and the ``pixi lock``
+  commit, run ``release.sh runtime`` from the setup scripts. Confirm that it reports
+  ``layout: packaged``, the chosen tag as ``template.version`` and ``runtime.version``, and
+  ``status: complete``. Report each ``runtime note:`` line.
 * Intake only: the seed's workflow files under ``.github/workflows/`` are unchanged. Check
   ``release.yaml``, ``template-sync.yml`` and ``copier-runner.yml`` when they exist. A triage
   render drops some files on purpose and lists each one, as ``repositories.rst`` describes.

@@ -19,9 +19,9 @@ class DeliveryGuidanceTests(unittest.TestCase):
                 for phrase in (
                     "1,048,575 data rows", "16,384 columns", "32,767 characters",
                     "31 characters", "unique without regard to case",
-                    "template/src/services/file_manager.py", "template/scripts/run_extract.py",
+                    "src/services/file_manager.py", "packages/rdl-extract/src/rdl_extract/runner.py",
                     "both row and column dimensions", "Parquet retains every captured",
-                    "cell truncation", "older child runners may differ",
+                    "cell truncation", "Other runners may differ", "release.sh runtime",
                 ):
                     self.assertIn(phrase, text)
 

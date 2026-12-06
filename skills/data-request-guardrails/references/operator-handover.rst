@@ -33,14 +33,38 @@ The hand-over template
    An agent push moves the remote and breaks the operator push. Write the hold in the
    hand-over and lift it only when the operator reports back.
 
-Check the scaffold version first
+Check the selected runtime first
 --------------------------------
 
-Before you describe what the runner prints, writes or accepts, read the scaffold
-version that the child pins. Do not rely on a version that you read earlier in the
-session, because the pin can move. Describe only the output that the pinned version
-produces. If the pinned version lacks a feature that you want to name, say so and give
-the route that the pinned version supports.
+Before you describe what the runner prints, writes or accepts, read the runtime that the
+child selects at the head that the operator will run. Do not rely on a version that you read
+earlier in the session, because the pins can move. Run this from the child root:
+
+.. code-block:: bash
+
+   bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/release.sh" runtime <head commit>
+
+The report reads the commit from git and needs no ``.sqlreview/``. Use it as follows:
+
+* **Layout.** ``packaged`` means that the extract runtime ``rdl-extract`` runs, and
+  ``scripts/run_extract.py`` is only a shim. ``legacy`` means that the runner is
+  ``scripts/run_extract.py`` in the child itself. ``unknown`` means that you cannot name the runner.
+* **Versions.** The template revision (``template.version``), ``runtime_ref`` and
+  ``framework_ref`` are separate. The commits in ``pixi.lock`` are what the operator installs.
+  Name each one in the hand-over. Never name the template revision as the runtime.
+* **Command.** Give the ``execution.command`` form. Give ``execution.framework_command`` for a
+  builder run or a supplied table, because only the framework environment holds query-builder.
+* **Guarantees.** State a run behaviour only when its guarantee is ``yes``. A newer template with
+  an older runtime does not gain the newer runtime's guarantees. For example, a builder run is
+  checked against the recorded SQL only when ``recorded_sql_binding`` is ``yes``. With ``no``,
+  say that the run does not make that check, and give the route that the runtime supports.
+* **Missing facts.** Exit 10 lists each missing fact or disagreement on stderr. Report each one
+  to the engineer. Do not fill a gap with the newest behaviour. A ``pins disagree`` problem
+  goes to ``pixi run pin-check`` in the child before any run.
+* **Source.** To confirm a detail, read the implementation at ``source``. For a packaged
+  runtime, read its subdirectory at the locked commit and its ``compat.json``. For a legacy
+  runner, read ``scripts/run_extract.py`` at the head. The template's
+  ``scripts/scaffold_compat.json`` lists the runtimes that the template accepts.
 
 Probes never run through the extract runner
 -------------------------------------------

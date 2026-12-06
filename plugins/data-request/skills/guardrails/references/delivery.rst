@@ -12,13 +12,14 @@ Limits and canonical behaviour
 * **32,767 characters per cell**: splitting sheets does not fix long text.
 * **31 characters per sheet name**, unique without regard to case.
 
-The scaffold is the source of truth for delivery behaviour: inspect the child's
-pinned `template/src/services/file_manager.py
-<https://github.com/nq-rdl/data-analysis-scaffold/blob/main/template/src/services/file_manager.py>`_
-and `template/scripts/run_extract.py
-<https://github.com/nq-rdl/data-analysis-scaffold/blob/main/template/scripts/run_extract.py>`_
-before promising a format. Verified at scaffold revision
-``3a1099bfb283d6cb258803466599a17d6e45318a``; older child runners may differ.
+The scaffold is the source of truth for delivery behaviour. Before you promise a format,
+inspect the writer that the child actually runs. ``release.sh runtime`` names it
+(``source``). In a packaged child it is the ``rdl-extract`` runtime at its locked commit,
+``packages/rdl-extract/src/rdl_extract/runner.py``. The child's ``scripts/run_extract.py``
+is then only a shim. In a legacy child it is the child's own ``scripts/run_extract.py``.
+Also read the child's ``src/services/file_manager.py``. The names below were verified at
+scaffold revision ``3a1099bfb283d6cb258803466599a17d6e45318a``, before the packaged runtime.
+Other runners may differ.
 ``_EXCEL_DATA_ROWS`` and the column/name constants set the sheet limits;
 ``save_excel_workbook`` / ``build_workbook`` tile oversized frames across sheets
 in both row and column dimensions. Sheet names are sanitised, shortened and

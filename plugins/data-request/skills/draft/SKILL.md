@@ -121,6 +121,10 @@ Builder SQL is generated, so commit it through the scaffold's amend guard:
 4. Commit only after steps 2 and 3, and after the static `/data-request:validate` check passes. A block that
    names missing provenance means step 2 was skipped.
 
+The amend guard checks the commit. The operator's `--builder` run is checked against the recorded SQL only when
+`bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/release.sh" runtime` reports `recorded_sql_binding: yes`.
+With `no` or `unknown`, do not tell the operator that the run is bound to the reviewed SQL.
+
 Return the path, implemented cohort definition, evidence locations for mappings and
 conversions, and any unresolved limitations. Perform a static check using
 `/data-request:validate`; do not execute SQL against a database as part of drafting.

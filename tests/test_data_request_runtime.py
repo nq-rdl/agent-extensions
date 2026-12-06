@@ -1,0 +1,410 @@
+"""Version-aware run guidance: the extract runtime that a child actually selects (#541).
+
+`release.sh runtime [REF]` reads one commit of a child and reports, without guessing:
+
+* the layout: `packaged` (the rdl-extract runtime, scaffold v0.5.2 and later), `legacy` (the runner is
+  `scripts/run_extract.py` in the child itself) or `unknown`;
+* the template revision (`_commit`), `runtime_ref`, `framework_ref`, their manifest pins and the
+  commits that `pixi.lock` records for them;
+* the execution command, the implementation it runs and where to read that implementation;
+* each run guarantee for the runtime actually selected. A new template with an older runtime does not
+  gain the newer runtime's guarantees, such as the recorded-SQL binding;
+* missing metadata, which it reports (exit 10) and never fills with the newest behaviour.
+
+All fixtures are synthetic. The runner strips GIT_* and SQLREVIEW_* variables.
+"""
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPTS = REPO / "skills" / "data-request-setup" / "scripts"
+RELEASE = SCRIPTS / "release.sh"
+SCAFFOLD = "https://github.com/example-org/scaffold.git"
+QB = "https://github.com/example-org/query-builder.git"
+RT_COMMIT = "a" * 40
+QB_COMMIT = "b" * 40
+GUARANTEES = ("internal_extract_marker", "supplied_cohort_load", "supplied_step_handoff",
+              "supplied_kinds", "recorded_sql_binding")
+
+
+def clean_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "SQLREVIEW_"))}
+    env.pop("CLAUDE_PLUGIN_ROOT", None)
+    return env
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True,
+                          env=clean_env()).stdout.strip()
+
+
+def answers(template="v0.5.11", runtime="v0.5.11", framework="v0.10.0"):
+    lines = ["# Changes here will be overwritten by Copier; DO NOT EDIT"]
+    if template is not None:
+        lines.append(f"_commit: {template}")
+    lines.append(f"_src_path: {SCAFFOLD}")
+    if framework is not None:
+        lines.append(f"framework_ref: {framework}")
+    lines.append("project_slug: sample_cohort")
+    if runtime is not None:
+        lines.append(f"runtime_ref: {runtime}")
+    return "\n".join(lines) + "\n"
+
+
+def packaged_pyproject(runtime="v0.5.11", framework="v0.10.0"):
+    return f"""[project]
+name = "sample-cohort"
+
+[tool.pixi.tasks]
+test = {{ cmd = "python -m unittest", description = "tests" }}
+
+[tool.pixi.feature.framework.pypi-dependencies]
+query-builder = {{ git = "{QB}", rev = "{framework}", extras = ["harness"] }}
+
+[tool.pixi.feature.extract.pypi-dependencies]
+rdl-extract = {{ git = "{SCAFFOLD}", rev = "{runtime}", subdirectory = "packages/rdl-extract" }}
+
+[tool.pixi.feature.extract.tasks]
+extract = {{ cmd = "python -m rdl_extract", default-environment = "extract", description = "runner" }}
+
+[tool.pixi.environments]
+extract = ["extract"]
+framework = ["extract", "framework"]
+"""
+
+
+def legacy_pyproject(framework="v0.5.0"):
+    return f"""[project]
+name = "sample-cohort"
+
+[tool.pixi.tasks]
+extract = {{ cmd = "python scripts/run_extract.py", description = "Batch SQL extract runner" }}
+
+[tool.pixi.feature.framework.pypi-dependencies]
+query-builder = {{ git = "{QB}", rev = "{framework}", extras = ["harness"] }}
+"""
+
+
+def lock_v6(runtime="v0.5.11", framework="v0.10.0"):
+    out = ["version: 6", "environments:", "  default:", "    channels: []", "packages:"]
+    if runtime is not None:
+        out += [f"- pypi: git+{SCAFFOLD}?subdirectory=packages%2Frdl-extract&rev={runtime}#{RT_COMMIT}",
+                "  name: rdl-extract", "  version: 0.5.11", "  requires_dist:", "  - polars"]
+    if framework is not None:
+        out += [f"- pypi: git+{QB}?rev={framework}#{QB_COMMIT}", "  name: query-builder", "  version: 0.10.0"]
+    out += ["- conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2024a-h0c530f3_0.conda", "  name: tzdata"]
+    return "\n".join(out) + "\n"
+
+
+def lock_v5(framework="v0.5.0"):
+    return f"""version: 5
+packages:
+- kind: pypi
+  name: query-builder
+  version: 0.5.0
+  url: git+{QB}?rev={framework}#{QB_COMMIT}
+  requires_dist:
+  - pypika
+- kind: conda
+  name: tzdata
+  url: https://conda.anaconda.org/conda-forge/noarch/tzdata-2024a-h0c530f3_0.conda
+"""
+
+
+SHIM = '"""Path and import shim (spec 017). The extract runner is the pinned rdl-extract runtime."""\n' \
+       "from rdl_extract.runner import main  # noqa: F401\n"
+LEGACY_RUNNER = '"""Batch SQL extract runner."""\nimport re\n\ndef main():\n    return 0\n'
+COMPAT = json.dumps({"interface_level": 1, "consumes_runtime": True, "supported_templates": [],
+                     "supported_runtimes": ["v0.5.5", "v0.5.6", "v0.5.8", "v0.5.9", "v0.5.10"],
+                     "replaced_files": ["scripts/run_extract.py"]}, indent=2) + "\n"
+
+
+class Child:
+    def __init__(self, tmp, files):
+        self.root = Path(tmp)
+        git(self.root, "init", "-q", "-b", "main")
+        git(self.root, "config", "user.email", "t@example.org")
+        git(self.root, "config", "user.name", "t")
+        self.write({"README.md": "# sample cohort\n", **files})
+        self.commit("render")
+
+    def write(self, files):
+        for rel, text in files.items():
+            p = self.root / rel
+            if text is None:
+                p.unlink()
+                continue
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+
+    def commit(self, msg):
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", msg)
+        return git(self.root, "rev-parse", "HEAD")
+
+    def runtime(self, *args):
+        return subprocess.run(["bash", str(RELEASE), "runtime", *args], cwd=self.root, env=clean_env(),
+                              capture_output=True, text=True, timeout=60)
+
+
+def packaged_files(template="v0.5.11", runtime="v0.5.11", framework="v0.10.0"):
+    return {".copier-answers.yml": answers(template, runtime, framework),
+            "pyproject.toml": packaged_pyproject(runtime, framework),
+            "pixi.lock": lock_v6(runtime, framework),
+            "scripts/run_extract.py": SHIM,
+            "scripts/scaffold_compat.json": COMPAT}
+
+
+def legacy_files(template="v0.5.1", framework="v0.5.0", lock=None):
+    return {".copier-answers.yml": answers(template, None, framework),
+            "pyproject.toml": legacy_pyproject(framework),
+            "pixi.lock": lock if lock is not None else lock_v5(framework),
+            "scripts/run_extract.py": LEGACY_RUNNER}
+
+
+class Base(unittest.TestCase):
+    def child(self, files):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Child(tmp.name, files)
+
+    def report(self, child, *args, rc=0):
+        r = child.runtime(*args)
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        return json.loads(r.stdout), r.stderr
+
+    def states(self, out):
+        return {name: out["guarantees"][name]["state"] for name in GUARANTEES}
+
+
+class Packaged(Base):
+    def test_reports_the_selected_runtime_template_and_framework(self):
+        c = self.child(packaged_files())
+        out, err = self.report(c)
+        self.assertEqual(out["layout"], "packaged")
+        self.assertEqual(out["status"], "complete")
+        self.assertEqual(out["commit"], git(c.root, "rev-parse", "HEAD"))
+        self.assertEqual(out["template"]["version"], "v0.5.11")
+        self.assertEqual(out["template"]["source"], SCAFFOLD)
+        self.assertEqual(out["runtime"]["ref"], "v0.5.11")
+        self.assertEqual(out["runtime"]["pin"]["rev"], "v0.5.11")
+        self.assertEqual(out["runtime"]["lock"]["commit"], RT_COMMIT)
+        self.assertEqual(out["runtime"]["lock"]["subdirectory"], "packages/rdl-extract")
+        self.assertEqual(out["runtime"]["version"], "v0.5.11")
+        self.assertEqual(out["framework"]["ref"], "v0.10.0")
+        self.assertEqual(out["framework"]["lock"]["commit"], QB_COMMIT)
+        self.assertEqual(out["framework"]["version"], "v0.10.0")
+        self.assertEqual(out["missing"], [])
+        self.assertEqual(out["problems"], [])
+        self.assertEqual(err, "")
+
+    def test_names_the_command_the_implementation_and_its_source(self):
+        out, _ = self.report(self.child(packaged_files()))
+        ex = out["execution"]
+        self.assertEqual(ex["task"], "python -m rdl_extract")
+        self.assertEqual(ex["implementation"], "rdl_extract")
+        self.assertEqual(ex["shim"], "scripts/run_extract.py")
+        self.assertIn("pixi run extract --", ex["command"])
+        self.assertIn("pixi run --environment framework extract --", ex["framework_command"])
+        src = out["source"]
+        self.assertEqual(src["repository"], SCAFFOLD)
+        self.assertEqual(src["subdirectory"], "packages/rdl-extract")
+        self.assertEqual(src["commit"], RT_COMMIT)
+        self.assertEqual(src["compat"], "packages/rdl-extract/src/rdl_extract/compat.json")
+        self.assertEqual(out["template"]["compat"]["supported_runtimes"][-1], "v0.5.10")
+
+    def test_newest_runtime_has_every_guarantee(self):
+        out, _ = self.report(self.child(packaged_files()))
+        self.assertEqual(set(self.states(out).values()), {"yes"})
+        self.assertIs(out["template_newer_than_runtime"], False)
+
+    def test_template_newer_than_runtime_keeps_the_older_runtime_guarantees(self):
+        out, _ = self.report(self.child(packaged_files(template="v0.5.11", runtime="v0.5.10")))
+        self.assertEqual(out["status"], "complete")
+        self.assertIs(out["template_newer_than_runtime"], True)
+        self.assertEqual(out["runtime"]["version"], "v0.5.10")
+        s = self.states(out)
+        self.assertEqual(s["recorded_sql_binding"], "no")
+        self.assertEqual(s["supplied_kinds"], "no")
+        self.assertEqual(s["supplied_step_handoff"], "yes")
+        self.assertEqual(s["internal_extract_marker"], "yes")
+        self.assertIn("v0.5.11", out["guarantees"]["recorded_sql_binding"]["needs"])
+
+    def test_an_old_framework_withholds_supplied_kinds(self):
+        out, _ = self.report(self.child(packaged_files(framework="v0.9.0")))
+        s = self.states(out)
+        self.assertEqual(s["supplied_kinds"], "no")
+        self.assertEqual(s["supplied_cohort_load"], "yes")
+        self.assertEqual(s["recorded_sql_binding"], "yes")
+        self.assertIn("v0.10.0", out["guarantees"]["supplied_kinds"]["needs"])
+
+    def test_a_runtime_the_template_does_not_list_is_a_problem(self):
+        out, err = self.report(self.child(packaged_files(runtime="v0.5.3")), rc=10)
+        self.assertEqual(out["status"], "incomplete")
+        self.assertTrue(any("v0.5.3" in p and "compat" in p for p in out["problems"]), out["problems"])
+        self.assertIn("runtime note:", err)
+
+    def test_a_runtime_at_a_commit_has_unknown_guarantees(self):
+        commit = "c" * 40
+        out, _ = self.report(self.child(packaged_files(runtime=commit)), rc=0)
+        self.assertIsNone(out["runtime"]["version"])
+        self.assertEqual(set(self.states(out).values()), {"unknown"})
+        self.assertIn("commit", out["guarantees"]["recorded_sql_binding"]["why"])
+
+    def test_pins_that_disagree_are_a_problem_and_nothing_is_assumed(self):
+        files = packaged_files()
+        files["pyproject.toml"] = packaged_pyproject(runtime="v0.5.10")
+        out, err = self.report(self.child(files), rc=10)
+        self.assertTrue(any("runtime" in p and "disagree" in p for p in out["problems"]), out["problems"])
+        self.assertIsNone(out["runtime"]["version"])
+        self.assertEqual(self.states(out)["recorded_sql_binding"], "unknown")
+        self.assertIn("pin-check", err)
+
+    def test_reads_the_committed_ref_not_the_work_tree(self):
+        c = self.child(packaged_files(runtime="v0.5.10"))
+        old = git(c.root, "rev-parse", "HEAD")
+        c.write(packaged_files())
+        c.commit("runtime bump")
+        c.write({".copier-answers.yml": answers(runtime="v0.5.9")})
+        out, _ = self.report(c)
+        self.assertEqual(out["runtime"]["ref"], "v0.5.11")
+        out, _ = self.report(c, old)
+        self.assertEqual(out["runtime"]["ref"], "v0.5.10")
+        self.assertEqual(out["commit"], old)
+
+    def test_needs_no_sqlreview_directory(self):
+        c = self.child(packaged_files())
+        self.assertFalse((c.root / ".sqlreview").exists())
+        self.report(c)
+
+
+class Legacy(Base):
+    def test_reports_the_child_runner_as_the_implementation(self):
+        c = self.child(legacy_files())
+        out, _ = self.report(c)
+        self.assertEqual(out["layout"], "legacy")
+        self.assertEqual(out["status"], "complete")
+        self.assertEqual(out["execution"]["task"], "python scripts/run_extract.py")
+        self.assertEqual(out["execution"]["implementation"], "scripts/run_extract.py")
+        self.assertIsNone(out["execution"]["shim"])
+        self.assertIsNone(out["execution"]["framework_command"])
+        self.assertEqual(out["source"], {"path": "scripts/run_extract.py", "commit": git(c.root, "rev-parse", "HEAD")})
+        self.assertIsNone(out["runtime"]["ref"])
+        self.assertEqual(out["framework"]["lock"]["commit"], QB_COMMIT)
+        self.assertEqual(out["framework"]["version"], "v0.5.0")
+
+    def test_a_legacy_runner_has_no_packaged_guarantee(self):
+        out, _ = self.report(self.child(legacy_files()))
+        self.assertEqual(set(self.states(out).values()), {"no"})
+        self.assertIsNone(out["template_newer_than_runtime"])
+
+    def test_reads_a_version_6_lock_too(self):
+        out, _ = self.report(self.child(legacy_files(lock=lock_v6(runtime=None, framework="v0.5.0"))))
+        self.assertEqual(out["framework"]["lock"]["rev"], "v0.5.0")
+
+    def test_a_legacy_layout_at_a_packaged_template_version_is_a_problem(self):
+        out, _ = self.report(self.child(legacy_files(template="v0.5.11")), rc=10)
+        self.assertTrue(any("v0.5.11" in p for p in out["problems"]), out["problems"])
+        self.assertEqual(set(self.states(out).values()), {"unknown"})
+
+
+class Missing(Base):
+    def test_no_answers_file_is_reported_not_guessed(self):
+        files = packaged_files()
+        files[".copier-answers.yml"] = None
+        c = self.child({k: v for k, v in files.items() if v is not None})
+        out, err = self.report(c, rc=10)
+        self.assertEqual(out["status"], "incomplete")
+        for key in ("template_version", "runtime_ref", "framework_ref"):
+            self.assertIn(key, out["missing"])
+        self.assertIsNone(out["template"]["version"])
+        self.assertIsNone(out["template_newer_than_runtime"])
+        self.assertIn("runtime note: missing template_version", err)
+
+    def test_no_lock_leaves_the_installed_runtime_unknown(self):
+        files = packaged_files()
+        del files["pixi.lock"]
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertIn("runtime_lock", out["missing"])
+        self.assertIn("framework_lock", out["missing"])
+        self.assertIsNone(out["source"]["commit"])
+
+    def test_no_runner_at_all_is_an_unknown_layout(self):
+        out, err = self.report(self.child({"pyproject.toml": "[project]\nname = \"x\"\n"}), rc=10)
+        self.assertEqual(out["layout"], "unknown")
+        self.assertIn("extract_task", out["missing"])
+        self.assertEqual(set(self.states(out).values()), {"unknown"})
+        self.assertIsNone(out["execution"]["command"])
+
+    def test_an_unknown_ref_is_an_error(self):
+        r = self.child(packaged_files()).runtime("no-such-ref")
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_outside_a_git_repository_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run(["bash", str(RELEASE), "runtime"], cwd=tmp, env=clean_env(), capture_output=True,
+                               text=True, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_help_documents_the_command(self):
+        r = subprocess.run(["bash", str(RELEASE), "--help"], capture_output=True, text=True, env=clean_env())
+        self.assertIn("runtime [REF]", r.stdout)
+        self.assertIn("recorded_sql_binding", r.stdout)
+
+
+TREES = (("skills", "data-request-"), ("plugins/data-request/skills", ""),
+         ("dist/codex/plugins/data-request/skills", ""))
+# The guidance that tells an engineer or operator how a run happens, and what each must name (#541).
+GUIDANCE = {
+    "guardrails/references/operator-handover.rst": (
+        "release.sh\" runtime <head commit>", "Check the selected runtime first", "template.version",
+        "execution.framework_command", "recorded_sql_binding", "Do not fill a gap with the newest behaviour",
+        "pixi run pin-check", "compat.json"),
+    "guardrails/references/release.rst": ("guarantees.internal_extract_marker", "v0.5.1 and", "``unknown``: do not use"),
+    "guardrails/SKILL.md": ("release.sh\" runtime", "`internal_extract_marker: yes`"),
+    "guardrails/references/delivery.rst": ("release.sh runtime", "packages/rdl-extract/src/rdl_extract/runner.py",
+                                           "only a shim"),
+    "guardrails/references/library.rst": ("release.sh runtime",),
+    "setup/references/scaffold-render.rst": ("release.sh runtime", "layout: packaged", "runtime.version"),
+    "draft/SKILL.md": ("recorded_sql_binding: yes", "do not tell the operator that the run is bound"),
+    "triage/references/handoff.rst": ("release.sh\" runtime \"<run commit>\"", "recorded_sql_binding: yes"),
+    "release/SKILL.md": ("release.sh\" runtime \"<run commit>\"", "name each missing fact"),
+}
+# Obsolete runner statements that the packaged runtime replaced.
+OBSOLETE = ("PR #247, open and unreleased", "Every released runner (scaffold v0.5.0 and earlier)",
+            "blob/main/template/scripts/run_extract.py", "Check the scaffold version first",
+            "released scaffold runners (v0.5.0 and earlier)")
+
+
+class Guidance(unittest.TestCase):
+    def read(self, tree, prefix, rel):
+        return (REPO / tree / (prefix + rel)).read_text()
+
+    def test_run_guidance_reads_the_selected_runtime(self):
+        for tree, prefix in TREES:
+            for rel, phrases in GUIDANCE.items():
+                text = " ".join(self.read(tree, prefix, rel).split())
+                for phrase in phrases:
+                    with self.subTest(tree=tree, file=rel, phrase=phrase):
+                        self.assertIn(phrase, text)
+
+    def test_obsolete_runner_statements_are_gone(self):
+        for tree, prefix in TREES:
+            for path in (REPO / tree).rglob("*"):
+                if not path.is_file() or path.suffix not in (".md", ".rst"):
+                    continue
+                if prefix and not path.relative_to(REPO / tree).parts[0].startswith(prefix):
+                    continue
+                text = " ".join(path.read_text().split())
+                for phrase in OBSOLETE:
+                    with self.subTest(path=str(path.relative_to(REPO)), phrase=phrase):
+                        self.assertNotIn(phrase, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -95,6 +95,29 @@
 #                            accepts it. The applicability of each review (evidence) and the evidence of the
 #                            operator run stay separate questions. Exit 12 on the hold, with the compared
 #                            commits, the changed kinds and the next step on stderr.
+#   runtime [REF]            which extract runtime does the project at REF (default HEAD) select, and what does it
+#                            guarantee? Read only from git at REF, never the work tree, and needs no .sqlreview/. JSON
+#                            {ref, commit, layout, template: {source, version, compat}, runtime: {ref, pin, lock,
+#                            version}, framework: {ref, pin, lock, version}, execution: {task, command,
+#                            framework_command, implementation, shim}, source, guarantees, template_newer_than_runtime,
+#                            missing, problems, status}.
+#                            layout: packaged (the rdl-extract runtime: a runtime_ref answer, an rdl-extract pin or lock
+#                            entry), legacy (no runtime: the runner is scripts/run_extract.py in the project itself) or
+#                            unknown. template.version is the _commit answer. runtime.version and framework.version
+#                            are the release tag that answers, manifest pin and pixi.lock agree on, else null (pins that
+#                            disagree, a commit pin, or nothing pinned). lock holds {rev, commit, url, subdirectory}
+#                            from pixi.lock. source is where to read the implementation that runs: the runtime's
+#                            repository, subdirectory, locked commit and compat.json, or scripts/run_extract.py at REF.
+#                            guarantees: each of internal_extract_marker (runtime v0.5.2), supplied_cohort_load
+#                            (runtime v0.5.2, framework v0.7.2), supplied_step_handoff (runtime v0.5.9, framework
+#                            v0.7.2), supplied_kinds (runtime v0.5.11, framework v0.10.0) and recorded_sql_binding
+#                            (runtime v0.5.11) as {state: yes, no or unknown, needs, why}, for the runtime actually
+#                            selected, never the template: a newer template with an older runtime does not gain them.
+#                            A legacy runner has none of them. Missing or disagreeing metadata gives unknown, never
+#                            the newest behaviour. missing names each absent fact (template_version, template_compat,
+#                            runtime_ref, runtime_pin, runtime_lock, framework_ref, framework_pin, framework_lock,
+#                            extract_task). problems names each disagreement or unreadable form. status: complete
+#                            when both are empty, else incomplete (exit 10, with "runtime note:" lines on stderr).
 #   amend-check FILE | amend-check --stdin [--name NAME]
 #                            validate an amendment part-state record (.sqlreview/amendments/<request>.json),
 #                            as the guard does on each Write, with the rules that the amend gate applies:
@@ -178,7 +201,8 @@
 # .sqlreview/amendments/*.json is handed off, empty, malformed or done by a commit outside REF.
 # The JSON is still printed. 11 takes precedence over 10. --no-amend-hold never gives 11 ·
 # 12 the execution environment changed after the operator run and no acceptance names it (environment) ·
-# 13 output coverage stops the hand-off (outputs). The JSON is still printed.
+# 13 output coverage stops the hand-off (outputs). The JSON is still printed. For runtime, 10 means that a fact is
+# missing or disagrees, and the JSON is still printed.
 set -u
 SR_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # shellcheck source=sqlreview-lib.sh
@@ -1283,6 +1307,204 @@ rl_env_at() { # <commit>
     '{runtime_ref: $rt, framework_ref: $fw, answers_unparsed: $au, pins: $pins, lock: $lock}'
 }
 
+# The run guarantees of the extract runtime and the first release of each (#541). Each one was read from the
+# data-analysis-scaffold tags: the packaged runtime, its internal marker and its supplied-table loader first ship in
+# v0.5.2, the supplied_from step hand-off (spec 019) in v0.5.9, and the recorded-SQL binding (run_binding.py) and the
+# supplied-table kinds in v0.5.11. The kinds also need query-builder v0.10.0 (SuppliedKind), and the loader needs
+# query-builder v0.7.2. A legacy runner (scripts/run_extract.py of scaffold v0.5.1 and earlier) has none of them.
+RL_RUNTIME_JQ='
+def tagv: if type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$") then ltrimstr("v") | split(".") | map(tonumber)
+          else null end;
+def ge($a; $b): ($a | tagv) >= ($b | tagv);
+def norm: ascii_downcase | gsub("[-_.]+"; "-");
+def field($k): ([capture("(^|[{,[:space:]])" + $k + " ?= ?\"(?<v>[^\"]*)\"")][0].v) // null;
+def pinparts: {rev: (field("rev") // field("tag") // field("branch")), git: field("git"),
+               subdirectory: field("subdirectory")};
+def urlparts: sub("^git\\+"; "") as $u | ($u | split("#")) as $h | ($h[0] | split("?")) as $q
+  | (($q[1] // "") | split("&")) as $kv
+  | def kv($k): ([$kv[] | select(startswith($k + "="))][0] // null) | if . == null then null else ltrimstr($k + "=") end;
+    {rev: kv("rev"), commit: ($h[1] // null), url: $q[0],
+     subdirectory: (kv("subdirectory") | if . == null then null else gsub("%2[Ff]"; "/") end)};
+# pixi.lock, version 6 (- pypi: URL, then   name: N) or version 5 (- kind: pypi, then   name: N and   url: URL).
+def lockentries: split("\n") | reduce (.[], "") as $l ({cur: null, out: []};
+  if ($l | test("^- ")) then .out += [.cur] | .cur = {url: ([$l | capture("^- pypi: (?<u>\\S+)")][0].u // null), name: null}
+  elif ($l | test("^[^ ]")) or $l == "" then .out += [.cur] | .cur = null
+  elif .cur == null then .
+  elif ($l | test("^  name: ")) then .cur.name = ($l | sub("^  name: "; "") | sub("[[:space:]]+$"; ""))
+  elif ($l | test("^  url: ")) and .cur.url == null then .cur.url = ($l | sub("^  url: "; "") | sub("[[:space:]]+$"; ""))
+  else . end) | .out | map(select(. != null and (.url // "" | startswith("git+")) and .name != null));
+def locked($name): [$lock | lockentries[] | select(.name | norm == $name) | .url | urlparts] | unique;
+# The extract task of a manifest: the first extract key in a pixi tasks table, as its cmd string.
+def task: split("\n") | reduce .[] as $l ({h: "", cmd: null};
+  if .cmd != null then .
+  elif ($l | test("^[[:space:]]*\\[")) then .h = ($l | gsub("[[:space:]]"; ""))
+  elif (.h | test("^\\[(tool\\.pixi\\.)?(feature\\.[^.\\]]+\\.)?tasks\\]$")) and ($l | test("^[[:space:]]*extract[[:space:]]*="))
+  then .cmd = ([$l | capture("cmd ?= ?\"(?<c>[^\"]*)\"")][0].c // [$l | capture("^[[:space:]]*extract[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c)
+  else . end) | .cmd;
+def pinlist($k): [$pins[] | .[$k] // empty | split(" | ")[] | pinparts] | unique;
+# One version for a package from its answer, manifest pin(s) and lock entry: the value they agree on.
+def agree($ref; $p; $l): ([$ref] + [$p[].rev] + [$l[].rev] | map(select(. != null)) | unique) as $v
+  | {values: $v, disagree: (($v | length) > 1 or ($p | length) > 1 or ($l | length) > 1),
+     value: (if ($v | length) == 1 then $v[0] else null end)};
+def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
+  elif $a.value == null then "the \($what) version is missing"
+  else "the \($what) is pinned at a commit, not a release tag: read its source at that commit" end;
+
+($a.template) as $tv
+| pinlist("runtime") as $rp | pinlist("framework") as $fp
+| locked("rdl-extract") as $rl | locked("query-builder") as $fl
+| ([$py, $px] | map(task) | map(select(. != null)) | .[0] // null) as $task
+| (($rp | length) > 0 or $a.runtime_ref != null or ($rl | length) > 0) as $packaged
+| (($fp | length) > 0 or $a.framework_ref != null or ($fl | length) > 0) as $fwused
+| (if $packaged then "packaged"
+   elif ($task // "" | test("scripts/run_extract\\.py")) or $runner == "impl" then "legacy"
+   else "unknown" end) as $layout
+| agree($a.runtime_ref; $rp; $rl) as $ra | agree($a.framework_ref; $fp; $fl) as $fa
+| (if $ra.value | tagv then $ra.value else null end) as $rv
+| (if $fa.value | tagv then $fa.value else null end) as $fv
+| (try ($compat | fromjson) catch null) as $cj
+| ([if $tv == null then "template_version" else empty end,
+    (if $layout == "packaged" then
+       (if $cj == null then "template_compat" else empty end),
+       (if $a.runtime_ref == null then "runtime_ref" else empty end),
+       (if ($rp | length) == 0 then "runtime_pin" else empty end),
+       (if ($rl | length) == 0 then "runtime_lock" else empty end)
+     else empty end),
+    (if $fwused then
+       (if $a.framework_ref == null then "framework_ref" else empty end),
+       (if ($fp | length) == 0 then "framework_pin" else empty end),
+       (if ($fl | length) == 0 then "framework_lock" else empty end)
+     else empty end),
+    (if $task == null then "extract_task" else empty end)]) as $missing
+| ($layout == "legacy" and ($tv | tagv) != null and ge($tv; "v0.5.2")) as $legacy_mismatch
+| ([($a.unparsed[] | "the .copier-answers.yml value of \(.) is in a form this check cannot read"),
+    ($pins | to_entries[] | select(.value.unparsed == true)
+      | "\(.key) names rdl-extract or query-builder in a form this check cannot read"),
+    (if $ra.disagree then "the runtime pins disagree: \($ra.values | join(", ")) (runtime_ref, manifest pin, pixi.lock)"
+     else empty end),
+    (if $fa.disagree then "the framework pins disagree: \($fa.values | join(", ")) (framework_ref, manifest pin, pixi.lock)"
+     else empty end),
+    (if $legacy_mismatch then "template \($tv) renders the packaged runtime (v0.5.2 and later), but REF has no runtime pin"
+     else empty end),
+    (if $layout == "packaged" and $task != null and ($task | test("rdl_extract") | not)
+     then "the extract task runs \($task | @json), not the rdl_extract module" else empty end),
+    (if $layout == "packaged" and $rv != null and ($tv | tagv) != null and $rv != $tv and $cj != null
+        and (($cj.supported_runtimes // []) | index($rv)) == null
+     then "the template compat file scripts/scaffold_compat.json does not list runtime \($rv) among its supported runtimes"
+     else empty end)]) as $problems
+| [{name: "internal_extract_marker", rt: "v0.5.2", fw: null},
+   {name: "supplied_cohort_load", rt: "v0.5.2", fw: "v0.7.2"},
+   {name: "supplied_step_handoff", rt: "v0.5.9", fw: "v0.7.2"},
+   {name: "supplied_kinds", rt: "v0.5.11", fw: "v0.10.0"},
+   {name: "recorded_sql_binding", rt: "v0.5.11", fw: null}] as $table
+| ($table | map(. as $g
+   | ("runtime \($g.rt)" + (if $g.fw then " and framework \($g.fw)" else "" end)) as $needs
+   | if $layout == "unknown" then {state: "unknown", why: "the extract runner layout is unknown"}
+     elif $layout == "legacy" then
+       (if $legacy_mismatch or ($tv | tagv) == null
+        then {state: "unknown", why: "the legacy runner version is unknown or does not match the layout"}
+        else {state: "no", why: "the legacy runner scripts/run_extract.py of template \($tv) predates the packaged runtime"} end)
+     else
+       (if $rv == null then {state: "unknown", why: verwhy("runtime"; $ra)}
+        elif ge($rv; $g.rt) then {state: "yes", why: "runtime \($rv)"}
+        else {state: "no", why: "runtime \($rv) is older than \($g.rt)"} end) as $r
+       | (if $g.fw == null then {state: "yes", why: null}
+          elif $fwused | not then {state: "no", why: "no query-builder framework is pinned"}
+          elif $fv == null then {state: "unknown", why: verwhy("framework"; $fa)}
+          elif ge($fv; $g.fw) then {state: "yes", why: "framework \($fv)"}
+          else {state: "no", why: "framework \($fv) is older than \($g.fw)"} end) as $f
+       | if $r.state == "no" or $f.state == "no" then {state: "no", why: ([$r, $f] | map(select(.state == "no") | .why) | join("; "))}
+         elif $r.state == "unknown" or $f.state == "unknown"
+         then {state: "unknown", why: ([$r, $f] | map(select(.state == "unknown") | .why) | join("; "))}
+         else {state: "yes", why: ([$r.why, $f.why] | map(select(. != null)) | join(", "))} end
+     end
+   | {key: $g.name, value: (. + {needs: $needs})}) | from_entries) as $guarantees
+| {ref: $ref, commit: $commit, layout: $layout,
+   template: {source: $a.source, version: $tv,
+              compat: (if $cj == null then null else {interface_level: $cj.interface_level,
+                                                      supported_runtimes: ($cj.supported_runtimes // null)} end)},
+   runtime: {ref: $a.runtime_ref, pin: ($rp[0] // null), lock: ($rl[0] // null), version: $rv},
+   framework: {ref: $a.framework_ref, pin: ($fp[0] // null), lock: ($fl[0] // null), version: $fv},
+   execution: (if $layout == "packaged" then
+                 {task: $task, implementation: (if ($task // "" | test("rdl_extract")) then "rdl_extract" else null end),
+                  command: (if $task == null then null else "pixi run extract -- <runner arguments>" end),
+                  framework_command: (if $task == null then null
+                                      else "pixi run --environment framework extract -- <runner arguments>" end),
+                  shim: (if $runner == "shim" then "scripts/run_extract.py" else null end)}
+               elif $layout == "legacy" then
+                 {task: $task, implementation: "scripts/run_extract.py",
+                  command: (if $task == null then null else "pixi run extract -- <runner arguments>" end),
+                  framework_command: null, shim: null}
+               else {task: $task, implementation: null, command: null, framework_command: null, shim: null} end),
+   source: (if $layout == "packaged" then
+              (($rp[0].subdirectory // $rl[0].subdirectory) // null) as $sub
+              | {repository: ($rp[0].git // $rl[0].url // null), subdirectory: $sub, rev: $ra.value,
+                 commit: ($rl[0].commit // null),
+                 compat: (if $sub == null then null else $sub + "/src/rdl_extract/compat.json" end)}
+            elif $layout == "legacy" then {path: "scripts/run_extract.py", commit: $commit}
+            else null end),
+   guarantees: $guarantees,
+   template_newer_than_runtime: (if $layout == "packaged" and ($tv | tagv) != null and $rv != null
+                                 then ($tv | tagv) > ($rv | tagv) else null end),
+   missing: $missing, problems: $problems,
+   status: (if ($missing | length) == 0 and ($problems | length) == 0 then "complete" else "incomplete" end)}'
+
+cmd_runtime() {
+  [ $# -le 1 ] || usage
+  sr_need_jq
+  command -v git >/dev/null 2>&1 || sr_die 2 "git is required to read the commit"
+  local ref="${1:-HEAD}" c answers="" a key v unparsed='[]' f pins='{}' pin tmp out rc=0
+  case "$ref" in ""|-*) sr_die 2 "unsafe ref: $ref" ;; esac
+  # No .sqlreview/ is needed: an operator or an engineer asks this before any review exists.
+  if [ -n "${SQLREVIEW_ROOT:-}" ]; then SR_ROOT="$(sr_abspath "$SQLREVIEW_ROOT")"
+  else SR_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || sr_die 2 "not inside a git repository"; fi
+  c="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null)" || sr_die 2 "unknown ref: $ref"
+  tmp="$(mktemp -d)" || sr_die 2 "mktemp failed"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+  a='{"template":null,"source":null,"runtime_ref":null,"framework_ref":null}'
+  if answers="$(git -C "$SR_ROOT" show "$c:./.copier-answers.yml" 2>/dev/null)"; then
+    for key in _commit _src_path runtime_ref framework_ref; do
+      v="$(printf '%s\n' "$answers" | jq -Rsc --arg k "$key" "$RL_ANSWER_JQ")" || sr_die 2 "cannot read .copier-answers.yml"
+      # true marks a form that the single-line rule cannot read: report it, never guess its value.
+      if [ "$v" = true ]; then unparsed="$(printf '%s' "$unparsed" | jq -c --arg k "$key" '. + [$k]')"; v=null; fi
+      case "$key" in _commit) key=template ;; _src_path) key=source ;; esac
+      a="$(printf '%s' "$a" | jq -c --arg k "$key" --argjson v "$v" '.[$k] = $v')" || sr_die 2 "cannot read .copier-answers.yml"
+    done
+    if [ "$(printf '%s\n' "$answers" | jq -Rsr "$RL_ANSWER_FORMS_JQ")" = true ] &&
+       [ "$(printf '%s' "$unparsed" | jq 'length')" -eq 0 ]; then
+      unparsed='["runtime_ref or framework_ref"]'
+    fi
+  fi
+  a="$(printf '%s' "$a" | jq -c --argjson u "$unparsed" '.unparsed = $u')"
+  for f in pyproject.toml pixi.toml; do
+    : > "$tmp/$f"
+    if git -C "$SR_ROOT" show "$c:./$f" > "$tmp/$f" 2>/dev/null; then
+      pin="$(jq -Rsc "$RL_PIN_JQ" < "$tmp/$f")" || sr_die 2 "cannot read $f"
+      pins="$(printf '%s' "$pins" | jq -c --arg f "$f" --argjson p "$pin" '.[$f] = $p')"
+    else : > "$tmp/$f"; fi
+  done
+  git -C "$SR_ROOT" show "$c:./pixi.lock" > "$tmp/lock" 2>/dev/null || : > "$tmp/lock"
+  git -C "$SR_ROOT" show "$c:./scripts/scaffold_compat.json" > "$tmp/compat" 2>/dev/null || : > "$tmp/compat"
+  local runner=absent
+  if git -C "$SR_ROOT" show "$c:./scripts/run_extract.py" > "$tmp/runner" 2>/dev/null; then
+    if grep -q 'rdl_extract' "$tmp/runner"; then runner=shim; else runner=impl; fi
+  fi
+  out="$(jq -n --argjson a "$a" --argjson pins "$pins" --rawfile lock "$tmp/lock" --rawfile py "$tmp/pyproject.toml" \
+    --rawfile px "$tmp/pixi.toml" --rawfile compat "$tmp/compat" --arg runner "$runner" --arg ref "$ref" --arg commit "$c" \
+    "$RL_RUNTIME_JQ")" \
+    || sr_die 2 "cannot assemble the runtime report"
+  printf '%s\n' "$out"
+  if [ "$(printf '%s' "$out" | jq -r .status)" != complete ]; then
+    printf '%s' "$out" | jq -r '(.missing[] | "runtime note: missing " + .), (.problems[] | "runtime note: " + .)' >&2
+    if printf '%s' "$out" | jq -e '.problems | any(test("pins disagree"))' >/dev/null; then
+      printf '%s\n' "next: run pixi run pin-check and pixi run lock-verify in the project, and fix the pins before you name a guarantee" >&2
+    fi
+    rc=10
+  fi
+  return "$rc"
+}
+
 cmd_environment() {
   local ticket=""
   while [ $# -gt 0 ]; do
@@ -1758,6 +1980,7 @@ esac
 case "$cmd" in
   evidence) cmd_evidence "$@" ;;
   environment) cmd_environment "$@" ;;
+  runtime) cmd_runtime "$@" ;;
   amend-check) cmd_amend_check "$@" ;;
   fetch-command) cmd_fetch_command "$@" ;;
   check) cmd_check "$@" ;;
