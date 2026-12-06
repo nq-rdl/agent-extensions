@@ -1,0 +1,198 @@
+"""A public draft is checked for request provenance before it is filed (#527).
+
+`sqlreview.sh public-check DRAFT` reads a local issue or comment draft. It reports each line that holds a
+generic provenance form (an enquiry or approval number, a link outside the owning libraries, a request file
+reference, a ledger id or a confirmer). It also reads the private references of the project it runs in: the
+request answers, the git remote, and the confirmers in `.sqlreview/`. It reports a draft line that holds one of
+those by its source name, never by its value. The check needs no `.sqlreview/` project.
+
+All private references here are synthetic.
+"""
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SQLREVIEW = REPO / "skills" / "data-request-setup" / "scripts" / "sqlreview.sh"
+FIXTURES = REPO / "tests" / "fixtures" / "public-lift-drafts"
+
+REQUEST = "THHSRDLENQ-99186"
+APPROVAL = "THHSAQUIRE-8675309"
+SLUG = "zztest-extract-example"
+TITLE = "ZZTEST example study"
+REQUESTOR = "ZZTEST Requestor"
+EMAIL = "jane.smith@example.org"
+REMOTE = "https://github.com/example-org/zztest-request-repo.git"
+CONFIRMER = "zztest-confirmer"
+VALUES = (REQUEST, APPROVAL, SLUG, TITLE, REQUESTOR, EMAIL, "example-org/zztest-request-repo",
+          "zztest-request-repo", CONFIRMER, "99186")
+ANSWERS = f"""# Changes here will be overwritten by Copier
+_commit: v0.5.11
+_src_path: https://github.com/example-org/scaffold.git
+request_id: {REQUEST}
+approval_number: '{APPROVAL}'
+project_slug: {SLUG}
+short_title: "{TITLE}"
+requestor_name: {REQUESTOR}
+requestor_email: {EMAIL}
+use_query_builder: 'yes'
+framework_ref: v0.10.0
+"""
+
+
+def clean_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "SQLREVIEW_"))}
+    env.pop("CLAUDE_PLUGIN_ROOT", None)
+    return env
+
+
+def git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True, env=clean_env())
+
+
+class Project:
+    def __init__(self, tmp, answers=True, remote=True, review=True):
+        self.root = Path(tmp)
+        git(self.root, "init", "-q", "-b", "main")
+        if remote:
+            git(self.root, "remote", "add", "origin", REMOTE)
+        if answers:
+            (self.root / ".copier-answers.yml").write_text(ANSWERS)
+        if review:
+            d = self.root / ".sqlreview" / "reviews" / "sql__v1__x"
+            d.mkdir(parents=True)
+            (d / "scope.json").write_text(json.dumps({"assumptions": [
+                {"id": "A-1", "status": "confirmed", "confirmed_by": CONFIRMER, "confirmed_at": "2026-12-01"}]}))
+
+    def run(self, *args, stdin=None):
+        return subprocess.run(["bash", str(SQLREVIEW), "public-check", *args], cwd=self.root, env=clean_env(),
+                              capture_output=True, text=True, timeout=30, input=stdin)
+
+    def draft(self, text, name="draft.md"):
+        (self.root / name).write_text(text)
+        return name
+
+
+class Base(unittest.TestCase):
+    def project(self, **kw):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Project(tmp.name, **kw)
+
+    def check(self, p, *args, rc=0, stdin=None):
+        r = p.run(*args, stdin=stdin)
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        for value in VALUES:
+            self.assertNotIn(value.lower(), (r.stdout + r.stderr).lower(), "a private value was echoed")
+        return json.loads(r.stdout), r.stderr
+
+    def classes(self, out):
+        return {h["class"] for h in out["hits"]}
+
+
+class PrivateReferences(Base):
+    def test_each_private_reference_is_found_by_source_never_by_value(self):
+        cases = {
+            "request_id": f"Title: {REQUEST} needs a unit",
+            "request_number": "Seen first in the 99186 extract.",
+            "approval_number": f"Approved under {APPROVAL}.",
+            "project_slug": f"Branch {SLUG} has the workaround.",
+            "short_title": f"Raised for the {TITLE.lower()}.",
+            "requestor_name": f"{REQUESTOR} asked for it.",
+            "requestor_email": f"Contact {EMAIL}.",
+            "git_remote": "See example-org/zztest-request-repo for the SQL.",
+            "git_remote_name": "The zztest-request-repo pipeline hand-builds it.",
+            "confirmer": f"Agreed with {CONFIRMER} on Monday.",
+        }
+        p = self.project()
+        for source, text in cases.items():
+            with self.subTest(source):
+                out, err = self.check(p, p.draft(text), rc=10)
+                self.assertIn(source, {h.get("source") for h in out["hits"]})
+                self.assertIn("public-check hit:", err)
+                self.assertTrue(all(isinstance(h["line"], int) for h in out["hits"]))
+
+    def test_the_sources_read_are_listed_by_name(self):
+        out, _ = self.check(self.project(), "--stdin", stdin="A reusable need.\n")
+        self.assertEqual(out["status"], "clean")
+        self.assertTrue({"request_id", "approval_number", "git_remote", "confirmer"} <= set(out["sources"]))
+
+    def test_a_private_reference_in_a_url_or_code_span_counts(self):
+        p = self.project()
+        out, _ = self.check(p, p.draft("Run `zztest-request-repo/sql` first.\n"
+                                       "https://example.org/zztest-extract-example/hand-off\n"), rc=10)
+        self.assertEqual(sorted(h["line"] for h in out["hits"] if h.get("source")), [1, 2])
+
+    def test_the_owning_library_remote_is_not_a_private_reference(self):
+        p = self.project(remote=False)
+        git(p.root, "remote", "add", "origin", "https://github.com/nq-rdl/query-builder.git")
+        out, _ = self.check(p, p.draft("See https://github.com/nq-rdl/query-builder/issues/1 for query-builder.\n"))
+        self.assertEqual(out["hits"], [])
+
+    def test_outside_a_project_it_checks_the_generic_forms_and_says_so(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        (d / "draft.md").write_text("A reusable need.\n")
+        r = subprocess.run(["bash", str(SQLREVIEW), "public-check", "draft.md"], cwd=d, env=clean_env(),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["sources"], [])
+        self.assertIn("no project", r.stderr)
+
+
+class GenericForms(Base):
+    def test_the_leaky_fixtures_are_flagged_in_every_generic_class(self):
+        p = self.project(answers=False, remote=False, review=False)
+        out, _ = self.check(p, str(FIXTURES / "issue-leaky.md"), rc=10)
+        self.assertEqual(self.classes(out), {"enquiry-or-approval-number", "non-library-link",
+                                             "request-file-reference", "ledger-id", "confirmer"})
+        self.assertIn(1, {h["line"] for h in out["hits"]}, "the title line is checked")
+
+    def test_the_anonymous_fixtures_are_clean_in_a_project(self):
+        p = self.project()
+        for name in ("issue-anonymous.md", "comment-anonymous.md"):
+            with self.subTest(name):
+                out, _ = self.check(p, str(FIXTURES / name))
+                self.assertEqual(out["hits"], [])
+                self.assertEqual(out["status"], "clean")
+
+    def test_a_draft_under_data_is_refused(self):
+        p = self.project()
+        (p.root / "data").mkdir()
+        p.draft("x\n", "data/draft.md")
+        r = p.run("data/draft.md")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(r.stdout, "")
+
+
+TREES = (("skills", "data-request-"), ("plugins/data-request/skills", ""),
+         ("dist/codex/plugins/data-request/skills", ""))
+GUIDANCE = {
+    "lift/references/evidence.rst": ("sqlreview.sh\" public-check", "class and source name", "never prints the value"),
+    "lift/SKILL.md": ("sqlreview.sh\" public-check",),
+    "setup/references/recurring-decisions.rst": ("sqlreview.sh\" public-check", "whatever the visibility"),
+}
+
+
+class Guidance(unittest.TestCase):
+    def test_publication_guidance_runs_the_check(self):
+        for tree, prefix in TREES:
+            for rel, phrases in GUIDANCE.items():
+                text = " ".join((REPO / tree / (prefix + rel)).read_text().split())
+                for phrase in phrases:
+                    with self.subTest(tree=tree, file=rel, phrase=phrase):
+                        self.assertIn(phrase, text)
+
+    def test_the_help_documents_the_command(self):
+        r = subprocess.run(["bash", str(SQLREVIEW), "--help"], capture_output=True, text=True, env=clean_env())
+        self.assertIn("public-check DRAFT", r.stdout + r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

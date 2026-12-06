@@ -122,6 +122,15 @@
 #                                              header_walk with git-source evidence; never sets confirmed_*.
 #                                              Needs no .sqlreview/. Exit 4: malformed header or unknown first section,
 #                                              "line N: why" on stderr
+#   public-check DRAFT | public-check --stdin  read-only check of a public issue or comment draft before it is filed (#527).
+#                                              Generic forms: enquiry-or-approval-number, non-library-link (GitHub outside
+#                                              the owning libraries, or the service desk), request-file-reference, ledger-id
+#                                              and confirmer. Inside a git project it also reads the private references:
+#                                              request answers (.copier-answers.yml, answers.yaml), the git remotes (not an
+#                                              owning library) and each confirmed_by in .sqlreview/. A hit names the line, the
+#                                              class and the source name, never the value. JSON {sources, hits, status}.
+#                                              Needs no .sqlreview/. Exit 10 with hits and "public-check hit:" lines on
+#                                              stderr. A clean result is not permission: read the draft cold as well.
 #   move OLDPATH NEWPATH                       rebind a review directory after the SQL moved (to the readable slug)
 #                                              identical bytes keep carried evidence, changed bytes force reassessment,
 #                                              and the markdown it replaces is rendered again
@@ -137,7 +146,7 @@
 # intake sidecar are refused when their canonical path is under data/ or under sql/ outside a reviewed
 # sql/v<N>/ directory (v[0-9]+([.-][0-9]+)*), or outside the project root, or cannot be resolved: exit 2, naming the rule (#516).
 # Exit codes: 0 ok · 1 usage · 2 error · 3 not initialised · 4 invalid document or notes header · 5 slug conflict ·
-# 6 no baseline · 10 differences or findings (init --diff / delta / lint / criteria).
+# 6 no baseline · 10 differences or findings (init --diff / delta / lint / criteria / public-check).
 set -u
 SR_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # shellcheck source=sqlreview-lib.sh
@@ -802,6 +811,98 @@ cmd_criteria() {
   [ -n "$out" ] || return 0
   printf '%s\n' "$out"
   return 10
+}
+
+# ---------------------------------------------------------------------------------------------
+# Public drafts (#527). The value of a private reference reaches jq only. Output names its source.
+SR_PUBLIC_JQ='
+def esc: gsub("(?<c>[.*+?^${}()|\\[\\]\\\\])"; "\\\(.c)");
+def generic: [
+  {class: "enquiry-or-approval-number", re: "\\bTHHS[A-Z]+-[0-9]+\\b|\\bENQ[0-9]{3,}\\b|\\b[0-9]{4,}_request\\b", f: ""},
+  {class: "non-library-link", re: "https?://github\\.com/(?!nq-rdl/(query-builder|agent-extensions|data-analysis-scaffold)\\b)[^[:space:]]+|https?://[^[:space:]]*service-desk[^[:space:]]*", f: ""},
+  {class: "request-file-reference", re: "\\bsql/v[0-9]+/|_request\\.sql\\b|\\.sqlreview/|\\banswers\\.yaml\\b|\\bcohort/request\\.json\\b|\\bdata/0[0-9]_|\\bconf/base/", f: ""},
+  {class: "ledger-id", re: "\\bLIFT-[0-9]+\\b", f: ""},
+  {class: "confirmer", re: "\\bconfirmed by [a-z][A-Za-z0-9_.-]+", f: "i"}];
+def refpat: if .mode == "digits" then "(?<![0-9])" + (.value | esc) + "(?![0-9])"
+            elif .mode == "word" then "(?<![A-Za-z0-9_.-])" + (.value | esc) + "(?![A-Za-z0-9_-])"
+            else (.value | esc) end;
+($text | gsub("\r"; "") | split("\n")) as $L
+| {sources: ([$refs[].source] | unique),
+   hits: [range(0; $L | length) as $i | $L[$i] as $x
+          | (generic[] as $g | select($x | test($g.re; $g.f)) | {line: ($i + 1), class: $g.class}),
+            ([$refs[] | select(. as $r | $x | test($r | refpat; "i")) | .source] | unique[]
+             | {line: ($i + 1), class: "private-reference", source: .})]}
+| . + {status: (if (.hits | length) == 0 then "clean" else "hits" end)}'
+
+# One private reference as JSON on stdout. Short values are skipped: they would match ordinary words.
+_sr_public_ref() { # SOURCE MODE VALUE
+  [ "${#3}" -ge 4 ] || return 0
+  jq -cn --arg s "$1" --arg m "$2" --arg v "$3" '{source: $s, mode: $m, value: $v}'
+}
+
+cmd_public_check() {
+  [ $# -eq 1 ] || usage
+  sr_need_jq
+  local draft="$1" text top f k v line url path owner repo n refs d
+  if [ "$draft" = --stdin ]; then text="$(cat; printf x)"; text="${text%x}"
+  else
+    case "$draft" in ""|-*) usage ;; esac
+    [ -f "$draft" ] && [ -r "$draft" ] || sr_die 2 "no such readable draft: $draft"
+    d="$(cd "$(dirname "$draft")" && pwd -P)/$(basename "$draft")"
+    top="$(git rev-parse --show-toplevel 2>/dev/null)" || top=""
+    case "$draft" in data/*|./data/*) sr_die 2 "refused: a draft under data/ ($draft)" ;; esac
+    if [ -n "$top" ]; then
+      case "$d" in "$(cd "$top" && pwd -P)"/data/*) sr_die 2 "refused: a draft under data/ ($draft)" ;; esac
+    fi
+    text="$(cat "$draft"; printf x)"; text="${text%x}"
+  fi
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || top=""
+  refs="$(
+    [ -n "$top" ] || exit 0
+    for f in "$top/.copier-answers.yml" "$top/answers.yaml"; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      while IFS= read -r line || [ -n "$line" ]; do
+        k="${line%%:*}"
+        case "$k" in
+          request_id|approval_number|project_slug|short_title|project_title|requestor_name|requestor_email|\
+          org_isilon_endpoint|org_vault_addr|org_metavision_host) ;;
+          *) continue ;;
+        esac
+        v="${line#*:}"; v="${v# }"; v="${v%"${v##*[! ]}"}"
+        case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+        [ -n "$v" ] || continue
+        _sr_public_ref "$k" text "$v"
+        case "$k" in request_id|approval_number)
+          n="$(printf '%s' "$v" | sed -n 's/^.*[^0-9]\([0-9][0-9][0-9]*\)$/\1/p')"
+          [ -z "$n" ] || [ "$k" != request_id ] || _sr_public_ref request_number digits "$n"
+          [ -z "$n" ] || [ "$k" != approval_number ] || _sr_public_ref approval_number digits "$n" ;;
+        esac
+      done < "$f"
+    done
+    git -C "$top" remote 2>/dev/null | while IFS= read -r k; do
+      url="$(git -C "$top" remote get-url "$k" 2>/dev/null)" || continue
+      path="$(printf '%s' "$url" | sed -E 's#\.git$##; s#^[a-z]+://([^@/]*@)?[^/]+/##; s#^[^@:/]+@[^:]+:##')"
+      owner="${path%/*}"; repo="${path##*/}"
+      [ -n "$owner" ] && [ -n "$repo" ] && [ "$owner" != "$path" ] || continue
+      case "$owner/$repo" in nq-rdl/query-builder|nq-rdl/agent-extensions|nq-rdl/data-analysis-scaffold) continue ;; esac
+      _sr_public_ref git_remote text "$owner/$repo"
+      _sr_public_ref git_remote_name word "$repo"
+    done
+    if [ -d "$top/.sqlreview" ]; then
+      find "$top/.sqlreview" -name '*.json' -type f 2>/dev/null | while IFS= read -r f; do
+        jq -r '.. | objects | .confirmed_by? | strings' "$f" 2>/dev/null
+      done | sort -u | while IFS= read -r v; do _sr_public_ref confirmer word "$v"; done
+    fi
+  )" || refs=""
+  [ -n "$top" ] || printf 'public-check: no project here, so only the generic forms were checked\n' >&2
+  local out
+  out="$(printf '%s\n' "$refs" | jq -s -c '[.[] | select(type == "object")]' | jq -c --arg text "$text" \
+    --slurpfile r /dev/stdin -n '($r[0]) as $refs | '"$SR_PUBLIC_JQ")" || sr_die 2 "cannot check the draft"
+  printf '%s\n' "$out" | jq .
+  if [ "$(printf '%s' "$out" | jq -r .status)" != clean ]; then
+    printf '%s' "$out" | jq -r '.hits[] | "public-check hit: line \(.line) \(.class)" + (if .source then " \(.source)" else "" end)' >&2
+    return 10
+  fi
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -2575,6 +2676,7 @@ _sr_guard_command_inputs() { # COMMAND ARGS...
     roles) ;;              # input: none
     slug) ;;               # input: in-command
     snapshot) ;;           # input: in-command
+    public-check) ;;       # input: in-command
     status) ;;             # input: none
     version) ;;            # input: none
     -h|--help|help) ;;     # input: none
@@ -2615,6 +2717,7 @@ case "$cmd" in
   carry-list) cmd_carry_list "$@" ;;
   remap) cmd_remap "$@" ;;
   notes) cmd_notes "$@" ;;
+  public-check) cmd_public_check "$@" ;;
   move) cmd_move "$@" ;;
   questions) cmd_questions "$@" ;;
   migrate-questions) cmd_migrate_questions "$@" ;;
