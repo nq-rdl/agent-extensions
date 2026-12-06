@@ -13,8 +13,9 @@ Limits and canonical behaviour
 * **31 characters per sheet name**, unique without regard to case.
 
 The scaffold is the source of truth for delivery behaviour. Before you promise a format,
-inspect the writer that the child actually runs. ``release.sh runtime`` names it
-(``source``). In a packaged child it is the ``rdl-extract`` runtime at its locked commit,
+inspect the writer that the child actually runs. ``release.sh runtime`` reports where
+the runtime lives (``source``: repository, subdirectory and locked commit). In a packaged
+child the writer is ``src/rdl_extract/runner.py`` under that subdirectory, which is
 ``packages/rdl-extract/src/rdl_extract/runner.py``. The child's ``scripts/run_extract.py``
 is then only a shim. In a legacy child it is the child's own ``scripts/run_extract.py``.
 Also read the child's ``src/services/file_manager.py``. The names below were verified at

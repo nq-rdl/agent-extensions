@@ -104,8 +104,9 @@
 #                            layout: packaged (the rdl-extract runtime: a runtime_ref answer, an rdl-extract pin or lock
 #                            entry), legacy (no runtime: the runner is scripts/run_extract.py in the project itself) or
 #                            unknown. template.version is the _commit answer. runtime.version and framework.version
-#                            are the release tag that answers, manifest pin and pixi.lock agree on, else null (pins that
-#                            disagree, a commit pin, or nothing pinned). lock holds {rev, commit, url, subdirectory}
+#                            are the release tag that answers, manifest pin and pixi.lock agree on, else null (pins or
+#                            lock entries that differ in any way, a commit pin, or nothing pinned). A lock URL is read
+#                            for rev, then tag, then branch, like a manifest pin. lock holds {rev, commit, url, subdirectory}
 #                            from pixi.lock. source is where to read the implementation that runs: the runtime's
 #                            repository, subdirectory, locked commit and compat.json, or scripts/run_extract.py at REF.
 #                            guarantees: each of internal_extract_marker (runtime v0.5.2), supplied_cohort_load
@@ -114,7 +115,9 @@
 #                            (runtime v0.5.11) as {state: yes, no or unknown, needs, why}, for the runtime actually
 #                            selected, never the template: a newer template with an older runtime does not gain them.
 #                            A legacy runner has none of them. Missing or disagreeing metadata gives unknown, never
-#                            the newest behaviour. missing names each absent fact (template_version, template_compat,
+#                            the newest behaviour: a missing runtime or framework pin or lock gives unknown with the
+#                            reason "pin or lock is missing". The extract task is read from a tasks table or a
+#                            tasks.extract table with a cmd string. Any other form is a problem. missing names each absent fact (template_version, template_compat,
 #                            runtime_ref, runtime_pin, runtime_lock, framework_ref, framework_pin, framework_lock,
 #                            extract_task). problems names each disagreement or unreadable form. status: complete
 #                            when both are empty, else incomplete (exit 10, with "runtime note:" lines on stderr).
@@ -1323,7 +1326,7 @@ def pinparts: {rev: (field("rev") // field("tag") // field("branch")), git: fiel
 def urlparts: sub("^git\\+"; "") as $u | ($u | split("#")) as $h | ($h[0] | split("?")) as $q
   | (($q[1] // "") | split("&")) as $kv
   | def kv($k): ([$kv[] | select(startswith($k + "="))][0] // null) | if . == null then null else ltrimstr($k + "=") end;
-    {rev: kv("rev"), commit: ($h[1] // null), url: $q[0],
+    {rev: (kv("rev") // kv("tag") // kv("branch")), commit: ($h[1] // null), url: $q[0],
      subdirectory: (kv("subdirectory") | if . == null then null else gsub("%2[Ff]"; "/") end)};
 # pixi.lock, version 6 (- pypi: URL, then   name: N) or version 5 (- kind: pypi, then   name: N and   url: URL).
 def lockentries: split("\n") | reduce (.[], "") as $l ({cur: null, out: []};
@@ -1334,18 +1337,26 @@ def lockentries: split("\n") | reduce (.[], "") as $l ({cur: null, out: []};
   elif ($l | test("^  url: ")) and .cur.url == null then .cur.url = ($l | sub("^  url: "; "") | sub("[[:space:]]+$"; ""))
   else . end) | .out | map(select(. != null and (.url // "" | startswith("git+")) and .name != null));
 def locked($name): [$lock | lockentries[] | select(.name | norm == $name) | .url | urlparts] | unique;
-# The extract task of a manifest: the first extract key in a pixi tasks table, as its cmd string.
-def task: split("\n") | reduce .[] as $l ({h: "", cmd: null};
-  if .cmd != null then .
-  elif ($l | test("^[[:space:]]*\\[")) then .h = ($l | gsub("[[:space:]]"; ""))
+# The extract task of a manifest: the extract key of a pixi tasks table, or the cmd of a tasks.extract table, as a
+# string. A task in any other form (an array, a cmd that is not a string) sets bad and gives no command.
+def task: split("\n") | reduce .[] as $l ({h: "", cmd: null, bad: false};
+  if ($l | test("^[[:space:]]*\\[")) then .h = ($l | gsub("[[:space:]]"; ""))
+  elif .cmd != null then .
   elif (.h | test("^\\[(tool\\.pixi\\.)?(feature\\.[^.\\]]+\\.)?tasks\\]$")) and ($l | test("^[[:space:]]*extract[[:space:]]*="))
-  then .cmd = ([$l | capture("cmd ?= ?\"(?<c>[^\"]*)\"")][0].c // [$l | capture("^[[:space:]]*extract[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c)
-  else . end) | .cmd;
+  then ([$l | capture("cmd ?= ?\"(?<c>[^\"]*)\"")][0].c // [$l | capture("^[[:space:]]*extract[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c) as $c
+       | if $c == null then .bad = true else .cmd = $c end
+  elif (.h | test("^\\[(tool\\.pixi\\.)?(feature\\.[^.\\]]+\\.)?tasks\\.extract\\]$")) and ($l | test("^[[:space:]]*cmd[[:space:]]*="))
+  then ([$l | capture("^[[:space:]]*cmd[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c) as $c
+       | if $c == null then .bad = true else .cmd = $c end
+  else . end);
 def pinlist($k): [$pins[] | .[$k] // empty | split(" | ")[] | pinparts] | unique;
 # One version for a package from its answer, manifest pin(s) and lock entry: the value they agree on.
 def agree($ref; $p; $l): ([$ref] + [$p[].rev] + [$l[].rev] | map(select(. != null)) | unique) as $v
-  | {values: $v, disagree: (($v | length) > 1 or ($p | length) > 1 or ($l | length) > 1),
-     value: (if ($v | length) == 1 then $v[0] else null end)};
+  | (($v | length) > 1 or ($p | length) > 1 or ($l | length) > 1) as $d
+  | {values: $v, disagree: $d, value: (if ($d | not) and ($v | length) == 1 then $v[0] else null end)};
+# The differing sources, for a disagreement that a single revision does not explain.
+def sources($p; $l): ([$p[] | "manifest pin \(.git // "?")\(if .subdirectory then " (" + .subdirectory + ")" else "" end)"]
+  + [$l[] | "lock entry \(.url // "?")#\(.commit // "?")"]) | join(", ");
 def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
   elif $a.value == null then "the \($what) version is missing"
   else "the \($what) is pinned at a commit, not a release tag: read its source at that commit" end;
@@ -1353,7 +1364,9 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
 ($a.template) as $tv
 | pinlist("runtime") as $rp | pinlist("framework") as $fp
 | locked("rdl-extract") as $rl | locked("query-builder") as $fl
-| ([$py, $px] | map(task) | map(select(. != null)) | .[0] // null) as $task
+| ([$py, $px] | map(task)) as $tasks
+| ($tasks | map(.cmd | select(. != null)) | .[0] // null) as $task
+| ($tasks | any(.bad)) as $taskbad
 | (($rp | length) > 0 or $a.runtime_ref != null or ($rl | length) > 0) as $packaged
 | (($fp | length) > 0 or $a.framework_ref != null or ($fl | length) > 0) as $fwused
 | (if $packaged then "packaged"
@@ -1375,15 +1388,20 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
        (if ($fp | length) == 0 then "framework_pin" else empty end),
        (if ($fl | length) == 0 then "framework_lock" else empty end)
      else empty end),
-    (if $task == null then "extract_task" else empty end)]) as $missing
+    (if $task == null and ($taskbad | not) then "extract_task" else empty end)]) as $missing
 | ($layout == "legacy" and ($tv | tagv) != null and ge($tv; "v0.5.2")) as $legacy_mismatch
 | ([($a.unparsed[] | "the .copier-answers.yml value of \(.) is in a form this check cannot read"),
     ($pins | to_entries[] | select(.value.unparsed == true)
       | "\(.key) names rdl-extract or query-builder in a form this check cannot read"),
     (if $ra.disagree then "the runtime pins disagree: \($ra.values | join(", ")) (runtime_ref, manifest pin, pixi.lock)"
+        + (if ($ra.values | length) <= 1 then ": the sources differ: \(sources($rp; $rl))" else "" end)
      else empty end),
     (if $fa.disagree then "the framework pins disagree: \($fa.values | join(", ")) (framework_ref, manifest pin, pixi.lock)"
+        + (if ($fa.values | length) <= 1 then ": the sources differ: \(sources($fp; $fl))" else "" end)
      else empty end),
+    (if $taskbad then "the extract task is in a form this check cannot read" else empty end),
+    (if $layout == "legacy" and $tv != null and ($tv | tagv) == null
+     then "the template version \($tv) is not a release tag, so the legacy runner version is unknown" else empty end),
     (if $legacy_mismatch then "template \($tv) renders the packaged runtime (v0.5.2 and later), but REF has no runtime pin"
      else empty end),
     (if $layout == "packaged" and $task != null and ($task | test("rdl_extract") | not)
@@ -1405,11 +1423,13 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
         then {state: "unknown", why: "the legacy runner version is unknown or does not match the layout"}
         else {state: "no", why: "the legacy runner scripts/run_extract.py of template \($tv) predates the packaged runtime"} end)
      else
-       (if $rv == null then {state: "unknown", why: verwhy("runtime"; $ra)}
+       (if ($rp | length) == 0 or ($rl | length) == 0 then {state: "unknown", why: "the runtime pin or lock is missing"}
+        elif $rv == null then {state: "unknown", why: verwhy("runtime"; $ra)}
         elif ge($rv; $g.rt) then {state: "yes", why: "runtime \($rv)"}
         else {state: "no", why: "runtime \($rv) is older than \($g.rt)"} end) as $r
        | (if $g.fw == null then {state: "yes", why: null}
           elif $fwused | not then {state: "no", why: "no query-builder framework is pinned"}
+          elif ($fp | length) == 0 or ($fl | length) == 0 then {state: "unknown", why: "the framework pin or lock is missing"}
           elif $fv == null then {state: "unknown", why: verwhy("framework"; $fa)}
           elif ge($fv; $g.fw) then {state: "yes", why: "framework \($fv)"}
           else {state: "no", why: "framework \($fv) is older than \($g.fw)"} end) as $f

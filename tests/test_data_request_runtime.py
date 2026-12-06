@@ -265,6 +265,46 @@ class Packaged(Base):
         self.assertEqual(self.states(out)["recorded_sql_binding"], "unknown")
         self.assertIn("pin-check", err)
 
+    def test_two_different_pins_at_the_same_rev_disagree(self):
+        files = packaged_files()
+        files["pixi.toml"] = (
+            '[feature.extract.pypi-dependencies]\n'
+            'rdl-extract = { git = "https://github.com/example-org/other.git", rev = "v0.5.11", '
+            'subdirectory = "packages/rdl-extract" }\n')
+        out, err = self.report(self.child(files), rc=10)
+        self.assertTrue(any("pins disagree" in p for p in out["problems"]), out["problems"])
+        self.assertTrue(any("other.git" in p and "scaffold.git" in p for p in out["problems"]), out["problems"])
+        self.assertIsNone(out["runtime"]["version"])
+        self.assertEqual(self.states(out)["recorded_sql_binding"], "unknown")
+
+    def test_a_tag_lock_entry_that_differs_from_the_pin_disagrees(self):
+        files = packaged_files()
+        files["pixi.lock"] = lock_v6().replace("&rev=v0.5.11#", "&tag=v0.5.10#")
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertTrue(any("runtime pins disagree" in p for p in out["problems"]), out["problems"])
+        self.assertIsNone(out["runtime"]["version"])
+
+    def test_reads_the_extract_task_from_a_table(self):
+        files = packaged_files()
+        files["pyproject.toml"] = files["pyproject.toml"].replace(
+            'extract = { cmd = "python -m rdl_extract", default-environment = "extract", description = "runner" }',
+            '\n[tool.pixi.feature.extract.tasks.extract]\ncmd = "python -m rdl_extract"\ndescription = "runner"')
+        out, _ = self.report(self.child(files))
+        self.assertEqual(out["execution"]["task"], "python -m rdl_extract")
+        self.assertEqual(out["status"], "complete")
+
+    def test_an_extract_task_that_is_not_a_string_is_a_problem(self):
+        for task in ('\n[tool.pixi.tasks.extract]\ncmd = ["python", "-m", "rdl_extract"]\n',
+                     '\n[tool.pixi.tasks]\nextract = { cmd = ["python", "-m", "rdl_extract"] }\n'):
+            files = packaged_files()
+            files["pyproject.toml"] = files["pyproject.toml"].replace(
+                'extract = { cmd = "python -m rdl_extract", default-environment = "extract", description = "runner" }',
+                "") + task
+            with self.subTest(task=task):
+                out, _ = self.report(self.child(files), rc=10)
+                self.assertTrue(any("extract task is in a form this check cannot read" in p
+                                    for p in out["problems"]), out["problems"])
+
     def test_reads_the_committed_ref_not_the_work_tree(self):
         c = self.child(packaged_files(runtime="v0.5.10"))
         old = git(c.root, "rev-parse", "HEAD")
@@ -312,6 +352,12 @@ class Legacy(Base):
         self.assertTrue(any("v0.5.11" in p for p in out["problems"]), out["problems"])
         self.assertEqual(set(self.states(out).values()), {"unknown"})
 
+    def test_a_legacy_template_that_is_not_a_release_tag_is_a_problem(self):
+        out, err = self.report(self.child(legacy_files(template="v0.5.1-3-gabc1234")), rc=10)
+        self.assertEqual(out["status"], "incomplete")
+        self.assertTrue(any("not a release tag" in p for p in out["problems"]), out["problems"])
+        self.assertEqual(set(self.states(out).values()), {"unknown"})
+
 
 class Missing(Base):
     def test_no_answers_file_is_reported_not_guessed(self):
@@ -333,6 +379,19 @@ class Missing(Base):
         self.assertIn("runtime_lock", out["missing"])
         self.assertIn("framework_lock", out["missing"])
         self.assertIsNone(out["source"]["commit"])
+        self.assertEqual(set(self.states(out).values()), {"unknown"})
+        for name in GUARANTEES:
+            self.assertIn("pin or lock is missing", out["guarantees"][name]["why"])
+
+    def test_a_missing_framework_lock_leaves_the_framework_guarantees_unknown(self):
+        files = packaged_files()
+        files["pixi.lock"] = lock_v6(framework=None)
+        out, _ = self.report(self.child(files), rc=10)
+        s = self.states(out)
+        self.assertEqual(s["supplied_cohort_load"], "unknown")
+        self.assertEqual(s["supplied_kinds"], "unknown")
+        self.assertEqual(s["recorded_sql_binding"], "yes")
+        self.assertEqual(s["internal_extract_marker"], "yes")
 
     def test_no_runner_at_all_is_an_unknown_layout(self):
         out, err = self.report(self.child({"pyproject.toml": "[project]\nname = \"x\"\n"}), rc=10)
