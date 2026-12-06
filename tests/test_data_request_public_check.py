@@ -29,7 +29,7 @@ EMAIL = "jane.smith@example.org"
 REMOTE = "https://github.com/example-org/zztest-request-repo.git"
 CONFIRMER = "zztest-confirmer"
 VALUES = (REQUEST, APPROVAL, SLUG, TITLE, REQUESTOR, EMAIL, "example-org/zztest-request-repo",
-          "zztest-request-repo", CONFIRMER, "99186")
+          "zztest-request-repo", CONFIRMER, "99186", "THHSRDLENQ-042")
 ANSWERS = f"""# Changes here will be overwritten by Copier
 _commit: v0.5.11
 _src_path: https://github.com/example-org/scaffold.git
@@ -55,13 +55,13 @@ def git(cwd, *args):
 
 
 class Project:
-    def __init__(self, tmp, answers=True, remote=True, review=True):
+    def __init__(self, tmp, answers=True, remote=True, review=True, answers_text=None, newline=None):
         self.root = Path(tmp)
         git(self.root, "init", "-q", "-b", "main")
         if remote:
             git(self.root, "remote", "add", "origin", REMOTE)
         if answers:
-            (self.root / ".copier-answers.yml").write_text(ANSWERS)
+            (self.root / ".copier-answers.yml").write_bytes((answers_text or ANSWERS).encode())
         if review:
             d = self.root / ".sqlreview" / "reviews" / "sql__v1__x"
             d.mkdir(parents=True)
@@ -144,6 +144,75 @@ class PrivateReferences(Base):
         out = json.loads(r.stdout)
         self.assertEqual(out["sources"], [])
         self.assertIn("no project", r.stderr)
+
+
+class Findings(Base):
+    def hits(self, p, text, rc=10, **kw):
+        return self.check(p, p.draft(text), rc=rc, **kw)[0]["hits"]
+
+    def test_a_three_digit_request_number_is_checked_in_digits_mode_only(self):
+        p = self.project(answers_text="request_id: THHSRDLENQ-042\nshort_title: ZZT\n", remote=False, review=False)
+        out, _ = self.check(p, p.draft("Seen first in the 042 extract.\n"), rc=10)
+        self.assertEqual([(h["line"], h.get("source")) for h in out["hits"]], [(1, "request_number")])
+        self.assertEqual(self.hits(p, "the 1042 rows\nthe 0420 rows\nZZT in text\n", rc=0), [])
+
+    def test_versioned_request_directories_are_request_files(self):
+        p = self.project(answers=False, remote=False, review=False)
+        for text in ("sql/v1/a.sql", "sql/v1.2/a.sql", "sql/v2-1/a.sql"):
+            with self.subTest(text):
+                self.assertEqual({h["class"] for h in self.hits(p, text + "\n")}, {"request-file-reference"})
+
+    def test_generic_classes_ignore_case(self):
+        p = self.project(answers=False, remote=False, review=False)
+        cases = {
+            "enquiry-or-approval-number": "thhsrdlenq-90210",
+            "request-file-reference": "Sql/V1/x.sql",
+            "ledger-id": "lift-3",
+            "non-library-link": "HTTPS://GitHub.com/example-org/x",
+        }
+        for cls, text in cases.items():
+            with self.subTest(text):
+                self.assertIn(cls, {h["class"] for h in self.hits(p, text + "\n")})
+        for text in ("github.com/example-org/x", "git@github.com:example-org/x.git"):
+            with self.subTest(text):
+                self.assertEqual({h["class"] for h in self.hits(p, f"See {text} now\n")}, {"non-library-link"})
+        for text in ("https://github.com/NQ-RDL/query-builder/issues/1", "github.com/Nq-Rdl/Agent-Extensions/x",
+                     "git@github.com:nq-rdl/data-analysis-scaffold.git"):
+            with self.subTest(text):
+                self.assertEqual(self.hits(p, text + "\n", rc=0), [])
+
+    def test_the_owning_library_remote_is_matched_ignoring_case(self):
+        p = self.project(remote=False)
+        git(p.root, "remote", "add", "origin", "https://github.com/NQ-RDL/query-builder.git")
+        self.assertEqual(self.hits(p, "The query-builder library has it.\n", rc=0), [])
+
+    def test_ssh_and_port_remotes_are_private_references(self):
+        for remote in ("git@github.com:example-org/zztest-request-repo.git",
+                       "ssh://git@github.com:22/example-org/zztest-request-repo.git"):
+            with self.subTest(remote):
+                p = self.project(remote=False)
+                git(p.root, "remote", "add", "origin", remote)
+                srcs = {h.get("source") for h in self.hits(p, "See example-org/zztest-request-repo and zztest-request-repo.\n")}
+                self.assertTrue({"git_remote", "git_remote_name"} <= srcs, srcs)
+
+    def test_a_draft_larger_than_the_argument_limit_is_checked(self):
+        p = self.project(answers=False, remote=False, review=False)
+        body = "A reusable need for the library, nothing private here.\n" * 5500
+        n = body.count("\n")
+        self.assertGreater(len(body), 300_000)
+        out, _ = self.check(p, p.draft(body + "Leak THHSRDLENQ-90210 here\n"), rc=10)
+        self.assertEqual([(h["line"], h["class"]) for h in out["hits"]], [(n + 1, "enquiry-or-approval-number")])
+
+    def test_the_answers_reader_handles_crlf_comments_and_escapes(self):
+        text = ('request_id: "THHSRDLENQ-99186"\r\napproval_number: THHSAQUIRE-8675309  # approved\r\n'
+                'project_slug: "zztest-\\"quoted\\""\r\nshort_title: \'ZZTEST it\'\'s\' # c\r\n'
+                '  requestor_name: Indented Person\r\n')
+        p = self.project(answers_text=text, remote=False, review=False)
+        got = {h.get("source") for h in self.hits(p, f"{REQUEST} {APPROVAL}\n")}
+        self.assertTrue({"request_id", "approval_number"} <= got, got)
+        got = {h.get("source") for h in self.hits(p, 'zztest-"quoted" and ZZTEST it\'s\n')}
+        self.assertTrue({"project_slug", "short_title"} <= got, got)
+        self.assertEqual(self.hits(p, "Indented Person\n", rc=0), [])
 
 
 class GenericForms(Base):

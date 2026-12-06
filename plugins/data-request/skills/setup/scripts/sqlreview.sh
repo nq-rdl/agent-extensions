@@ -123,10 +123,12 @@
 #                                              Needs no .sqlreview/. Exit 4: malformed header or unknown first section,
 #                                              "line N: why" on stderr
 #   public-check DRAFT | public-check --stdin  read-only check of a public issue or comment draft before it is filed (#527).
-#                                              Generic forms: enquiry-or-approval-number, non-library-link (GitHub outside
-#                                              the owning libraries, or the service desk), request-file-reference, ledger-id
+#                                              Generic forms, matched ignoring case: enquiry-or-approval-number,
+#                                              non-library-link (GitHub with or without a scheme, or git@ form, outside the
+#                                              owning libraries, or the service desk), request-file-reference, ledger-id
 #                                              and confirmer. Inside a git project it also reads the private references:
-#                                              request answers (.copier-answers.yml, answers.yaml), the git remotes (not an
+#                                              request answers (.copier-answers.yml, answers.yaml, read with CRLF, comments
+#                                              and quotes removed; a 3-digit number counts), the git remotes (not an
 #                                              owning library) and each confirmed_by in .sqlreview/. A hit names the line, the
 #                                              class and the source name, never the value. JSON {sources, hits, status}.
 #                                              Needs no .sqlreview/. Exit 10 with hits and "public-check hit:" lines on
@@ -818,10 +820,10 @@ cmd_criteria() {
 SR_PUBLIC_JQ='
 def esc: gsub("(?<c>[.*+?^${}()|\\[\\]\\\\])"; "\\\(.c)");
 def generic: [
-  {class: "enquiry-or-approval-number", re: "\\bTHHS[A-Z]+-[0-9]+\\b|\\bENQ[0-9]{3,}\\b|\\b[0-9]{4,}_request\\b", f: ""},
-  {class: "non-library-link", re: "https?://github\\.com/(?!nq-rdl/(query-builder|agent-extensions|data-analysis-scaffold)\\b)[^[:space:]]+|https?://[^[:space:]]*service-desk[^[:space:]]*", f: ""},
-  {class: "request-file-reference", re: "\\bsql/v[0-9]+/|_request\\.sql\\b|\\.sqlreview/|\\banswers\\.yaml\\b|\\bcohort/request\\.json\\b|\\bdata/0[0-9]_|\\bconf/base/", f: ""},
-  {class: "ledger-id", re: "\\bLIFT-[0-9]+\\b", f: ""},
+  {class: "enquiry-or-approval-number", re: "\\bTHHS[A-Z]+-[0-9]+\\b|\\bENQ[0-9]{3,}\\b|\\b[0-9]{4,}_request\\b", f: "i"},
+  {class: "non-library-link", re: "(https?://|git@|(?<![A-Za-z0-9.@-]))github\\.com[/:](?!nq-rdl/(query-builder|agent-extensions|data-analysis-scaffold)\\b)[^[:space:]]+|https?://[^[:space:]]*service-desk[^[:space:]]*", f: "i"},
+  {class: "request-file-reference", re: "\\bsql/v[0-9]+([.-][0-9]+)*/|_request\\.sql\\b|\\.sqlreview/|\\banswers\\.yaml\\b|\\bcohort/request\\.json\\b|\\bdata/0[0-9]_|\\bconf/base/", f: "i"},
+  {class: "ledger-id", re: "\\bLIFT-[0-9]+\\b", f: "i"},
   {class: "confirmer", re: "\\bconfirmed by [a-z][A-Za-z0-9_.-]+", f: "i"}];
 def refpat: if .mode == "digits" then "(?<![0-9])" + (.value | esc) + "(?![0-9])"
             elif .mode == "word" then "(?<![A-Za-z0-9_.-])" + (.value | esc) + "(?![A-Za-z0-9_-])"
@@ -835,15 +837,32 @@ def refpat: if .mode == "digits" then "(?<![0-9])" + (.value | esc) + "(?![0-9])
 | . + {status: (if (.hits | length) == 0 then "clean" else "hits" end)}'
 
 # One private reference as JSON on stdout. Short values are skipped: they would match ordinary words.
+# A digits value may be 3 long, because its lookarounds stop a match inside a longer number.
 _sr_public_ref() { # SOURCE MODE VALUE
-  [ "${#3}" -ge 4 ] || return 0
+  if [ "$2" = digits ]; then [ "${#3}" -ge 3 ] || return 0; else [ "${#3}" -ge 4 ] || return 0; fi
   jq -cn --arg s "$1" --arg m "$2" --arg v "$3" '{source: $s, mode: $m, value: $v}'
+}
+
+# The value of an answers line: no CR, quotes removed with their escapes undone, or a plain value without
+# a trailing " # comment". The comment is only cut where whitespace precedes the hash and no quote is open.
+_sr_answer_value() { # RAW
+  local v="${1%$'\r'}" q
+  v="${v# }"; v="${v%"${v##*[! ]}"}"
+  q="$(printf '%s' "$v" | sed -n -E 's/^"(([^"\\]|\\.)*)".*$/\1/p')"
+  if [ -n "$q" ]; then
+    printf '%s' "$q" | sed -E 's/\\"/"/g'; return
+  fi
+  q="$(printf '%s' "$v" | sed -n -E "s/^'(([^']|'')*)'.*\$/\\1/p")"
+  if [ -n "$q" ]; then
+    printf '%s' "$q" | sed -E "s/''/'/g"; return
+  fi
+  printf '%s' "$v" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//'
 }
 
 cmd_public_check() {
   [ $# -eq 1 ] || usage
   sr_need_jq
-  local draft="$1" text top f k v line url path owner repo n refs d
+  local draft="$1" text top f k v line url path owner repo n refs d tf
   if [ "$draft" = --stdin ]; then text="$(cat; printf x)"; text="${text%x}"
   else
     case "$draft" in ""|-*) usage ;; esac
@@ -868,8 +887,7 @@ cmd_public_check() {
           org_isilon_endpoint|org_vault_addr|org_metavision_host) ;;
           *) continue ;;
         esac
-        v="${line#*:}"; v="${v# }"; v="${v%"${v##*[! ]}"}"
-        case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+        v="$(_sr_answer_value "${line#*:}")"
         [ -n "$v" ] || continue
         _sr_public_ref "$k" text "$v"
         case "$k" in request_id|approval_number)
@@ -884,7 +902,8 @@ cmd_public_check() {
       path="$(printf '%s' "$url" | sed -E 's#\.git$##; s#^[a-z]+://([^@/]*@)?[^/]+/##; s#^[^@:/]+@[^:]+:##')"
       owner="${path%/*}"; repo="${path##*/}"
       [ -n "$owner" ] && [ -n "$repo" ] && [ "$owner" != "$path" ] || continue
-      case "$owner/$repo" in nq-rdl/query-builder|nq-rdl/agent-extensions|nq-rdl/data-analysis-scaffold) continue ;; esac
+      case "$(printf '%s/%s' "$owner" "$repo" | tr '[:upper:]' '[:lower:]')" in
+        nq-rdl/query-builder|nq-rdl/agent-extensions|nq-rdl/data-analysis-scaffold) continue ;; esac
       _sr_public_ref git_remote text "$owner/$repo"
       _sr_public_ref git_remote_name word "$repo"
     done
@@ -896,8 +915,11 @@ cmd_public_check() {
   )" || refs=""
   [ -n "$top" ] || printf 'public-check: no project here, so only the generic forms were checked\n' >&2
   local out
-  out="$(printf '%s\n' "$refs" | jq -s -c '[.[] | select(type == "object")]' | jq -c --arg text "$text" \
-    --slurpfile r /dev/stdin -n '($r[0]) as $refs | '"$SR_PUBLIC_JQ")" || sr_die 2 "cannot check the draft"
+  tf="$(mktemp "${TMPDIR:-/tmp}/sqlreview-public.XXXXXX")" || sr_die 2 "mktemp failed"
+  printf '%s' "$text" > "$tf" || { rm -f "$tf"; sr_die 2 "cannot check the draft"; }
+  out="$(printf '%s\n' "$refs" | jq -s -c '[.[] | select(type == "object")]' | jq -c --rawfile text "$tf" \
+    --slurpfile r /dev/stdin -n '($r[0]) as $refs | '"$SR_PUBLIC_JQ")" || { rm -f "$tf"; sr_die 2 "cannot check the draft"; }
+  rm -f "$tf"
   printf '%s\n' "$out" | jq .
   if [ "$(printf '%s' "$out" | jq -r .status)" != clean ]; then
     printf '%s' "$out" | jq -r '.hits[] | "public-check hit: line \(.line) \(.class)" + (if .source then " \(.source)" else "" end)' >&2
@@ -2676,7 +2698,7 @@ _sr_guard_command_inputs() { # COMMAND ARGS...
     roles) ;;              # input: none
     slug) ;;               # input: in-command
     snapshot) ;;           # input: in-command
-    public-check) ;;       # input: in-command
+    public-check) [ $# -lt 1 ] || [ "$1" = --stdin ] || sr_guard_input "$1" outside-ok ;;
     status) ;;             # input: none
     version) ;;            # input: none
     -h|--help|help) ;;     # input: none
