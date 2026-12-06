@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: an edit to pyproject.toml that does not touch a pin no longer holds the environment'
+time: 2026-12-03T13:00:07.000000000Z

@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: read a quoted null spelling in runtime_ref or framework_ref as a literal ref in the environment check (#602)'
+time: 2026-12-04T09:00:00.000000000Z

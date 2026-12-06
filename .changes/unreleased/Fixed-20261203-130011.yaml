@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: a package name used as a key inside an inline table or in a triple-quoted string now holds (#602)'
+time: 2026-12-03T13:00:11Z

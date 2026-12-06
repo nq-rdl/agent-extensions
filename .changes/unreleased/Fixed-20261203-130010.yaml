@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: a bare package name in a task, an array or a task table header no longer holds the environment'
+time: 2026-12-03T13:00:10Z
