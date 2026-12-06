@@ -45,6 +45,11 @@
 #   ledger check FILE                          validate a schema-1 triage ledger store; no init required
 #   lint FILE                                  prose code values (validated machine metadata exempt), provisional wording (not in quotes) or
 #                                              unlinked decision sources; three columns, exit 10 when any
+#   lint --notes SQL                           the builder's recorded assumption and limitation text in the analysis-notes
+#                                              header (as notes reads it) through the lint and STE rules, before a regenerate:
+#                                              one "<A|L><n>@<line>\t<field>\t<rule>\t<detail>" line per hit (rule provisional,
+#                                              sentence-length, contraction, semicolon, abbreviation, decision-source or
+#                                              code-value); exit 10 when any, 4 for a malformed header (#569)
 #   lint --ste FILE                            also STE wording in intent and item text/rationale, any status: one
 #                                              "<id>\t<field>\t<rule>\t<detail>" line per hit; exit 10 when any
 #   criteria SLUG | criteria DRAFT             a scope's criteria_status against the schema 2 answers.intake.json at
@@ -694,8 +699,43 @@ $src
 # No matched value is printed; all lint diagnostics redact such runs, including ids/keys.
 # --ste uses four columns, including decision-source/code-value warnings; plain lint keeps three
 # columns (the third starts "code-value:" for this rule). This does not change check/publish.
+# lint --notes SQL (#569): the builder's recorded assumption and limitation text, read from the analysis-notes
+# header by notes, through the same rules as a record. Each item becomes A<n>@<line> or L<n>@<line>, so a hit
+# points at the builder text before a regenerate makes a new fingerprint. Rows carry the rule column, as --ste.
+_sr_lint_notes() {
+  [ $# -eq 1 ] || usage
+  case "$1" in ""|-*) usage ;; esac
+  sr_need_jq
+  local notes rec rc=0 prov ste
+  # notes applies the reviewed-tree path rule and exits 4 on a malformed header.
+  notes="$(cmd_notes "$1")" || exit $?
+  rec="$(mktemp "${TMPDIR:-/tmp}/sqlreview-notes.XXXXXX")" || sr_die 2 "cannot create a temp file"
+  printf '%s' "$notes" | jq '
+    def items($src; $k): [$src // [] | to_entries[]
+      | {id: "\($k)\(.key + 1)@\(.value.lines[0] // "?")", status: "confirmed",
+         text: .value.text, rationale: .value.rationale}];
+    {assumptions: items(.assumptions; "A"), limitations: items(.limitations; "L")}' > "$rec" \
+    || { rm -f "$rec"; sr_die 2 "cannot read the notes header of $1"; }
+  # Provisional wording, with the same pattern and quote rule as the record lint.
+  prov="$(jq -r '
+    ("should be confirmed|to be confirmed|needs? (to be )?confirm(ing|ed|ation)?|pending confirmation|awaiting confirmation|unconfirmed|\\bproposed\\b|\\btbc\\b") as $re
+    | (.assumptions[], .limitations[]) as $item
+    | ("text", "rationale") as $field
+    | ([($item[$field] // "" | strings | gsub("`[^`]*`|\"[^\"]*\"|“[^”]*”"; ""))
+        | match($re; "gi").string | ascii_downcase] | unique) as $hits
+    | select($hits | length > 0)
+    | "\($item.id)\t\($field)\tprovisional\t\($hits | join(", "))"' "$rec")" || { rm -f "$rec"; sr_die 2 "lint failed"; }
+  ste="$(cmd_lint --ste "$rec")" || rc=$?
+  rm -f "$rec"
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 10 ] || exit "$rc"
+  [ -n "$prov$ste" ] || return 0
+  { [ -z "$prov" ] || printf '%s\n' "$prov"; [ -z "$ste" ] || printf '%s\n' "$ste"; }
+  return 10
+}
+
 cmd_lint() {
   local ste=0
+  if [ "${1:-}" = "--notes" ]; then shift; _sr_lint_notes "$@"; return; fi
   if [ "${1:-}" = "--ste" ]; then ste=1; shift; fi
   [ $# -eq 1 ] || usage
   case "$1" in -*) usage ;; esac
@@ -2666,7 +2706,7 @@ _sr_guard_command_inputs() { # COMMAND ARGS...
     intake) [ $# -lt 1 ] || sr_guard_input "$1" helper-render; [ $# -lt 3 ] || sr_guard_input "$3" ;;
     # A scope draft given by path is read like any other file argument. A bare slug is not a file.
     criteria) case "${1:-}" in */*|*.json) sr_guard_input "$1" ;; esac ;;
-    lint) for a in "$@"; do last="$a"; done; [ -z "$last" ] || sr_guard_input "$last" ;;
+    lint) for a in "$@"; do last="$a"; done; [ -z "$last" ] || [ "${1:-}" = --notes ] || sr_guard_input "$last" ;;
     carryover|remap|publish-questions) [ $# -lt 2 ] || sr_guard_input "$2" ;;
     carryforward|carry-list) [ $# -lt 3 ] || sr_guard_input "$3" ;;
     notes) for a in "$@"; do case "$prev" in --against|--questions) sr_guard_input "$a" ;; esac; prev="$a"; done ;;
