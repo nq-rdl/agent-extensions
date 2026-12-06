@@ -131,7 +131,9 @@ Before you regenerate SQL, add or update one row test for each rule the fix chan
 fails on the old logic. A string-replace edit of a long builder can hide a shadowed variable, a reused module
 constant name or a missed output column. After any builder edit, run
 `pixi run --environment framework amend regenerate` with no argument, which regenerates every generated SQL
-file at its newest version, and commit the regenerated SQL.
+file at its newest version. Run `bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/sqlreview.sh" lint --notes <sql>` on
+each regenerated file that changed. Fix each hit in the builder's `record_assumption()` or `record_limitation()`
+text and regenerate again. Then commit the regenerated SQL.
 Read `${CLAUDE_PLUGIN_ROOT}/skills/guardrails/references/house-conventions.rst` for the test and citation rules.
 
 Make the smallest source change that resolves the reported defect, preserving
