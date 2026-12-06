@@ -119,7 +119,7 @@ class PrivateReferences(Base):
     def test_the_sources_read_are_listed_by_name(self):
         out, _ = self.check(self.project(), "--stdin", stdin="A reusable need.\n")
         self.assertEqual(out["status"], "clean")
-        self.assertTrue({"request_id", "approval_number", "git_remote", "confirmer"} <= set(out["sources"]))
+        self.assertLessEqual({"request_id", "approval_number", "git_remote", "confirmer"}, set(out["sources"]))
 
     def test_a_private_reference_in_a_url_or_code_span_counts(self):
         p = self.project()
@@ -193,7 +193,7 @@ class Findings(Base):
                 p = self.project(remote=False)
                 git(p.root, "remote", "add", "origin", remote)
                 srcs = {h.get("source") for h in self.hits(p, "See example-org/zztest-request-repo and zztest-request-repo.\n")}
-                self.assertTrue({"git_remote", "git_remote_name"} <= srcs, srcs)
+                self.assertLessEqual({"git_remote", "git_remote_name"}, srcs, srcs)
 
     def test_a_draft_larger_than_the_argument_limit_is_checked(self):
         p = self.project(answers=False, remote=False, review=False)
@@ -209,9 +209,9 @@ class Findings(Base):
                 '  requestor_name: Indented Person\r\n')
         p = self.project(answers_text=text, remote=False, review=False)
         got = {h.get("source") for h in self.hits(p, f"{REQUEST} {APPROVAL}\n")}
-        self.assertTrue({"request_id", "approval_number"} <= got, got)
+        self.assertLessEqual({"request_id", "approval_number"}, got, got)
         got = {h.get("source") for h in self.hits(p, 'zztest-"quoted" and ZZTEST it\'s\n')}
-        self.assertTrue({"project_slug", "short_title"} <= got, got)
+        self.assertLessEqual({"project_slug", "short_title"}, got, got)
         self.assertEqual(self.hits(p, "Indented Person\n", rc=0), [])
 
 
