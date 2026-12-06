@@ -212,9 +212,10 @@ sidecar validates, and only when the analyst approves.
 When the requester supplies the cohort (a file of participants), record a `cohort` decision
 that describes it by shape only: who supplies it, its columns, an approximate row count and
 any instalments. Never ask for, open, read, copy or print the file: it holds identifiers.
-After the render, give the analyst these steps to run on the VM: `pixi run setup` if the DVC
-remote is not set, place the file under `data/00_raw/`, `dvc add` it, `dvc push`, and commit
-only the `.dvc` pointer. The engineer declares the cohort with query-builder's supplied-cohort
+After the render, send the analyst to the child's runbook (`.claude/skills/runbook/SKILL.md`,
+section 4) to save the file on the VM: `pixi run setup` if the DVC remote is not set, then
+`pixi run save` on the file under `data/00_raw/`. Git keeps only the `.dvc` pointer. The same
+runbook section gives the UAT gate, `pixi run uat-supplied`, which the analyst runs after the extract. The engineer declares the cohort with query-builder's supplied-cohort
 support and joins to it; name the file and its `.dvc` pointer in the hand-off.
 
 The runner loads the file into a `#<table>` temp table at run time, so the SQL never holds a value.

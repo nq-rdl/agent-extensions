@@ -5,11 +5,11 @@ A supplied cohort is a list of people (study IDs, URNs) that the requester gives
 team. Its values must never reach Git, an issue, a review record or a chat. This applies to
 the agent too: you work from the cohort's *shape*, and the runner handles its *values*.
 
-Sources, at query-builder ``v0.8.0``: ``docs/SUPPLIED_COHORTS.md``, the docstring of
+Sources, at query-builder ``v0.10.0``: ``docs/SUPPLIED_COHORTS.md``, the docstring of
 ``rdl_etl_helpers.harness.literals`` and the docstring of ``pypika_queries.identifier_columns``.
-Read them in the pinned library rather than relying on this summary; ``SuppliedCohort`` and
-``load_supplied()`` exist since v0.7.2. The identifier-comparison gate is new in v0.8.0. A pin below v0.7.2
-has no supplied-cohort support.
+Read them in the pinned library rather than relying on this summary. ``SuppliedCohort`` and
+``load_supplied()`` exist since v0.7.2. The identifier-comparison gate is new in v0.8.0. The
+``kind`` field is new in v0.10.0. A pin below v0.7.2 has no supplied-cohort support.
 
 How the cohort is loaded
 ------------------------
@@ -29,6 +29,52 @@ How the cohort is loaded
 
 A bad file fails the whole load with reason codes, row numbers and column names. No message
 holds a value. Fix a load problem from those, with the researcher; do not open the file.
+
+Kinds of supplied table
+-----------------------
+
+Query-builder v0.10.0 declares the kind with ``SuppliedCohort(kind=...)``. The type is ``SuppliedKind``.
+
+* ``cohort`` is the default. It is a requester's list of people. The script has an unmatched batch
+  (``-- @supplied-unmatched: <name>``) and the row count is a count of people. Its header line has
+  ``format`` 1, the same as before v0.10.0.
+* ``reference`` is a list of values that the SQL reads, such as codes or record keys to exclude. It
+  has no unmatched batch, and its row count is not a count of people.
+* ``handoff`` holds keys that an earlier extract of the plan wrote, named in ``from_extract``. The
+  runner writes the file under the run's staging directory, so it has no ``.dvc`` pointer and no
+  template. The runner refuses a plan when the declared file or its pointer is in ``data/00_raw/``.
+  The scaffold UAT gate needs an unmatched batch for a ``handoff``, as for a ``cohort``.
+
+A ``reference`` or ``handoff`` header line has format 2 and a ``kind`` key. Only a runtime that
+reads format 2 can load it. Before you declare one of these kinds, run
+``bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/release.sh" runtime`` in the child. Continue
+only when ``guarantees.supplied_kinds`` is ``yes``. A ``cohort`` needs ``supplied_cohort_load``
+``yes``, and a step hand-off needs ``supplied_step_handoff`` ``yes``.
+
+When the guarantee is ``no`` or ``unknown``, or the pinned query-builder has no ``kind``, the
+capability is not supported. Stop and report a blocker to the engineer. Name the guarantee and the
+pins that the report gives. Never fall back to literals, an importer or an inline ``VALUES`` list
+to get past a missing capability. A supplied table needs the framework environment, so the operator runs
+``pixi run --environment framework extract``. The plain ``pixi run extract`` does not load it.
+
+Check the script without reading a value
+----------------------------------------
+
+Run ``bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/sqlreview.sh" supplied <sql path>`` on the
+reviewed SQL. It reads the SQL text and the Git index only, and never opens a file under
+``data/``. It reports each declaration with its kind and format. It also reports whether the
+script creates, loads and joins the declared ``#`` table, and whether Git tracks the ``.dvc``
+pointer and the template. ``needs`` names the runtime guarantee that the kind requires.
+
+Its findings name a rule and a line or a declaration, never a value. Fix each finding at the
+builder. ``identifier-literal`` and ``inline-load`` mean that a value is in the SQL: move the
+value into a supplied table. A ``literals`` entry is a ``VALUES`` list for review, because a
+recorded code list can use one. A clean result is not permission: the check cannot see every
+form of a value.
+
+The scaffold child's runbook gives ``pixi run uat-supplied`` for UAT of a supplied table. The gate
+fails a ``cohort`` or ``handoff`` table with no unmatched count. A ``reference`` list needs only
+its row count, which is a count of values, not of people. Paste only the gate's verdict lines.
 
 Never inline a value
 --------------------
