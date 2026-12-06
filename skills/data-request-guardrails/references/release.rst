@@ -115,7 +115,7 @@ run or script whose output is never delivered, and say so in the task output.
 
 Use the ``-- @extract: <name> internal`` marker only when the runtime that the child
 selects supports it. Run ``release.sh runtime`` (see "Check the selected runtime first" in
-``operator-handover.rst``) and read ``guarantees.internal_extract_marker``:
+``operator-handover.rst``) and read ``guarantees.internal_extract_marker.state``:
 
 * ``yes``: the packaged runtime (scaffold v0.5.2 and later) supports the flag. The
   batch's parquet is written to ``data/02_extracts/`` and saved as usual, but it gets

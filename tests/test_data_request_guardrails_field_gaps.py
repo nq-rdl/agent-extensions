@@ -438,12 +438,12 @@ class ReleaseConventions(unittest.TestCase):
         self.assertLess(default, self.ref.index("-- @extract: <name> internal"))
         self.assertIn("lands in the delivered workbook", self.ref)
         self.assertIn("v0.5.1 and", self.ref)
-        self.assertIn("guarantees.internal_extract_marker", self.ref)
+        self.assertIn("guarantees.internal_extract_marker.state", self.ref)
         self.assertNotIn("Mark each such result batch", self.ref)
 
     def test_skill_release_rule_carries_the_runner_condition(self):
         for token in ("out of the delivery run", "`-- @extract: <name> internal`", "only when `release.sh runtime`",
-                      "`internal_extract_marker: yes`", "v0.5.1"):
+                      "`guarantees.internal_extract_marker.state` is `yes`", "v0.5.1"):
             with self.subTest(token=token):
                 self.assertIn(token, self.skill)
 

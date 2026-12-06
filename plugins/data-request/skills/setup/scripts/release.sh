@@ -760,6 +760,7 @@ rl_review_row() ( # <slug> <commit>
   reviewed="$(jq -r '.sql_sha256 // ""' "$doc")"
   local rc norm_at="" level=null
   tmp="$(sr_source_workspace)" || return 2
+  # tmp is deliberately not local: the EXIT trap runs after this function returns and reads it then.
   trap 'rm -rf "$tmp"' EXIT
   trap 'exit 2' HUP INT TERM
   applies=unavailable
@@ -1337,17 +1338,17 @@ def lockentries: split("\n") | reduce (.[], "") as $l ({cur: null, out: []};
   elif ($l | test("^  url: ")) and .cur.url == null then .cur.url = ($l | sub("^  url: "; "") | sub("[[:space:]]+$"; ""))
   else . end) | .out | map(select(. != null and (.url // "" | startswith("git+")) and .name != null));
 def locked($name): [$lock | lockentries[] | select(.name | norm == $name) | .url | urlparts] | unique;
-# The extract task of a manifest: the extract key of a pixi tasks table, or the cmd of a tasks.extract table, as a
-# string. A task in any other form (an array, a cmd that is not a string) sets bad and gives no command.
-def task: split("\n") | reduce .[] as $l ({h: "", cmd: null, bad: false};
+# Every extract task of a manifest: the extract key of a pixi tasks table, or the cmd of a tasks.extract table, as a
+# string, from the default, feature and tasks.extract tables. A task in any other form (an array, a cmd that is not a
+# string) sets bad and adds no command.
+def task: split("\n") | reduce .[] as $l ({h: "", cmds: [], bad: false};
   if ($l | test("^[[:space:]]*\\[")) then .h = ($l | gsub("[[:space:]]"; ""))
-  elif .cmd != null then .
   elif (.h | test("^\\[(tool\\.pixi\\.)?(feature\\.[^.\\]]+\\.)?tasks\\]$")) and ($l | test("^[[:space:]]*extract[[:space:]]*="))
   then ([$l | capture("cmd ?= ?\"(?<c>[^\"]*)\"")][0].c // [$l | capture("^[[:space:]]*extract[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c) as $c
-       | if $c == null then .bad = true else .cmd = $c end
+       | if $c == null then .bad = true else .cmds += [$c] end
   elif (.h | test("^\\[(tool\\.pixi\\.)?(feature\\.[^.\\]]+\\.)?tasks\\.extract\\]$")) and ($l | test("^[[:space:]]*cmd[[:space:]]*="))
   then ([$l | capture("^[[:space:]]*cmd[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c) as $c
-       | if $c == null then .bad = true else .cmd = $c end
+       | if $c == null then .bad = true else .cmds += [$c] end
   else . end);
 def pinlist($k): [$pins[] | .[$k] // empty | split(" | ")[] | pinparts] | unique;
 # One version for a package from its answer, manifest pin(s) and lock entry: the value they agree on.
@@ -1365,7 +1366,9 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
 | pinlist("runtime") as $rp | pinlist("framework") as $fp
 | locked("rdl-extract") as $rl | locked("query-builder") as $fl
 | ([$py, $px] | map(task)) as $tasks
-| ($tasks | map(.cmd | select(. != null)) | .[0] // null) as $task
+| ($tasks | map(.cmds) | add | unique) as $cmds
+| (($cmds | length) > 1) as $multi
+| (if $multi then null else $cmds[0] // null end) as $task
 | ($tasks | any(.bad)) as $taskbad
 | (($rp | length) > 0 or $a.runtime_ref != null or ($rl | length) > 0) as $packaged
 | (($fp | length) > 0 or $a.framework_ref != null or ($fl | length) > 0) as $fwused
@@ -1388,8 +1391,17 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
        (if ($fp | length) == 0 then "framework_pin" else empty end),
        (if ($fl | length) == 0 then "framework_lock" else empty end)
      else empty end),
-    (if $task == null and ($taskbad | not) then "extract_task" else empty end)]) as $missing
+    (if $task == null and ($taskbad | not) and ($multi | not) then "extract_task" else empty end)]) as $missing
 | ($layout == "legacy" and ($tv | tagv) != null and ge($tv; "v0.5.2")) as $legacy_mismatch
+| ($layout == "packaged" and $task != null and ($task | test("rdl_extract") | not)) as $wrongtask
+| ($layout == "packaged" and $rv != null and ($tv | tagv) != null and $rv != $tv and $cj != null
+   and (($cj.supported_runtimes // []) | index($rv)) == null) as $notlisted
+| (if $layout != "packaged" then null
+   elif $multi then "more than one extract task is defined, so the selected one is unknown"
+   elif $taskbad then "the extract task is in a form this check cannot read, so the selected one is unknown"
+   elif $wrongtask then "the extract task does not run rdl_extract, so the selected run is not the packaged runtime"
+   elif $notlisted then "scaffold_compat.json does not list the selected runtime, so its guarantees are unknown"
+   else null end) as $selwhy
 | ([($a.unparsed[] | "the .copier-answers.yml value of \(.) is in a form this check cannot read"),
     ($pins | to_entries[] | select(.value.unparsed == true)
       | "\(.key) names rdl-extract or query-builder in a form this check cannot read"),
@@ -1404,10 +1416,10 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
      then "the template version \($tv) is not a release tag, so the legacy runner version is unknown" else empty end),
     (if $legacy_mismatch then "template \($tv) renders the packaged runtime (v0.5.2 and later), but REF has no runtime pin"
      else empty end),
-    (if $layout == "packaged" and $task != null and ($task | test("rdl_extract") | not)
+    (if $multi then "more than one extract task is defined, so the selected one is unknown" else empty end),
+    (if $wrongtask
      then "the extract task runs \($task | @json), not the rdl_extract module" else empty end),
-    (if $layout == "packaged" and $rv != null and ($tv | tagv) != null and $rv != $tv and $cj != null
-        and (($cj.supported_runtimes // []) | index($rv)) == null
+    (if $notlisted
      then "the template compat file scripts/scaffold_compat.json does not list runtime \($rv) among its supported runtimes"
      else empty end)]) as $problems
 | [{name: "internal_extract_marker", rt: "v0.5.2", fw: null},
@@ -1422,6 +1434,7 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
        (if $legacy_mismatch or ($tv | tagv) == null
         then {state: "unknown", why: "the legacy runner version is unknown or does not match the layout"}
         else {state: "no", why: "the legacy runner scripts/run_extract.py of template \($tv) predates the packaged runtime"} end)
+     elif $selwhy != null then {state: "unknown", why: $selwhy}
      else
        (if ($rp | length) == 0 or ($rl | length) == 0 then {state: "unknown", why: "the runtime pin or lock is missing"}
         elif $rv == null then {state: "unknown", why: verwhy("runtime"; $ra)}
@@ -1473,15 +1486,15 @@ cmd_runtime() {
   [ $# -le 1 ] || usage
   sr_need_jq
   command -v git >/dev/null 2>&1 || sr_die 2 "git is required to read the commit"
-  local ref="${1:-HEAD}" c answers="" a key v unparsed='[]' f pins='{}' pin tmp out rc=0
+  local ref="${1:-HEAD}" c answers="" a key v unparsed='[]' f pins='{}' pin out rc=0 runner=absent
   case "$ref" in ""|-*) sr_die 2 "unsafe ref: $ref" ;; esac
   # No .sqlreview/ is needed: an operator or an engineer asks this before any review exists.
   if [ -n "${SQLREVIEW_ROOT:-}" ]; then SR_ROOT="$(sr_abspath "$SQLREVIEW_ROOT")"
   else SR_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || sr_die 2 "not inside a git repository"; fi
   c="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null)" || sr_die 2 "unknown ref: $ref"
   tmp="$(mktemp -d)" || sr_die 2 "mktemp failed"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
+  # tmp is deliberately not local: the EXIT trap runs after this function returns and reads it then.
+  trap 'rm -rf "$tmp"' EXIT
   a='{"template":null,"source":null,"runtime_ref":null,"framework_ref":null}'
   if answers="$(git -C "$SR_ROOT" show "$c:./.copier-answers.yml" 2>/dev/null)"; then
     for key in _commit _src_path runtime_ref framework_ref; do
@@ -1506,7 +1519,6 @@ cmd_runtime() {
   done
   git -C "$SR_ROOT" show "$c:./pixi.lock" > "$tmp/lock" 2>/dev/null || : > "$tmp/lock"
   git -C "$SR_ROOT" show "$c:./scripts/scaffold_compat.json" > "$tmp/compat" 2>/dev/null || : > "$tmp/compat"
-  local runner=absent
   if git -C "$SR_ROOT" show "$c:./scripts/run_extract.py" > "$tmp/runner" 2>/dev/null; then
     if grep -q 'rdl_extract' "$tmp/runner"; then runner=shim; else runner=impl; fi
   fi

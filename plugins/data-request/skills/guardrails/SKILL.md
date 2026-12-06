@@ -258,7 +258,7 @@ the analyst checks coverage during review. Known restrictions still apply. For b
 raw/derived dates, validation listings, study IDs and suppression, read [references/release.rst](references/release.rst).
 Keep validation listings and the study-ID link table out of the delivery run. Use the
 `-- @extract: <name> internal` marker only when `release.sh runtime` reports
-`internal_extract_marker: yes`: a legacy runner (scaffold v0.5.1 and earlier)
+that `guarantees.internal_extract_marker.state` is `yes`. A legacy runner (scaffold v0.5.1 and earlier)
 delivers a batch so marked. Delivered aggregates follow the assessment/approval.
 For probe and handover/open prose, read [Probe disclosure control](references/release.rst).
 Before any hand-over to the operator, read [references/operator-handover.rst](references/operator-handover.rst).

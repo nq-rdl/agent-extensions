@@ -54,9 +54,9 @@ The report reads the commit from git and needs no ``.sqlreview/``. Use it as fol
   Name each one in the hand-over. Never name the template revision as the runtime.
 * **Command.** Give the ``execution.command`` form. Give ``execution.framework_command`` for a
   builder run or a supplied table, because only the framework environment holds query-builder.
-* **Guarantees.** State a run behaviour only when its guarantee is ``yes``. A newer template with
-  an older runtime does not gain the newer runtime's guarantees. For example, a builder run is
-  checked against the recorded SQL only when ``recorded_sql_binding`` is ``yes``. With ``no``,
+* **Guarantees.** State a run behaviour only when its ``guarantees.<name>.state`` is ``yes``. A newer template with
+  an older runtime does not gain the newer runtime's guarantees. A builder run is
+  checked against the recorded SQL only when ``guarantees.recorded_sql_binding.state`` is ``yes``. With ``no``,
   say that the run does not make that check, and give the route that the runtime supports.
 * **Missing facts.** Exit 10 lists each missing fact or disagreement on stderr. Report each one
   to the engineer. Do not fill a gap with the newest behaviour. A ``pins disagree`` problem

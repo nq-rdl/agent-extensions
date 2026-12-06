@@ -305,6 +305,52 @@ class Packaged(Base):
                 self.assertTrue(any("extract task is in a form this check cannot read" in p
                                     for p in out["problems"]), out["problems"])
 
+    def assertAllUnknown(self, out, why):
+        self.assertEqual(set(self.states(out).values()), {"unknown"})
+        for name in GUARANTEES:
+            self.assertIn(why, out["guarantees"][name]["why"])
+
+    def test_a_task_that_does_not_run_the_module_leaves_every_guarantee_unknown(self):
+        files = packaged_files()
+        files["pyproject.toml"] = files["pyproject.toml"].replace(
+            'cmd = "python -m rdl_extract"', 'cmd = "python scripts/other.py"')
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertEqual(out["status"], "incomplete")
+        self.assertTrue(any("not the rdl_extract module" in p for p in out["problems"]), out["problems"])
+        self.assertAllUnknown(out, "extract task")
+
+    def test_an_unreadable_task_leaves_every_guarantee_unknown(self):
+        files = packaged_files()
+        files["pyproject.toml"] = files["pyproject.toml"].replace(
+            'extract = { cmd = "python -m rdl_extract", default-environment = "extract", description = "runner" }',
+            'extract = { cmd = ["python", "-m", "rdl_extract"] }')
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertAllUnknown(out, "extract task")
+
+    def test_a_runtime_missing_from_the_compat_file_leaves_every_guarantee_unknown(self):
+        out, _ = self.report(self.child(packaged_files(runtime="v0.5.3")), rc=10)
+        self.assertEqual(out["status"], "incomplete")
+        self.assertAllUnknown(out, "scaffold_compat.json")
+
+    def test_more_than_one_extract_task_is_unknown(self):
+        files = packaged_files()
+        files["pyproject.toml"] = files["pyproject.toml"].replace(
+            "[tool.pixi.tasks]\n", '[tool.pixi.tasks]\nextract = "python -m foo"\n', 1)
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertTrue(any("more than one extract task is defined, so the selected one is unknown" in p
+                            for p in out["problems"]), out["problems"])
+        self.assertIsNone(out["execution"]["task"])
+        self.assertNotIn("extract_task", out["missing"])
+        self.assertAllUnknown(out, "more than one extract task")
+
+    def test_identical_extract_tasks_count_as_one(self):
+        files = packaged_files()
+        files["pyproject.toml"] = files["pyproject.toml"].replace(
+            "[tool.pixi.tasks]\n", '[tool.pixi.tasks]\nextract = "python -m rdl_extract"\n', 1)
+        out, _ = self.report(self.child(files))
+        self.assertEqual(out["execution"]["task"], "python -m rdl_extract")
+        self.assertEqual(out["status"], "complete")
+
     def test_reads_the_committed_ref_not_the_work_tree(self):
         c = self.child(packaged_files(runtime="v0.5.10"))
         old = git(c.root, "rev-parse", "HEAD")
@@ -422,16 +468,16 @@ TREES = (("skills", "data-request-"), ("plugins/data-request/skills", ""),
 GUIDANCE = {
     "guardrails/references/operator-handover.rst": (
         "release.sh\" runtime <head commit>", "Check the selected runtime first", "template.version",
-        "execution.framework_command", "recorded_sql_binding", "Do not fill a gap with the newest behaviour",
+        "execution.framework_command", "guarantees.recorded_sql_binding.state", "Do not fill a gap with the newest behaviour",
         "pixi run pin-check", "compat.json"),
-    "guardrails/references/release.rst": ("guarantees.internal_extract_marker", "v0.5.1 and", "``unknown``: do not use"),
-    "guardrails/SKILL.md": ("release.sh\" runtime", "`internal_extract_marker: yes`"),
+    "guardrails/references/release.rst": ("guarantees.internal_extract_marker.state", "v0.5.1 and", "``unknown``: do not use"),
+    "guardrails/SKILL.md": ("release.sh\" runtime", "`guarantees.internal_extract_marker.state` is `yes`"),
     "guardrails/references/delivery.rst": ("release.sh runtime", "packages/rdl-extract/src/rdl_extract/runner.py",
                                            "only a shim"),
     "guardrails/references/library.rst": ("release.sh runtime",),
     "setup/references/scaffold-render.rst": ("release.sh runtime", "layout: packaged", "runtime.version"),
-    "draft/SKILL.md": ("recorded_sql_binding: yes", "do not tell the operator that the run is bound"),
-    "triage/references/handoff.rst": ("release.sh\" runtime \"<run commit>\"", "recorded_sql_binding: yes"),
+    "draft/SKILL.md": ("guarantees.recorded_sql_binding.state` is `yes`", "do not tell the operator that the run is bound"),
+    "triage/references/handoff.rst": ("release.sh\" runtime \"<run commit>\"", "guarantees.recorded_sql_binding.state`` is ``yes``"),
     "release/SKILL.md": ("release.sh\" runtime \"<run commit>\"", "name each missing fact"),
 }
 # Obsolete runner statements that the packaged runtime replaced.

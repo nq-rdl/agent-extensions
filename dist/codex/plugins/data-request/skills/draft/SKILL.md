@@ -126,7 +126,7 @@ Builder SQL is generated, so commit it through the scaffold's amend guard:
    names missing provenance means step 2 was skipped.
 
 The amend guard checks the commit. The operator's `--builder` run is checked against the recorded SQL only when
-`bash "${PLUGIN_ROOT}/skills/setup/scripts/release.sh" runtime` reports `recorded_sql_binding: yes`.
+`bash "${PLUGIN_ROOT}/skills/setup/scripts/release.sh" runtime` reports that `guarantees.recorded_sql_binding.state` is `yes`.
 With `no` or `unknown`, do not tell the operator that the run is bound to the reviewed SQL.
 
 Return the path, implemented cohort definition, evidence locations for mappings and
