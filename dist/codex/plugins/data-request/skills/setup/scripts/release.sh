@@ -1342,7 +1342,7 @@ def locked($name): [$lock | lockentries[] | select(.name | norm == $name) | .url
 # string, from the default, feature and tasks.extract tables. A task in any other form (an array, a cmd that is not a
 # string) sets bad and adds no command.
 def task: split("\n") | reduce .[] as $l ({h: "", cmds: [], bad: false};
-  if ($l | test("^[[:space:]]*\\[")) then .h = ($l | gsub("[[:space:]]"; ""))
+  if ($l | test("^[[:space:]]*\\[")) then .h = ($l | sub("\\][[:space:]]*#.*$"; "]") | gsub("[[:space:]]"; ""))
   elif (.h | test("^\\[(tool\\.pixi\\.)?(feature\\.[^.\\]]+\\.)?tasks\\]$")) and ($l | test("^[[:space:]]*extract[[:space:]]*="))
   then ([$l | capture("cmd ?= ?\"(?<c>[^\"]*)\"")][0].c // [$l | capture("^[[:space:]]*extract[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c) as $c
        | if $c == null then .bad = true else .cmds += [$c] end
@@ -1399,6 +1399,7 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
 | (if $layout != "packaged" then null
    elif $multi then "more than one extract task is defined, so the selected one is unknown"
    elif $taskbad then "the extract task is in a form this check cannot read, so the selected one is unknown"
+   elif $task == null then "no extract task was found, so the selected run is unknown"
    elif $wrongtask then "the extract task does not run rdl_extract, so the selected run is not the packaged runtime"
    elif $notlisted then "scaffold_compat.json does not list the selected runtime, so its guarantees are unknown"
    else null end) as $selwhy

@@ -343,6 +343,22 @@ class Packaged(Base):
         self.assertNotIn("extract_task", out["missing"])
         self.assertAllUnknown(out, "more than one extract task")
 
+    def test_a_header_with_a_trailing_comment_is_read(self):
+        files = packaged_files()
+        files["pyproject.toml"] = files["pyproject.toml"].replace(
+            "[tool.pixi.feature.extract.tasks]\n", "[tool.pixi.feature.extract.tasks]  # runner tasks\n", 1)
+        out, _ = self.report(self.child(files))
+        self.assertEqual(out["execution"]["task"], "python -m rdl_extract")
+
+    def test_a_packaged_child_with_no_extract_task_leaves_every_guarantee_unknown(self):
+        files = packaged_files()
+        files["pyproject.toml"] = files["pyproject.toml"].replace(
+            'extract = { cmd = "python -m rdl_extract", default-environment = "extract", description = "runner" }', "")
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertEqual(out["layout"], "packaged")
+        self.assertIn("extract_task", out["missing"])
+        self.assertAllUnknown(out, "no extract task")
+
     def test_identical_extract_tasks_count_as_one(self):
         files = packaged_files()
         files["pyproject.toml"] = files["pyproject.toml"].replace(
