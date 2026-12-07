@@ -265,6 +265,31 @@ class Packaged(Base):
         self.assertEqual(self.states(out)["recorded_sql_binding"], "unknown")
         self.assertIn("pin-check", err)
 
+    def literal_pins(self, files):
+        files["pyproject.toml"] = files["pyproject.toml"].replace('"', "'")
+        return files
+
+    def test_a_literal_string_pin_that_differs_disagrees(self):
+        files = packaged_files()
+        files["pyproject.toml"] = packaged_pyproject(runtime="v0.5.1")
+        out, _ = self.report(self.child(self.literal_pins(files)), rc=10)
+        self.assertTrue(any("runtime" in p and "disagree" in p for p in out["problems"]), out["problems"])
+        self.assertIsNone(out["runtime"]["version"])
+        self.assertEqual(set(self.states(out).values()), {"unknown"})
+
+    def test_a_literal_string_pin_that_matches_agrees(self):
+        out, _ = self.report(self.child(self.literal_pins(packaged_files())))
+        self.assertEqual(out["runtime"]["version"], "v0.5.11")
+        self.assertEqual(set(self.states(out).values()), {"yes"})
+
+    def test_a_git_pin_with_no_revision_withholds_the_guarantees(self):
+        files = packaged_files()
+        files["pyproject.toml"] = files["pyproject.toml"].replace('rev = "v0.5.11", ', "")
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertTrue(any("runtime" in p and "revision" in p for p in out["problems"]), out["problems"])
+        self.assertIsNone(out["runtime"]["version"])
+        self.assertEqual(set(self.states(out).values()), {"unknown"})
+
     def test_two_different_pins_at_the_same_rev_disagree(self):
         files = packaged_files()
         files["pixi.toml"] = (

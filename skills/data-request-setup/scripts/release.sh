@@ -1321,7 +1321,10 @@ def tagv: if type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$") then ltrim
           else null end;
 def ge($a; $b): ($a | tagv) >= ($b | tagv);
 def norm: ascii_downcase | gsub("[-_.]+"; "-");
-def field($k): ([capture("(^|[{,[:space:]])" + $k + " ?= ?\"(?<v>[^\"]*)\"")][0].v) // null;
+# A TOML basic ("...") or literal (\u0027...\u0027) string value. Both forms are valid in a manifest.
+def strval: "[[:space:]]*=[[:space:]]*(\"(?<v>[^\"]*)\"|\u0027(?<w>[^\u0027]*)\u0027)";
+def pick: .v // .w;
+def field($k): ([capture("(^|[{,[:space:]])" + $k + strval)][0] | if . == null then null else pick end);
 def pinparts: {rev: (field("rev") // field("tag") // field("branch")), git: field("git"),
                subdirectory: field("subdirectory")};
 def urlparts: sub("^git\\+"; "") as $u | ($u | split("#")) as $h | ($h[0] | split("?")) as $q
@@ -1350,10 +1353,11 @@ def locked($name): [$lock | lockentries[] | select(.name | norm == $name) | .url
 def task: split("\n") | reduce .[] as $l ({h: "", cmds: [], bad: false};
   if ($l | test("^[[:space:]]*\\[")) then .h = ($l | sub("\\][[:space:]]*#.*$"; "]") | gsub("[[:space:]]"; ""))
   elif (.h | test("^\\[(tool\\.pixi\\.)?(feature\\.[^.\\]]+\\.)?tasks\\]$")) and ($l | test("^[[:space:]]*extract[[:space:]]*="))
-  then ([$l | capture("cmd ?= ?\"(?<c>[^\"]*)\"")][0].c // [$l | capture("^[[:space:]]*extract[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c) as $c
+  then (([$l | capture("cmd" + strval)][0] // [$l | capture("^[[:space:]]*extract" + strval)][0])
+        | if . == null then null else pick end) as $c
        | if $c == null then .bad = true else .cmds += [$c] end
   elif (.h | test("^\\[(tool\\.pixi\\.)?(feature\\.[^.\\]]+\\.)?tasks\\.extract\\]$")) and ($l | test("^[[:space:]]*cmd[[:space:]]*="))
-  then ([$l | capture("^[[:space:]]*cmd[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c) as $c
+  then ([$l | capture("^[[:space:]]*cmd" + strval)][0] | if . == null then null else pick end) as $c
        | if $c == null then .bad = true else .cmds += [$c] end
   else . end);
 # The task runs the packaged module only when its command starts with one of the real invocations.
@@ -1365,11 +1369,15 @@ def agree($ref; $p; $l): ([$ref] + [$p[].rev] + [$l[].rev] | map(select(. != nul
   | ([$p[].git, $l[].url] | map(select(. != null) | repokey) | unique | length > 1) as $rd
   | ([$p[].subdirectory, $l[].subdirectory] | map(select(. != null) | subkey | select(. != null)) | unique | length > 1) as $sd
   | (($v | length) > 1 or ($p | length) > 1 or ($l | length) > 1 or $rd or $sd) as $d
-  | {values: $v, disagree: $d, srcdiff: ($rd or $sd), value: (if ($d | not) and ($v | length) == 1 then $v[0] else null end)};
+  # A manifest pin with no rev, tag or branch follows a moving branch, so it cannot agree with any version.
+  | ($p | any(.rev == null)) as $norev
+  | {values: $v, disagree: $d, srcdiff: ($rd or $sd), norev: $norev,
+     value: (if ($d | not) and ($norev | not) and ($v | length) == 1 then $v[0] else null end)};
 # The differing sources, for a disagreement that a single revision does not explain.
 def sources($p; $l): ([$p[] | "manifest pin \(.git // "?")\(if .subdirectory then " (" + .subdirectory + ")" else "" end)"]
   + [$l[] | "lock entry \(.url // "?")\(if .subdirectory then " (" + .subdirectory + ")" else "" end)#\(.commit // "?")"]) | join(", ");
 def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
+  elif $a.norev then "the \($what) manifest pin names no revision"
   elif $a.value == null then "the \($what) version is missing"
   else "the \($what) is pinned at a commit, not a release tag: read its source at that commit" end;
 
@@ -1417,6 +1425,8 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
 | ([($a.unparsed[] | "the .copier-answers.yml value of \(.) is in a form this check cannot read"),
     ($pins | to_entries[] | select(.value.unparsed == true)
       | "\(.key) names rdl-extract or query-builder in a form this check cannot read"),
+    (if $ra.norev then "the runtime manifest pin names no revision, so its version is unknown" else empty end),
+    (if $fa.norev then "the framework manifest pin names no revision, so its version is unknown" else empty end),
     (if $ra.disagree then "the runtime pins disagree: \($ra.values | join(", ")) (runtime_ref, manifest pin, pixi.lock)"
         + (if ($ra.values | length) <= 1 or $ra.srcdiff then ": the sources differ: \(sources($rp; $rl))" else "" end)
      else empty end),
