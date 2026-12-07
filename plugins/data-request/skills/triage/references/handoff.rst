@@ -161,6 +161,11 @@ prepares and publishes the release. Never direct the engineer to release.
    accepted exception. Only a human can accept it, in a comment on the deliverable PR that names
    the run commit and the change. Then record it in the ledger's ``environment_acceptances`` with
    the ``environment_sha256`` that the command printed, commit the ledger and run the command again.
+   The command reads the source comment through the GitHub REST API. The acceptance counts only when
+   the comment exists, its author is the login in ``by``, and its body names the run commit (seven
+   characters or more) and accepts it. Otherwise the status is ``unverified`` and the hold stays
+   (exit 12). ``acceptance_source.state`` is ``unverified`` when the comment could not be read, and
+   ``refuted`` when it fails a rule.
    Never write that comment or the acceptance on your own. A CI waiver does not accept a changed
    environment, whatever its check or head. Keep three facts separate in the hand-off: the reviewed
    SQL applies to the run (evidence), the operator run happened at the run commit, and the
@@ -171,9 +176,14 @@ prepares and publishes the release. Never direct the engineer to release.
    **Known CI failure.** A red check passes the gate only when a waiver in the
    ``gate_waivers`` of the ledger names it for the checked head. Read the waivers with
    ``bash "$S/sqlreview.sh" ledger waivers "$TICKET" "$PR_HEAD"``, with ``TICKET`` set
-   to the ticket of the entry. A ``waived`` row names the check, the login in ``by``, the
-   date and the source comment. Open that comment.
-   Confirm that its author is the login in ``by`` and that it names the check and the head.
+   to the ticket of the entry. The command reads each source comment through the GitHub REST API
+   (``gh api``, or ``curl`` with ``GH_TOKEN``). A ``waived`` row is a verified waiver: the comment
+   exists, its author is the login in ``by``, and its body names the check and waives it. The row
+   names the check, ``by``, the date and the source comment. Confirm that the comment also names the head.
+   An ``unverified`` row means that the comment could not be read: offline, without credentials or
+   after an API error. A ``refuted`` row means that the comment fails a rule. Its last field names
+   the rule. Neither row passes the gate. Run the command again with GitHub access, or ask the
+   human to correct the comment. Never treat an unverified waiver as verified.
    A ``lapsed`` row is a waiver for another head, and it does not pass the gate.
    A new failure that no waiver names stops the hand-off. Never write a waiver on your own.
    Record one only after the human writes the waiver comment on the deliverable PR.

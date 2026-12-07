@@ -29,6 +29,34 @@ Task authority and runtime permission are different. A commit allowance does not
 authorise a triage-only session to write, nor does a probe allowance authorise a
 warehouse run. Keep extract data and patient values out of commits and messages.
 
+## Gate waivers and the human rule
+
+A gate waiver covers a red CI check only. It is recorded in the ledger's
+`gate_waivers` for one check at one head. Two gates cannot be waived:
+
+- Missing output coverage (`release.sh outputs`, exit 13). Fix the runbook,
+  data dictionary and UAT checklist instead.
+- A changed execution environment after the operator run
+  (`release.sh environment`, exit 12). This needs a new authorised operator run,
+  or a human acceptance in `environment_acceptances`. An acceptance is not a
+  waiver, and a CI waiver never accepts a changed environment.
+
+The human rule applies to waivers and acceptances:
+
+- `by` must be a human login. A denylist refuses known agent and bot logins.
+- `ledger waivers` and `release.sh environment` read the `source` comment
+  through the GitHub REST API. The comment must exist on the pull request or
+  issue that the link names, its author must be the login in `by`, and its body
+  must hold the decision. A waiver names the check. An acceptance names the run
+  commit.
+- Offline, without credentials or after an API error, the result is
+  "unverified", and the gate holds. It is never treated as verified.
+
+Residual risk: agents post under a human account. The source check proves that
+the login in `by` wrote a comment that names the decision. It cannot tell an
+agent from a human. An agent must never write a waiver or acceptance comment for
+the human.
+
 ## If the runtime denies an action
 
 Report the denied action and the actual reason, then stop that action. Do not

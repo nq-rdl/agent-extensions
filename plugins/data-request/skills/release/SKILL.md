@@ -161,8 +161,10 @@ refuses that entry for an approved record, so the engineer must record the hand-
 bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row per waiver: waived or lapsed
 ```
 
-A `waived` row is a red check that a human accepted at the hand-off head. The row prints the check, `by`, `at` and
-source only. It does not print `issue` or `head_sha`. Take those two from the matching item of `gate_waivers` in the
+A `waived` row is a red check that a human accepted at the hand-off head. The command verified its source comment
+through the GitHub REST API: the comment exists, its author is `by`, and it names and waives the check. An `unverified`
+row (offline or no credentials) and a `refuted` row (the comment fails a rule) are not copied. They hold the release
+until the waiver is verified. The `waived` row prints the check, `by`, `at` and source only. It does not print `issue` or `head_sha`. Take those two from the matching item of `gate_waivers` in the
 `ledger get` entry. Copy each waiver into the record as `ci_waivers` (check, head_sha, issue, by, at and source).
 A `lapsed` row is for another head, so it is not copied. Name each waiver to the analyst
 with its check, `by`, date and source comment. A waiver does not accept a changed execution environment

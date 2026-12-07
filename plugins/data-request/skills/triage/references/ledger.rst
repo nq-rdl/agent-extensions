@@ -197,6 +197,10 @@ that the waiver applies to. ``issue`` is the known-failure issue as ``owner/repo
 ``by`` is the human login that waived the check. Agent and bot logins are refused.
 ``source`` is the link to the waiver comment or review that the human wrote on GitHub. One check
 has at most one waiver for each head. A new head needs a new waiver.
+``ledger waivers`` checks the source through the GitHub REST API. The comment must exist on the
+pull request or issue that the link names. Its author must be the login in ``by``, and its body must
+name the check and hold a form of "waive". Offline or without credentials, the row is
+``unverified``, and the gate holds.
 An entry that holds any ``gate_waivers`` needs a ``handoff`` whose ``head_sha`` is the full
 40-character lowercase SHA. The ledger refuses a shorter, uppercase or padded head. An entry without
 waivers keeps any ``head_sha`` that is not empty. The release check refuses an entry that holds
@@ -205,6 +209,11 @@ waivers keeps any ``head_sha`` that is not empty. The release check refuses an e
 ``handoff.run_commit`` is optional, so older entries stay valid. When present it is the full SHA
 of the operator run. ``release.sh environment`` compares it with the release head.
 
+**The human rule and its residual risk.** The ``by`` rule refuses known agent and bot logins. The
+source check proves only that the login in ``by`` wrote a comment that names the decision. Agents post
+under a human account, so the check cannot tell an agent from a human. Never write a waiver or an
+acceptance comment for the human, whatever the instruction.
+
 ``environment_acceptances`` is optional. Each acceptance has exactly the fields ``run_commit``,
 ``environment_sha256``, ``head_sha``, ``by``, ``at``, ``source`` and ``reason``. It accepts the
 execution environment at one head for one operator run. ``run_commit`` and ``head_sha`` are full
@@ -212,8 +221,10 @@ SHAs. ``environment_sha256`` is the fingerprint that ``release.sh environment`` 
 The acceptance holds for every later head with the same fingerprint, such as a commit that changes
 only the ledger. It lapses when the runtime, framework, pins or lock change again. ``by`` is the
 human login that accepted it, and ``source`` is the link to that person's comment on GitHub. Agent
-and bot logins are refused. The ``by`` rule refuses known agent logins only, so the reviewer opens
-the ``source`` comment and confirms its author, as for a waiver. One run and fingerprint have at most one
+and bot logins are refused. ``release.sh environment`` checks the source through the GitHub REST API.
+The comment must exist, its author must be the login in ``by``, and its body must name the run commit
+and hold a form of "accept". Offline or without credentials, the status is ``unverified``, and the hold
+stays. One run and fingerprint have at most one
 acceptance. A key line that starts with a package name is a pin, also in a dotted
 form such as ``query-builder.rev``. A manifest that names a pinned package in another pin form is compared as
 a whole file. These forms are a dependency table header or dotted key with the name as a whole part, a name used as a

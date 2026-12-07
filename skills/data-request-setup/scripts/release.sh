@@ -2,7 +2,8 @@
 # release.sh — evidence and record helper for /data-request:release (#407). The skill drafts the
 # researcher-facing release body; this helper answers the questions it must not guess, and checks
 # and renders the analyst's record. It writes no file: the skill writes the record, the guard checks it.
-# No command here uses the network. Evidence reads local refs only: fetch before you run it.
+# Only environment uses the network: it reads the source comment of an acceptance through the GitHub REST API
+# (#570). Evidence reads local refs only: fetch before you run it.
 #
 #   fetch-command            print the one fetch command for this project, and run nothing: tags
 #                            from origin, else the first configured remote, as
@@ -86,6 +87,11 @@
 #                              accepted    changed, and a human acceptance in the ledger at HEAD names RUN and
 #                                          the environment_sha256 at HEAD, and its head_sha is HEAD or an
 #                                          ancestor of HEAD
+#                              unverified  changed, and an acceptance names RUN and the fingerprint, but its source
+#                                          comment is not verified: the hold (exit 12). acceptance_source gives
+#                                          {state: unverified (the GitHub REST API could not be read) or refuted
+#                                          (the comment does not exist, is by another login, or does not name and
+#                                          accept RUN), reason}. Offline is never verified
 #                              not-pinned  no environment pin was found at either commit, so the environment is
 #                                          not compared (exit 0)
 #                            environment_sha256 is the fingerprint of the execution dependencies at HEAD, so an
@@ -212,6 +218,7 @@ SR_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 . "$SR_SCRIPT_DIR/sqlreview-lib.sh"
 # shellcheck source=sqlreview-lifts.sh
 . "$SR_SCRIPT_DIR/sqlreview-lifts.sh"   # for _sr_release_tag, the stable X.Y.Z rule
+. "$SR_SCRIPT_DIR/sqlreview-ghsource.sh"   # the source check of the human rule (#570), environment only
 
 help_text() { awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; }
 usage() {
@@ -1576,7 +1583,7 @@ cmd_environment() {
   sr_need_jq
   command -v git >/dev/null 2>&1 || sr_die 2 "git is required to read the commits"
   sr_require_root
-  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null cands cand sha lapsed=0 status doc needticket=0 ledger_ok=null
+  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null cands cand sha lapsed=0 status doc needticket=0 ledger_ok=null srccheck="" srcstate="" srcreason=""
   case "$run_ref" in ""|-*) sr_die 2 "unsafe ref: $run_ref" ;; esac
   case "$head_ref" in ""|-*) sr_die 2 "unsafe ref: $head_ref" ;; esac
   run="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$run_ref^{commit}" 2>/dev/null)" ||
@@ -1620,13 +1627,21 @@ $cands
 EOA
       lapsed="$(printf '%s' "$ledger" | jq -r --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
         [pool[] | (.environment_acceptances // [])[] | select(.run_commit == $run and .environment_sha256 != $fp)] | length')" || lapsed=0
+      # The human rule (#570): the acceptance counts only when its source comment is verified. Offline, without
+      # credentials or on an API error it is unverified, and the hold stays.
+      if [ "$acc" != null ]; then
+        srccheck="$(sr_gh_source_check "$(printf '%s' "$acc" | jq -r .source)" "$(printf '%s' "$acc" | jq -r .by)" acceptance "$run")"
+        srcstate="${srccheck%%$'\t'*}"
+        [ "$srcstate" = verified ] || srcreason="${srccheck#*$'\t'}"
+      fi
     else
       ledger_ok=false
       printf 'environment note: %s/ledger.json at the head fails the ledger check, so no acceptance is read\n' "$SR_DIR" >&2
     fi
   fi
   doc="$(jq -n --argjson r "$r" --argjson h "$h" --arg run_ref "$run_ref" --arg run "$run" --arg head_ref "$head_ref" \
-    --arg head "$head" --argjson inhead "$inhead" --arg fp "$fp" --argjson acc "${acc:-null}" --argjson ledger_ok "$ledger_ok" '
+    --arg head "$head" --argjson inhead "$inhead" --arg fp "$fp" --argjson acc "${acc:-null}" --argjson ledger_ok "$ledger_ok" \
+    --arg srcstate "$srcstate" --arg srcreason "$srcreason" '
     def change($kind; $path; $a; $b): if $a == $b then empty else {kind: $kind, path: $path, from: $a, to: $b} end;
     def empty_env: .runtime_ref == null and .framework_ref == null and .answers_unparsed == null and .lock == null
       and all(.pins[]; .runtime == null and .framework == null and .unparsed == null);
@@ -1640,11 +1655,15 @@ EOA
      change("lock"; "pixi.lock"; $r.lock; $h.lock)] as $changes
     | (if ($r | empty_env) and ($h | empty_env) then "not-pinned"
        elif ($changes | length) == 0 then "unchanged"
-       elif $acc != null then "accepted"
+       elif $acc != null and $srcstate == "verified" then "accepted"
+       elif $acc != null then "unverified"
        else "changed" end) as $status
     | {run: {ref: $run_ref, commit: $run}, head: {ref: $head_ref, commit: $head}, run_in_head: $inhead,
        status: $status, changes: $changes, environment_sha256: $fp, ledger_ok: $ledger_ok,
-       acceptance: (if $status == "accepted" then $acc else null end), hold: ($status == "changed")}')" ||
+       acceptance: (if $status == "accepted" or $status == "unverified" then $acc else null end),
+       acceptance_source: (if $acc == null or $status == "unchanged" or $status == "not-pinned" then null
+                           else {state: $srcstate, reason: (if $srcstate == "verified" then null else $srcreason end)} end),
+       hold: ($status == "changed" or $status == "unverified")}')" ||
     sr_die 2 "cannot assemble the environment evidence"
   printf '%s\n' "$doc"
   status="$(printf '%s' "$doc" | jq -r .status)"
@@ -1658,6 +1677,16 @@ EOA
     accepted)
       printf 'environment accepted: %s changed after the operator run, accepted by %s (%s)\n' "$kinds" \
         "$(printf '%s' "$doc" | jq -r '.acceptance.by')" "$(printf '%s' "$doc" | jq -r '.acceptance.source')" >&2 ;;
+    unverified)
+      printf 'environment hold: %s changed after the operator run, and the acceptance by %s is %s: %s\n' "$kinds" \
+        "$(printf '%s' "$doc" | jq -r '.acceptance.by')" "$srcstate" "$srcreason" >&2
+      if [ "$srcstate" = unverified ]; then
+        printf 'next: run environment again with GitHub access (gh auth login, or GH_TOKEN), so the source comment can be read\n' >&2
+      else
+        printf 'next: the source must be a comment on the deliverable PR by the login in by that names run %s and accepts it\n' \
+          "$(printf '%s' "$run" | cut -c1-12)" >&2
+      fi
+      return 12 ;;
     changed)
       printf 'environment hold: the execution environment changed between the operator run %s and the head %s: %s\n' \
         "$(printf '%s' "$run" | cut -c1-12)" "$(printf '%s' "$head" | cut -c1-12)" "$kinds" >&2

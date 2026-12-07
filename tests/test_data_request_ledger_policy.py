@@ -11,6 +11,8 @@ import importlib
 import json
 import unittest
 
+import gh_mock
+
 # `unittest discover -s tests` puts tests/ on sys.path; `-m unittest tests.x` does not
 base = importlib.import_module(f"{__package__}.test_data_request_ledger" if __package__ else "test_data_request_ledger")
 
@@ -226,6 +228,10 @@ class LedgerGateWaivers(unittest.TestCase):
 
     def test_waivers_apply_only_to_the_head_they_name(self):
         other = "fedcba9876543210fedcba9876543210fedcba98"
+        # The waived row needs a verified source comment (#570). The GitHub API is mocked.
+        self.env.update(gh_mock.install(self.root, {"repos/example-org/example-request/issues/comments/1001":
+            gh_mock.comment("engineer-handle", "I waive unit-tests for this head.",
+                            issue_url="https://api.github.com/repos/example-org/example-request/issues/4")}))
         self.save(self.with_waivers(waiver(), waiver(check="framework-tests", head_sha=other)))
         rows = self.run_helper("waivers", TICKET, self.HEAD).stdout.splitlines()
         self.assertEqual(rows, [
