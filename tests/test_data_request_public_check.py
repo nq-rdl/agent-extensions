@@ -367,8 +367,9 @@ class SecondReview(Base):
 
     def test_a_library_link_with_dotdot_or_at_is_not_exempt(self):
         p = self.project(answers=False, remote=False, review=False)
-        for text in ("github.com/nq-rdl/query-builder/../../acme/x", "github.com/nq-rdl/query-builder@acme",
-                     "https://github.com/nq-rdl/query-builder/tree/../../acme/x"):
+        for text in ("github.com/nq-rdl/query-builder/../../acme/x", "github.com/nq-rdl/query-builder@x/../../acme/y",
+                     "https://github.com/nq-rdl/query-builder/tree/../../acme/x",
+                     "github.com/nq-rdl/query-builder@v1/..", "github.com/nq-rdl/query-builder@"):
             with self.subTest(text):
                 self.assertEqual(self.classes_of(p, f"See {text} now\n", 10), {"non-library-link"})
 
@@ -383,6 +384,34 @@ class SecondReview(Base):
         answers = ANSWERS.replace(f"project_slug: {SLUG}", 'project_slug: "zz\\\\slug"')
         p = self.project(answers_text=answers, remote=False, review=False)
         out, _ = self.check(p, p.draft("see zz\\slug here\n"), rc=10)
+        self.assertIn("project_slug", {h.get("source") for h in out["hits"]})
+
+
+class ThirdReview(Base):
+    """Findings from the third review of the public check (#527)."""
+
+    def classes_of(self, p, text, rc):
+        return {h["class"] for h in self.check(p, p.draft(text), rc=rc)[0]["hits"]}
+
+    def test_a_pinned_owning_library_link_is_exempt(self):
+        p = self.project(answers=False, remote=False, review=False)
+        for text in ("pip install git+https://github.com/nq-rdl/query-builder@v1.2.0",
+                     "github.com/nq-rdl/query-builder@release/1.2_rc-1)", "github.com/nq-rdl/query-builder@acme",
+                     "github.com/nq-rdl/agent-extensions@v1.2.0#egg=x", "github.com/nq-rdl/query-builder@main?a=b"):
+            with self.subTest(text):
+                self.assertEqual(self.classes_of(p, f"Run {text} now\n", 0), set())
+
+    def test_padded_answer_values_are_read(self):
+        for old in (f"requestor_name:   {REQUESTOR}", f"requestor_name:\t{REQUESTOR}   # note",
+                    f"requestor_name: \t {REQUESTOR}  "):
+            with self.subTest(old):
+                text = ANSWERS.replace(f"requestor_name: {REQUESTOR}", old)
+                p = self.project(answers_text=text, remote=False, review=False)
+                out, _ = self.check(p, p.draft(f"see {REQUESTOR} here\n"), rc=10)
+                self.assertIn("requestor_name", {h.get("source") for h in out["hits"]})
+        p = self.project(answers_text=ANSWERS.replace(f"project_slug: {SLUG}", f"project_slug:\t{SLUG}"),
+                         remote=False, review=False)
+        out, _ = self.check(p, p.draft(f"see {SLUG} here\n"), rc=10)
         self.assertIn("project_slug", {h.get("source") for h in out["hits"]})
 
 

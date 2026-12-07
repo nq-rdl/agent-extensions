@@ -864,8 +864,9 @@ cmd_criteria() {
 # Public drafts (#527). The value of a private reference reaches jq only. Output names its source.
 SR_PUBLIC_JQ='
 def esc: gsub("(?<c>[.*+?^${}()|\\[\\]\\\\])"; "\\\(.c)");
-# The owning libraries. The exemption ends at the repo name: a suffix, an at sign or a dot-dot segment is a different target.
-def lib: "nq-rdl/(query-builder|agent-extensions|data-analysis-scaffold)(?![A-Za-z0-9_-]|@|\\.(?!git(?![A-Za-z0-9_-]))[A-Za-z0-9_]|[^[:space:]]*/\\.\\.(?![A-Za-z0-9_.-]))";
+# The owning libraries. The exemption ends at the repo name: a suffix or a dot-dot segment is a different target.
+# An at sign is allowed only when a git ref follows it. A ref names no other repository.
+def lib: "nq-rdl/(query-builder|agent-extensions|data-analysis-scaffold)(?![A-Za-z0-9_-]|@(?![A-Za-z0-9._/-])|\\.(?!git(?![A-Za-z0-9_-]))[A-Za-z0-9_]|[^[:space:])#?]*/\\.\\.(?![A-Za-z0-9_.-]))";
 def generic: lib as $lib | [
   {class: "enquiry-or-approval-number", re: "\\bTHHS[A-Z]+-[0-9]+\\b|\\bENQ[0-9]{3,}\\b|\\b[0-9]{4,}_request\\b", f: "i"},
   {class: "non-library-link", re: ("(https?://([^/@[:space:]]*@)?((www|api)\\.)?|git@|(?<![A-Za-z0-9.@-]))github\\.com[/:](?!(repos/(?<=api\\.github\\.com/repos/))?" + $lib + ")[^[:space:]]+|https?://[^[:space:]]*service-desk[^[:space:]]*"), f: "i"},
@@ -891,10 +892,10 @@ _sr_public_ref() { # SOURCE MODE VALUE
 }
 
 # The value of an answers line: no CR, quotes removed with their escapes undone, or a plain value without
-# a trailing " # comment". The comment is only cut where whitespace precedes the hash and no quote is open.
+# a trailing " # comment". Blanks and tabs around the value are removed. The comment is only cut where whitespace precedes the hash and no quote is open.
 _sr_answer_value() { # RAW
   local v="${1%$'\r'}" q
-  v="${v# }"; v="${v%"${v##*[! ]}"}"
+  v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
   q="$(printf '%s' "$v" | sed -n -E 's/^"(([^"\\]|\\.)*)".*$/\1/p')"
   if [ -n "$q" ]; then
     printf '%s' "$q" | sed -E 's/\\(["\\])/\1/g'; return
