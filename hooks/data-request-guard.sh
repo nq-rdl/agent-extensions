@@ -329,6 +329,8 @@ BEGIN {
   soft = 0
   f = tolower(ENVIRON["GLOB_TEXT"])
   if (index(f, "[:") || index(f, "[.") || index(f, "[=")) { print "DENY"; exit }
+  g = f; gsub(/\\/, "", g)  # a backslash can hide the class opener (#626)
+  if (index(g, "[:") || index(g, "[.") || index(g, "[=")) { print "DENY"; exit }
   sub(/^!+/, "", f)
   expand(f)
   if (over) { print "DENY"; exit }
@@ -336,7 +338,8 @@ BEGIN {
     n = split(OUT[a], parts, "/"); m = 0
     for (i = 1; i <= n; i++) if (parts[i] != "" && parts[i] != ".") seg[++m] = parts[i]
     for (i = 1; i <= m; i++) {
-      if (seg[i] == "..") { print "DENY"; exit }  # a brace can build .. from parts the text check cannot see (#626)
+      sg = seg[i]; gsub(/\\/, "", sg)  # .\. is .. to a glob engine that reads a backslash as an escape (#626)
+      if (seg[i] == ".." || sg == "..") { print "DENY"; exit }  # a brace can build .. from parts the text check cannot see (#626)
       if (i == m && seg[i] ~ /^\*\*+$/) soft = 1  # a final ** reaches every depth, like **/* (#626)
       if (!names(seg[i], "00_raw")) continue
       if (i > 1) {
@@ -359,6 +362,10 @@ if [ -n "$filter" ]; then
   lower "$filter"; filter_lc="$LOWER"
   filter_reason="A Grep glob or Glob pattern with a path segment that could be 00_raw (a literal, or a wildcard that can match it), with .., or starting at an absolute path could reach data/00_raw/, so it is denied. Pass a literal path under skills/ or src/ and a plain filter such as *.py."
   case "$filter_lc" in *..*|/*|'~'*) decide deny "$filter_reason" ;; esac
+  # The client glob engine is unknown, and a backslash can build .. (as in .\./00_raw/*). Read the filter without its
+  # backslashes too (#626).
+  filter_nb="${filter_lc//\\/}"
+  case "$filter_nb" in *..*|/*|'~'*) decide deny "$filter_reason" ;; esac
   # A segment made only of wildcards after **/ (as in **/*) names 00_raw only by chance. It is held back (SOFT) and
   # denied below only when the root walk shows data/00_raw is in reach or the walk did not cover the root.
   case "$(GLOB_TEXT="$filter_lc" awk "$GLOB_RAW_AWK" </dev/null 2>/dev/null)" in

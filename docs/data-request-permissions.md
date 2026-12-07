@@ -155,7 +155,9 @@ when `find` reports an error, such as a directory that it cannot read.
   narrower path, such as `src/`, `sql/` or `skills/`.
 - **Filter with `..`.** The guard denies a filter that contains `..`. It
   also expands braces and denies a segment that is exactly `..` after the
-  expansion, so `.{.,x}/00_raw/*` is denied.
+  expansion, so `.{.,x}/00_raw/*` is denied. A backslash can build `..` in
+  some glob engines, as in `.\./00_raw/*`. The guard repeats the `..` check
+  and the class check on the filter with every backslash removed.
 - **Depth.** The walk stops at depth 6. A filter that is only wildcards, such as
   `**/*` or `**`, can reach any depth. For such a filter, the guard denies when
   anything exists at depth 7. Thus no deeper path is allowed without a read.
