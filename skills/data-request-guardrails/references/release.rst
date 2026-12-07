@@ -113,21 +113,21 @@ Validation listings (row-level checks, samples and cross-source comparisons) sta
 inside RDL. By default, keep them out of the delivery run: put them in a separate
 run or script whose output is never delivered, and say so in the task output.
 
-Use the ``-- @extract: <name> internal`` marker only after you read the child's
-pinned ``scripts/run_extract.py`` and confirm that it supports the flag:
+Use the ``-- @extract: <name> internal`` marker only when the runtime that the child
+selects supports it. Run ``release.sh runtime`` (see "Check the selected runtime first" in
+``operator-handover.rst``) and read ``guarantees.internal_extract_marker.state``:
 
-* The flag exists only in data-analysis-scaffold PR #247, open and unreleased on
-  2026-09-28. There, the batch's parquet is written to ``data/02_extracts/`` and
-  saved as usual, but it gets no sheet in the delivered workbook. Any other
-  trailing token refuses the run before SQL runs. A run whose every output is
-  internal is refused.
-* Every released runner (scaffold v0.5.0 and earlier) accepts
-  ``-- @extract: <name>`` only. Its marker pattern does not match a line with a
-  trailing ``internal``, so the batch falls back to an ``extract_NN`` name and
-  **lands in the delivered workbook**.
-* At query-builder tag v0.6.0, ``-- @extract: <name>`` markers had no internal
-  flag. Check the request's pin for current behaviour. Never hand-edit a generated
-  marker (``/data-request:amend``).
+* ``yes``: the packaged runtime (scaffold v0.5.2 and later) supports the flag. The
+  batch's parquet is written to ``data/02_extracts/`` and saved as usual, but it gets
+  no sheet in the delivered workbook. Any other trailing token refuses the run before
+  SQL runs. A run whose every output is internal is refused.
+* ``no``: the runner is a legacy ``scripts/run_extract.py`` (scaffold v0.5.1 and
+  earlier). It accepts ``-- @extract: <name>`` only. Its marker pattern does not match
+  a line with a trailing ``internal``, so the batch falls back to an ``extract_NN``
+  name and **lands in the delivered workbook**. Use a separate run instead.
+* ``unknown``: do not use the flag. Report the missing facts to the engineer.
+
+Never hand-edit a generated marker (``/data-request:amend``).
 
 Study IDs
 ---------

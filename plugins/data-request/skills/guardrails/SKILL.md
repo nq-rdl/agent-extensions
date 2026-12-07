@@ -110,7 +110,7 @@ current tags and source paths (`clinical/specifications.py`, `clinical/resolver.
 Re-check the pinned implementations and tests before adapting examples; the latest
 release does not establish availability in an older pin.
 
-Read the request's pin (`framework_ref`, `pyproject.toml`, lock file) before drafting. `rdl-service-desk/query-builder` is the retired legacy org. Older scaffold renders
+Read the request's pin (`framework_ref`, `pyproject.toml`, lock file) before drafting: `bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/release.sh" runtime` reports it with the template revision, `runtime_ref`, the locked commits and the runner layout. `rdl-service-desk/query-builder` is the retired legacy org. Older scaffold renders
 still pin it (scaffold v0.1.3 defaulted to its `v0.1.1`, which also lacks `register_result`), and GitHub redirects the old path, so an install can still succeed.
 Below `v0.6.0`, `record_assumption` and `record_limitation` are absent. The supplied-cohort loader (`SuppliedCohort`/`load_supplied()`) and the literal `VALUES` gate exist since `v0.7.2`. `v0.8.0` is the floor because of its identifier-literal gate. Flag a pin on
 that org, or on `nq-rdl/query-builder` below `v0.8.0`, as a **blocker**: report the pin and the missing APIs, and propose a compatible released re-pin before drafting new SQL.
@@ -257,9 +257,9 @@ Build all requested elements, including identifiers and free text, even when app
 the analyst checks coverage during review. Known restrictions still apply. For build/commit/push permission,
 raw/derived dates, validation listings, study IDs and suppression, read [references/release.rst](references/release.rst).
 Keep validation listings and the study-ID link table out of the delivery run. Use the
-`-- @extract: <name> internal` marker only after confirming that the child's pinned
-`scripts/run_extract.py` supports it: released scaffold runners (v0.5.0 and earlier)
-deliver a batch so marked. Delivered aggregates follow the assessment/approval.
+`-- @extract: <name> internal` marker only when `release.sh runtime` reports
+that `guarantees.internal_extract_marker.state` is `yes`. A legacy runner (scaffold v0.5.1 and earlier)
+delivers a batch so marked. Delivered aggregates follow the assessment/approval.
 For probe and handover/open prose, read [Probe disclosure control](references/release.rst).
 Before any hand-over to the operator, read [references/operator-handover.rst](references/operator-handover.rst).
 It covers the branch, the sync to the pull request head, the head check, exact files, commit before push, never `git add -A`,

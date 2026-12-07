@@ -118,6 +118,8 @@ new operator run at the ref, or a human acceptance in the ledger that the engine
 `handoff.rst`, *Execution environment*). A CI waiver does not accept it. Exit 0 is `unchanged`,
 `accepted` or `not-pinned`. Name the verdict in the draft notes. For `accepted`, name who accepted
 which change. For `not-pinned`, say that there was nothing to compare.
+Before the draft says how the run checked or produced its outputs, run `bash "$S/release.sh" runtime "<run commit>"`.
+State only the guarantees that it reports as `yes`, for the runtime that ran, and name each missing fact.
 
 ## 1. Gather the release evidence
 
