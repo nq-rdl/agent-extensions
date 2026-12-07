@@ -364,6 +364,7 @@ RELEASE_INPUTS = {"check": [[D]], "render": [[D]], "amend-check": [[D], ["--name
 # criteria reads a --fingerprints file of four sha256 strings that it validates strictly, so no value can pass through.
 # fetch-command takes no argument and reads only the remotes.
 # environment resolves its two refs to commits only and reads fixed manifest paths and the ledger at them.
+# runtime takes one git ref only and reads fixed manifest, lock, answers and compat paths at that commit.
 RELEASE_NOINPUT = {"evidence", "criteria", "fetch-command", "environment", "runtime"}
 RECURRING_INPUTS = {"match": [[D], ["--any-kind", D]], "marked": [[D], ["sql/v1/q.sql", D]]}
 RECURRING_NOINPUT = {"list"}
