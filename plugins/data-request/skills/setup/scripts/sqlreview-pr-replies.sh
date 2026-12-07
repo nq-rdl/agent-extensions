@@ -3,15 +3,17 @@
 # The output holds no comment body: the agent opens each link to read the comment.
 # A row shows the later of the created and edited time and is kept when that time is at or after the start time,
 # so an edited answer and a reply in the same second are listed. A row listed twice is safe. A missed row is not.
-# Without the `timeout` command the gh call has no time limit.
+# The default start time is the earlier of the scope and review recorded_at, so a reply between them is listed.
+# A review has no updated_at, so an edit to the body of an earlier review is not detected.
+# The gh calls are pinned to github.com. Without the `timeout` command the gh call has no time limit.
 
 # One gh read. The caller's stdin is never passed on, so a read loop around this helper keeps its lines.
 _prr_get() { # <endpoint path with query>: JSON array on stdout, exit 1 when gh cannot read it
   local out
   if command -v timeout >/dev/null 2>&1; then
-    out="$(timeout 60 gh api --paginate "$1" </dev/null 2>/dev/null)" || return 1
+    out="$(GH_HOST=github.com timeout 60 gh api --hostname github.com --paginate "$1" </dev/null 2>/dev/null)" || return 1
   else
-    out="$(gh api --paginate "$1" </dev/null 2>/dev/null)" || return 1
+    out="$(GH_HOST=github.com gh api --hostname github.com --paginate "$1" </dev/null 2>/dev/null)" || return 1
   fi
   # --paginate prints one array for each page. No array, or anything but arrays, is unreadable, never empty.
   printf '%s' "$out" | jq -c -s 'if length > 0 and all(.[]; type == "array") then add else error("not an array") end' 2>/dev/null
@@ -53,18 +55,23 @@ cmd_pr_replies() (
       entries='[]'
     fi
     [ "$(printf '%s' "$entries" | jq 'length')" -le 1 ] || sr_die 6 "several ledger entries: pass --pr"
+    # An entry that lists its reviews must list this slug, else the PR belongs to another request.
+    if [ "$(printf '%s' "$entries" | jq --arg s "$slug" '(.[0].handoff.reviews? // null) as $r | if ($r | type) == "array" then ([$r[]? | objects | .slug] | index($s)) == null else false end' 2>/dev/null)" = true ]; then
+      sr_die 6 "the ledger entry does not list this review: pass --pr"
+    fi
     pr="$(printf '%s' "$entries" | jq -r '.[0].handoff.pr? // empty | strings' 2>/dev/null)" || pr=""
     _prr_pr_ok "$pr" || sr_die 6 "no deliverable PR: pass --pr"
   fi
   if [ -n "$since" ]; then
-    printf '%s' "$since" | jq -R -e 'test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$")' >/dev/null 2>&1 \
+    printf '%s' "$since" | jq -R -e 'capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+      | (.d + "Z") as $d | (try ($d | fromdateiso8601 | todateiso8601) catch "") == $d' >/dev/null 2>&1 \
       || sr_die 4 "invalid --since (rule: ISO 8601 date and time with Z or an offset)"
   fi
   local Q_DOC
   _q_context "$slug"
   owners="$(printf '%s\n' "$Q_DOC" | jq -c '[.questions[] | select(.status == "open" and (.owner | type) == "string") | .owner | ascii_downcase]')" \
     || sr_die 4 "cannot read questions"
-  # The published scope and review carry recorded_at: the later of the two is the default.
+  # The published scope and review carry recorded_at: the earlier of the two is the default.
   if [ -z "$since" ]; then
     local f recorded=""
     for f in scope review; do
@@ -75,7 +82,7 @@ cmd_pr_replies() (
     since="$(printf '%s' "$recorded" | jq -R -s -r '
       def epoch: capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
         | (.d + "Z" | fromdateiso8601) - (if .z == "Z" then 0 else ((.z[0:1] + "1" | tonumber) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60)) end);
-      [split("\n")[] | select(. != "") | try epoch catch empty] | if length == 0 then "" else max | tostring end')" || since=""
+      [split("\n")[] | select(. != "") | try epoch catch empty] | if length == 0 then "" else min | tostring end')" || since=""
     [ -z "$since" ] || epoch="$since"
   fi
   command -v gh >/dev/null 2>&1 || _prr_unverified "gh is not installed"
@@ -83,7 +90,8 @@ cmd_pr_replies() (
   issues="$(_prr_get "$base/issues/$n/comments?per_page=100")" || _prr_unverified "gh could not read the pull request (offline, not signed in or no access)"
   pulls="$(_prr_get "$base/pulls/$n/comments?per_page=100")" || _prr_unverified "gh could not read the pull request (offline, not signed in or no access)"
   reviews="$(_prr_get "$base/pulls/$n/reviews?per_page=100")" || _prr_unverified "gh could not read the pull request (offline, not signed in or no access)"
-  jq -r -n --argjson issues "$issues" --argjson pulls "$pulls" --argjson reviews "$reviews" \
+  local out
+  out="$(jq -r -n --argjson issues "$issues" --argjson pulls "$pulls" --argjson reviews "$reviews" \
     --argjson owners "$owners" --arg since "$since" --argjson epoch "$epoch" '
     def epoch: capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
       | (.d + "Z" | fromdateiso8601) - (if .z == "Z" then 0 else ((.z[0:1] + "1" | tonumber) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60)) end);
@@ -98,5 +106,6 @@ cmd_pr_replies() (
     | sort_by([.t, .url])[]
     | (.login | ascii_downcase) as $who
     | [.at, .login, (if ($owners | index($who)) != null then "yes" else "no" end), .url] | join("\t")
-  ' 2>/dev/null || _prr_unverified "the replies could not be read"
+  ' 2>/dev/null)" || _prr_unverified "the replies could not be read"
+  [ -z "$out" ] || printf '%s\n' "$out"
 )

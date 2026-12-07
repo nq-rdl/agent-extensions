@@ -54,7 +54,10 @@ analyst's answer, ``closed.by`` (the author login), ``closed.at`` (the comment t
 and ask for confirmation that there is no reply before you open or keep a question. Exit 0 with no rows means
 the PR was read and has nothing newer. Pass ``--pr OWNER/REPO#N`` when the ledger has no single entry with a
 ``handoff.pr``, and ``--since`` to change the start time. The time in a row is the later of the creation time and
-the edit time, so an edited answer is listed. A comment at the start time is listed too. Without the ``timeout``
+the edit time, so an edited answer is listed. A comment at the start time is listed too. The default start time is the earlier of the ``recorded_at``
+of the scope and of the review, so a reply posted between them is listed. A review has no update time, so an
+edit to the body of an earlier review is not detected. Read the earlier reviews again when you suspect an edit.
+The gh calls use github.com only. Without the ``timeout``
 command the gh call has no time limit.
 
 Commands (``S`` is the installed setup scripts directory)::

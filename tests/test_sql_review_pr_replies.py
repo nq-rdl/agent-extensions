@@ -21,6 +21,10 @@ log = os.environ.get("FAKE_GH_LOG")
 if log:
     with open(log, "a") as f:
         f.write(json.dumps(sys.argv[1:]) + "\\n")
+host_log = os.environ.get("FAKE_GH_HOST_LOG")
+if host_log:
+    with open(host_log, "a") as f:
+        f.write(os.environ.get("GH_HOST", "unset") + "\\n")
 stdin_log = os.environ.get("FAKE_GH_STDIN_LOG")
 if stdin_log:
     with open(stdin_log, "a") as f:
@@ -39,7 +43,11 @@ args = sys.argv[1:]
 if args[:1] != ["api"] or "--paginate" not in args:
     sys.stderr.write("fake gh: unsupported call\\n")
     sys.exit(2)
-path = [a for a in args[1:] if not a.startswith("-")][0]
+rest = args[1:]
+if "--hostname" in rest:
+    i = rest.index("--hostname")
+    del rest[i:i + 2]
+path = [a for a in rest if not a.startswith("-")][0]
 route, _, query = path.partition("?")
 if query != "per_page=100":
     sys.stderr.write("fake gh: per_page=100 required\\n")
@@ -83,6 +91,7 @@ class PrReplies(unittest.TestCase):
         self.fixture_path = tmp / "fixture.json"
         self.log = tmp / "gh.log"
         self.stdin_log = tmp / "gh-stdin.log"
+        self.host_log = tmp / "gh-host.log"
         (tmp / "project").mkdir()
         self.p = Project(tmp / "project")
         self.p.sql("q.sql", SQL_V1)
@@ -126,7 +135,7 @@ class PrReplies(unittest.TestCase):
     def env(self, path=None):
         return {"PATH": path or (str(self.bin) + os.pathsep + os.environ["PATH"]),
                 "FAKE_GH_FIXTURE": str(self.fixture_path), "FAKE_GH_LOG": str(self.log),
-                "FAKE_GH_STDIN_LOG": str(self.stdin_log)}
+                "FAKE_GH_STDIN_LOG": str(self.stdin_log), "FAKE_GH_HOST_LOG": str(self.host_log)}
 
     def replies(self, *args, path=None, stdin=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith("SQLREVIEW_")}
@@ -161,15 +170,19 @@ class PrReplies(unittest.TestCase):
         self.assertEqual(rows[URL + "discussion_r4"], "no")    # requester-login owns a closed question
         self.assertEqual(rows[URL + "pullrequestreview-2"], "no")
 
-    def test_since_flag_overrides_the_default_and_the_default_is_the_latest_recorded_at(self):
+    def test_since_flag_overrides_the_default_and_the_default_is_the_earliest_recorded_at(self):
         rows = self.rows(self.replies("q", "--since", "2026-09-19T10:00:00Z"))
         self.assertEqual([r[3] for r in rows], [URL + "discussion_r4", URL + "issuecomment-5"])  # same second is kept
         self.assertEqual(self.rows(self.replies("q", "--since", "2026-09-19T19:59:59+10:00"))[0][3], URL + "discussion_r4")
         self.assertEqual(len(self.rows(self.replies("q", "--since", "2026-01-01T00:00:00Z"))), 5)
-        # A review recorded later moves the default forward.
+        # A review recorded earlier than the scope moves the default back, so a reply between them is listed.
+        self.p.write_json("q", "review.json", review_doc("q", **self.fp, recorded_at="2026-09-12T12:00:00.5Z",
+                                                         open_questions=[]))
+        self.assertEqual(len(self.rows(self.replies("q"))), 5)
+        # A review recorded later does not move it forward.
         self.p.write_json("q", "review.json", review_doc("q", **self.fp, recorded_at="2026-09-19T12:00:00.5Z",
                                                          open_questions=[]))
-        self.assertEqual([r[3] for r in self.rows(self.replies("q"))], [URL + "issuecomment-5"])
+        self.assertEqual(len(self.rows(self.replies("q"))), 4)
 
     def test_an_edited_comment_is_listed_with_its_edit_time(self):
         edited = issue_comment(8, "2026-09-10T10:00:00Z", "analyst-login")
@@ -229,6 +242,54 @@ class PrReplies(unittest.TestCase):
         result = self.replies("q")
         self.assertEqual((result.returncode, result.stdout), (6, ""), result.stderr)
         self.assertIn("no deliverable PR: pass --pr", result.stderr)
+
+    def test_single_entry_must_list_the_slug_in_its_handoff_reviews(self):
+        sha = "a" * 64
+        other = [{"slug": "other", "revision": 1, "sql_sha256": sha}]
+        self.ledger([{"ticket": "example-org/example-repo#1", "handoff": {"pr": PR, "reviews": other}}])
+        result = self.replies("q")
+        self.assertEqual((result.returncode, result.stdout), (6, ""), result.stderr)
+        self.assertIn("pass --pr", result.stderr)
+        self.assertFalse(self.log.exists())
+        listed = other + [{"slug": "q", "revision": 1, "sql_sha256": sha}]
+        self.ledger([{"ticket": "example-org/example-repo#1", "handoff": {"pr": PR, "reviews": listed}}])
+        self.assertEqual(len(self.rows(self.replies("q"))), 4)
+        self.log.unlink()
+        self.ledger([{"ticket": "example-org/example-repo#1", "handoff": {"pr": PR, "reviews": other}}])
+        self.assertEqual(len(self.rows(self.replies("q", "--pr", PR))), 4)
+
+    def test_since_that_is_not_a_real_date_exits_4_before_any_gh_call(self):
+        for bad in ("2026-13-45T00:00:00Z", "2026-02-30T00:00:00Z", "2026-09-19T25:00:00Z"):
+            result = self.replies("q", "--since", bad)
+            self.assertEqual((result.returncode, result.stdout), (4, ""), bad)
+            self.assertRegex(result.stderr, r"invalid --since")
+        self.assertFalse(self.log.exists())
+
+    def test_a_late_jq_error_prints_no_partial_rows(self):
+        bad = issue_comment(9, "2026-09-25T10:00:00Z", "x")
+        bad["user"]["login"] = 5
+        self.fixture({BASE + "/issues/7/comments": [issue_comment(3, "2026-09-18T10:00:00Z", "analyst-login"), bad],
+                      BASE + "/pulls/7/comments": [], BASE + "/pulls/7/reviews": []})
+        result = self.replies("q")
+        self.assertEqual((result.stdout, result.returncode), ("", 5), result.stderr)
+
+    def test_output_keeps_its_trailing_newline(self):
+        result = self.replies("q")
+        self.assertTrue(result.stdout.endswith("\n") and not result.stdout.endswith("\n\n"))
+
+    def test_gh_is_pinned_to_github_com(self):
+        self.rows(self.replies("q"))
+        self.assertEqual(set(self.host_log.read_text().split()), {"github.com"})
+        for line in self.log.read_text().splitlines():
+            call = json.loads(line)
+            self.assertEqual(call[call.index("--hostname") + 1], "github.com")
+
+    def test_docs_state_the_review_edit_gap_and_the_earlier_recorded_at(self):
+        script = " ".join((SCRIPT.parent / "sqlreview-pr-replies.sh").read_text().replace("\n#", " ").split())
+        text = " ".join((REPO / "skills/data-request-setup/references/questions.rst").read_text().split())
+        for doc in (script, text):
+            self.assertIn("earlier", doc)
+            self.assertRegex(doc, r"review[^.]*no (edit|update)")
 
     def test_exit_0_with_no_rows_means_the_pr_was_read_and_nothing_is_newer(self):
         result = self.replies("q", "--since", "2030-01-01T00:00:00Z")
