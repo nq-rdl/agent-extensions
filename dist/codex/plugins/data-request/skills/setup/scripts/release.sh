@@ -1049,7 +1049,7 @@ rl_scope_current() { # <slug> <commit>
   full="$(printf '%s' "$doc" | jq -r '.sql_sha256 // "" | strings' 2>/dev/null)" || return 2
   [ -z "$sql" ] || sr_safe_path "$sql"
   # The blobs come from the shared source reader (#563): a symlink or a missing file is unavailable (status 6) and
-  # reads as stale. Only an operational failure (status 2) stops. The workspace has an EXIT trap like cmd_criteria.
+  # reads as stale. Only an operational failure (status 2) stops. The workspace has an EXIT trap like rl_review_row.
   sc_tmp="$(sr_source_workspace)" || return 2
   # sc_tmp is deliberately not local: the EXIT trap runs after this function returns and reads it then.
   trap 'rm -rf "$sc_tmp"' EXIT

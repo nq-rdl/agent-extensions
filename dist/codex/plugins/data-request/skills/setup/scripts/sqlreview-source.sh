@@ -8,6 +8,10 @@
 # sr_partial_gate also refuses every partial clone.
 export GIT_NO_LAZY_FETCH=1
 
+# The context cache of sr_source_context is for this process only. A key that comes from the environment would
+# skip the grafts and replacement-refs refusal, so it is dropped here.
+unset SR_SOURCE_CTX_ROOT
+
 # Status contract: 6 is unavailable or unauthenticated historical evidence;
 # 2 is malformed invocation, unsafe paths or operational I/O/tool failure.
 sr_source_error() { printf 'sqlreview: %s\n' "$*" >&2; return 2; }

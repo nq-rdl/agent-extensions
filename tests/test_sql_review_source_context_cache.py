@@ -1,8 +1,8 @@
 """The committed-source context is probed once for each project root in a run (#563).
 
 sr_source_context asks git for the top directory, the grafts path and the replacement refs. Each source read called
-it again, so N reads made 3N probes. The answer is kept for the root it was read for, and it is exported so that a
-subshell reuses it. A git shim on PATH counts the probes. The values are synthetic.
+it again, so N reads made 3N probes. The answer is kept for the root it was read for, and a subshell reuses it.
+A child process, or a value inherited from the environment, never does. A git shim on PATH counts the probes. The values are synthetic.
 """
 import os
 import shutil
@@ -83,6 +83,14 @@ class SourceContextCache(unittest.TestCase):
     def test_the_cache_key_is_not_inherited_by_a_child_process(self):
         self.run_script(f'sr_source_context || exit 1; : > "{self.log}"; '
                         'export SR_SCRIPT_DIR; bash -c \'. "$SR_SCRIPT_DIR/sqlreview-lib.sh"; sr_require_root; sr_source_context\' || exit 1')
+        self.assertEqual(self.probes(), Counter({probe: 1 for probe in PROBES}))
+
+    def test_an_inherited_cache_key_is_ignored(self):
+        env = dict(self.env, SR_SOURCE_CTX_ROOT=str(self.p.root), SR_SOURCE_TOP="/zztest-not-a-repo")
+        r = subprocess.run(["bash", "-c", f'SR_SCRIPT_DIR={SCRIPTS}; . "$SR_SCRIPT_DIR/sqlreview-lib.sh"; sr_require_root; '
+                            'sr_source_context || exit 1; [ "$SR_SOURCE_TOP" != /zztest-not-a-repo ] || exit 3'],
+                           cwd=self.p.root, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.probes(), Counter({probe: 1 for probe in PROBES}))
 
 
