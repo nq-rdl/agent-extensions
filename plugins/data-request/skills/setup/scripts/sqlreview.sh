@@ -864,14 +864,16 @@ cmd_criteria() {
 # Public drafts (#527). The value of a private reference reaches jq only. Output names its source.
 SR_PUBLIC_JQ='
 def esc: gsub("(?<c>[.*+?^${}()|\\[\\]\\\\])"; "\\\(.c)");
-def generic: [
+# The owning libraries. The exemption ends at the repo name: a suffix, an at sign or a dot-dot segment is a different target.
+def lib: "nq-rdl/(query-builder|agent-extensions|data-analysis-scaffold)(?![A-Za-z0-9_-]|@|\\.(?!git(?![A-Za-z0-9_-]))[A-Za-z0-9_]|[^[:space:]]*/\\.\\.(?![A-Za-z0-9_.-]))";
+def generic: lib as $lib | [
   {class: "enquiry-or-approval-number", re: "\\bTHHS[A-Z]+-[0-9]+\\b|\\bENQ[0-9]{3,}\\b|\\b[0-9]{4,}_request\\b", f: "i"},
-  {class: "non-library-link", re: "(https?://|git@|(?<![A-Za-z0-9.@-]))github\\.com[/:](?!nq-rdl/(query-builder|agent-extensions|data-analysis-scaffold)(?![A-Za-z0-9_-]|\\.(?!git(?![A-Za-z0-9_-]))[A-Za-z0-9_]))[^[:space:]]+|https?://[^[:space:]]*service-desk[^[:space:]]*", f: "i"},
+  {class: "non-library-link", re: ("(https?://([^/@[:space:]]*@)?((www|api)\\.)?|git@|(?<![A-Za-z0-9.@-]))github\\.com[/:](?!(repos/(?<=api\\.github\\.com/repos/))?" + $lib + ")[^[:space:]]+|https?://[^[:space:]]*service-desk[^[:space:]]*"), f: "i"},
   {class: "request-file-reference", re: "\\bsql/v[0-9]+([.-][0-9]+)*/|_request\\.sql\\b|\\.sqlreview/|\\banswers\\.yaml\\b|\\bcohort/request\\.json\\b|\\bdata/0[0-9]_|\\bconf/base/", f: "i"},
   {class: "ledger-id", re: "\\bLIFT-[0-9]+\\b", f: "i"},
-  {class: "confirmer", re: "\\bconfirmed by (@[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+|[A-Za-z]+[._0-9-][A-Za-z0-9_.-]*)", f: "i"}];
+  {class: "confirmer", re: "\\bconfirmed[[:space:]]+by:?[[:space:]]+(@[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+|[A-Za-z]+[._0-9-][A-Za-z0-9_.-]*)", f: "i"}];
 def refpat: if .mode == "digits" then "(?<![0-9])" + (.value | esc) + "(?![0-9])"
-            elif .mode == "word" then "(?<![A-Za-z0-9_.-])" + (.value | esc) + "(?![A-Za-z0-9_-])"
+            elif .mode == "word" then "(?<![A-Za-z0-9_.-])" + (.value | esc) + "(?![A-Za-z0-9])"
             else (.value | esc) end;
 ($text | gsub("\r"; "") | split("\n")) as $L
 | {sources: ([$refs[].source] | unique),
@@ -895,7 +897,7 @@ _sr_answer_value() { # RAW
   v="${v# }"; v="${v%"${v##*[! ]}"}"
   q="$(printf '%s' "$v" | sed -n -E 's/^"(([^"\\]|\\.)*)".*$/\1/p')"
   if [ -n "$q" ]; then
-    printf '%s' "$q" | sed -E 's/\\"/"/g'; return
+    printf '%s' "$q" | sed -E 's/\\(["\\])/\1/g'; return
   fi
   q="$(printf '%s' "$v" | sed -n -E "s/^'(([^']|'')*)'.*\$/\\1/p")"
   if [ -n "$q" ]; then
@@ -937,6 +939,9 @@ cmd_public_check() {
       while IFS= read -r line || [ -n "$line" ]; do
         if [ "$first" = 1 ]; then first=0; line="${line#$'\xef\xbb\xbf'}"; fi
         k="${line%%:*}"
+        # A key may be quoted and may have blanks before the colon. Block scalars are not handled: copier never writes them.
+        k="${k%"${k##*[![:space:]]}"}"
+        case "$k" in \"*\"|\'*\') k="${k#?}"; k="${k%?}" ;; esac
         case "$k" in
           request_id|approval_number|project_slug|short_title|project_title|requestor_name|requestor_email|\
           org_isilon_endpoint|org_vault_addr|org_metavision_host) ;;

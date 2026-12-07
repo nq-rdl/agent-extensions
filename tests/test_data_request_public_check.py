@@ -332,6 +332,60 @@ GUIDANCE = {
 }
 
 
+class SecondReview(Base):
+    """Findings from the second review of the public check (#527)."""
+
+    def classes_of(self, p, text, rc):
+        return {h["class"] for h in self.check(p, p.draft(text), rc=rc)[0]["hits"]}
+
+    def test_a_value_followed_by_an_underscore_or_hyphen_is_found(self):
+        p = self.project(remote=False, review=False)
+        for text in (f"see {SLUG}_extract.csv", f"see {SLUG}-v2", f"see {SLUG}_"):
+            with self.subTest(text):
+                self.assertEqual(self.classes_of(p, text + "\n", 10), {"private-reference"})
+        self.assertEqual(self.classes_of(p, f"see {SLUG}x and {SLUG}2\n", 0), set())
+        self.assertEqual(self.classes_of(p, "see 1990210 and 1099186\n", 0), set())
+
+    def test_confirmed_by_allows_a_colon_and_extra_blanks(self):
+        p = self.project(answers=False, remote=False, review=False)
+        for text in ("confirmed by: @jsmith", "confirmed  by @jsmith", "Confirmed \t by:  @jsmith"):
+            with self.subTest(text):
+                self.assertEqual(self.classes_of(p, text + " today\n", 10), {"confirmer"})
+
+    def test_github_subdomains_and_credentials_are_links(self):
+        p = self.project(answers=False, remote=False, review=False)
+        for text in ("https://www.github.com/acme-org/x", "https://api.github.com/repos/acme-org/x",
+                     "https://tok@github.com/acme-org/x", "https://user:pw@github.com/acme-org/x",
+                     "https://user:pw@www.github.com/acme-org/x", "https://api.github.com/repos/nq-rdl/other"):
+            with self.subTest(text):
+                self.assertEqual(self.classes_of(p, f"See {text} now\n", 10), {"non-library-link"})
+        for text in ("https://www.github.com/nq-rdl/query-builder/issues/1",
+                     "https://api.github.com/repos/nq-rdl/query-builder/issues",
+                     "https://tok@github.com/nq-rdl/agent-extensions.git"):
+            with self.subTest(text):
+                self.assertEqual(self.classes_of(p, f"See {text}\n", 0), set())
+
+    def test_a_library_link_with_dotdot_or_at_is_not_exempt(self):
+        p = self.project(answers=False, remote=False, review=False)
+        for text in ("github.com/nq-rdl/query-builder/../../acme/x", "github.com/nq-rdl/query-builder@acme",
+                     "https://github.com/nq-rdl/query-builder/tree/../../acme/x"):
+            with self.subTest(text):
+                self.assertEqual(self.classes_of(p, f"See {text} now\n", 10), {"non-library-link"})
+
+    def test_answers_keys_may_be_quoted_or_spaced(self):
+        for old in ('"project_slug":', "'project_slug':", "project_slug :", '"project_slug" :'):
+            with self.subTest(old):
+                p = self.project(answers_text=ANSWERS.replace("project_slug:", old), remote=False, review=False)
+                out, _ = self.check(p, p.draft(f"see {SLUG} here\n"), rc=10)
+                self.assertIn("project_slug", {h.get("source") for h in out["hits"]})
+
+    def test_a_double_quoted_backslash_is_unescaped(self):
+        answers = ANSWERS.replace(f"project_slug: {SLUG}", 'project_slug: "zz\\\\slug"')
+        p = self.project(answers_text=answers, remote=False, review=False)
+        out, _ = self.check(p, p.draft("see zz\\slug here\n"), rc=10)
+        self.assertIn("project_slug", {h.get("source") for h in out["hits"]})
+
+
 class Guidance(unittest.TestCase):
     def test_publication_guidance_runs_the_check(self):
         for tree, prefix in TREES:
