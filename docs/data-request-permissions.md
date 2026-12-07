@@ -37,3 +37,93 @@ through another agent, or disable a check. The agent must not change settings to
 make the action pass. The engineer owns any separate host-configuration review;
 this guidance does not promise that an allow rule overrides an auto-mode
 classifier or another runtime control. No such override was tested here.
+
+## The raw-data guard fails closed
+
+The data-request plugin runs `hooks/data-request-guard.sh` before each Read,
+Grep, Glob, Write and Edit call. For Read, Grep and Glob it denies any call that
+could reach `data/00_raw/`. That directory holds researcher-supplied cohort
+files with identifiers. The guard must never allow a call because its own check
+failed or ran out of time ([#626](https://github.com/nq-rdl/agent-extensions/issues/626)).
+
+### What Claude Code does when a hook fails
+
+The [Claude Code hooks reference](https://code.claude.com/docs/en/hooks) says:
+
+> On `PreToolUse`, a timed-out `command`, `http`, or `mcp_tool` hook doesn't
+> block the tool call, except for hooks whose failure blocks the action.
+
+> To block the action instead, set `"onFailure": "block"` on a `command`,
+> `http`, or `mcp_tool` hook. Requires Claude Code v2.1.295 or later.
+
+Both PreToolUse entries in `hooks/data-request/hooks.json` set
+`"onFailure": "block"` and `"timeout": 10`. Use Claude Code v2.1.295 or later.
+An older client ignores the field. For that client, the guard has two more
+layers.
+
+### The watchdog and the error trap
+
+The guard starts as a small supervisor. The supervisor runs the check as a
+separate worker in its own process group. Only the supervisor writes to the
+hook output, so the hook can print one decision only.
+
+- **Watchdog.** If the worker has not decided within 8 seconds, the supervisor
+  prints a deny and stops the worker's process group. This covers a filesystem
+  call that hangs in the kernel, such as `cd -P`, `[ -e ]`, `[ -d ]`, `[ -L ]`
+  or `readlink` on a hung network mount. The walk budget cannot stop those
+  calls. `SQLREVIEW_GUARD_DEADLINE` can make the deadline shorter, but not
+  longer than 8 seconds.
+- **Error trap.** The supervisor passes on the worker's result only when the
+  worker exits with status 0. The worker must also print nothing (an allow) or
+  one JSON line. A crash, a kill, another exit status or extra output gives a
+  deny. If the supervisor itself stops before it decides, an `EXIT` trap
+  prints a deny.
+- **Unreadable events.** An event that is empty or is not a JSON object gives a
+  deny. A decision that `jq` and `python3` cannot print gives a fixed deny.
+
+### The Grep and Glob walk
+
+For a Grep or Glob, the guard looks beneath the search root. One `find` walk
+lists each `data/00_raw` entry and each symbolic link, to a depth of 6. The walk
+and the link resolution share a time budget: `SQLREVIEW_GUARD_BUDGET` seconds,
+default 3, at most 7. The guard denies when the budget runs out. It also denies
+when `find` reports an error, such as a directory that it cannot read.
+
+- **Links.** The guard resolves each link to the end of its chain. It checks
+  the budget before each link in the chain. A link that leads to a directory
+  queues that directory for its own walk. Thus a chain of links through
+  directories is followed to its end. More than 200 links or 20 walks gives a
+  deny.
+- **Prune.** A walk that starts above `.git` or `node_modules` skips them,
+  because they are large and would use the budget. A `data/00_raw` inside one
+  of them is therefore not seen.
+- **Roots at or inside `.git` or `node_modules`.** A walk from such a root
+  would skip its own start and pass. Thus the guard denies a Grep or Glob root
+  that has a `.git` or `node_modules` component, as written or after links are
+  resolved. A link found by the walk that leads into one of them also gives a
+  deny. Use a narrower path, such as `src/`, `sql/` or `skills/`.
+- **Depth.** The walk stops at depth 6. A filter that is only wildcards, such as
+  `**/*` or `**`, can reach any depth. For such a filter, the guard denies when
+  anything exists at depth 7. Thus no deeper path is allowed without a read.
+  For other filters, a `data/00_raw` deeper than the walk is not seen. This is a
+  stated limit.
+
+### Calls that the guard still allows without a check
+
+These early exits allow the call. Each one is safe:
+
+- A tool other than Read, Grep, Glob, Write or Edit. The guard does not govern
+  it.
+- A Read, Write or Edit with no file path. The tool has nothing to open.
+- A Write or Edit outside `.sqlreview/`. The guard governs only that store.
+- A Write or Edit inside `.sqlreview/` that passed its record checks.
+- A Read of a genuine small DVC pointer (`*.dvc`) or `.gitignore` file in
+  `data/00_raw/`. These files hold hashes and rules, not values.
+- A Read, Grep or Glob that passed every check above.
+
+### Codex
+
+The Codex hook configuration runs the guard only for `apply_patch`, `Write` and
+`Edit`. Codex Read, Grep and Glob calls do not reach the raw-data check.
+[#631](https://github.com/nq-rdl/agent-extensions/issues/631) tracks this gap
+and the Codex timeout behaviour.
