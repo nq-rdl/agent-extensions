@@ -63,8 +63,8 @@
 #                                              "<time>\t<author login>\t<yes|no>\t<link>". yes: the author owns an open
 #                                              question of SLUG. It never prints a comment body: open each link. PR:
 #                                              --pr, else handoff.pr of the only ledger entry (exit 6 when there are
-#                                              several entries or none). Since: the later recorded_at of the published
-#                                              scope and review. Uses gh GETs only. Exit 5, nothing on stdout and one
+#                                              several entries or none, or when its handoff.reviews does not list
+#                                              SLUG). Since: the earlier recorded_at of the published scope and review. Uses gh GETs only. Exit 5, nothing on stdout and one
 #                                              "pr-replies: unverified: <reason>" line on stderr, when gh cannot read the
 #                                              PR: unverified, never "no replies". Exit 0 with no rows: read, none newer
 #   publish SLUG scope|review|lifts DRAFT             validate a staged copy, then atomically replace the final JSON
