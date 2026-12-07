@@ -28,7 +28,8 @@
 # The checker is resolved via CLAUDE_PLUGIN_ROOT, then relative to this hook's own plugin copy,
 # then the canonical skills/ tree; when none is found the guard DENIES — a missing guardrail must
 # not silently pass. JSON in/out via jq, falling back to python3 for the event; neither present → deny. Empty or
-# malformed stdin, or a parser that fails on it → deny (#626). A field read that fails, a tool_name that is missing or is not a
+# malformed stdin, or a parser that fails on it → deny (#626).
+# A file path or search root that starts with ~ → deny (#626). A field read that fails, a tool_name that is missing or is not a
 # string, and a Read, Write or Edit whose file_path is missing, empty or not a string → deny. Only a tool other than the file
 # tools passes without a path (#626).
 set -u
@@ -189,6 +190,7 @@ walk_error_denied="The raw-data check for this Grep or Glob root could not read 
 newline_denied="A path below this Grep or Glob root contains a newline, so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project, such as skills/ or src/."
 pruned_denied="A Grep or Glob rooted at or inside a .git or node_modules directory is denied: the raw-data check skips those directories, so it cannot rule out data/00_raw/ beneath this root. Pass a narrower path inside the project, such as src/, sql/ or skills/."
 deep_denied="A Grep glob or Glob pattern made only of wildcards, such as **/*, could reach data/00_raw/ here, because this root is deeper than the guard searches. Pass a narrower path inside the project, or a plain filter such as *.py."
+tilde_denied="A path that starts with ~ cannot be checked safely, because the guard would read it as a name below the project and not as the home directory. Use an absolute path, or a path relative to the project."
 lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 # A tool that fails inside a command substitution leaves an empty string, and a check of an empty path or filter
 # passes. These two wrappers deny instead (#626). Call them in the main shell only, never inside $( ).
@@ -318,6 +320,9 @@ if [ -n "$filter" ]; then
 fi
 case "$tool" in Grep|Glob) [ -n "$path" ] || path="." ;; esac  # no path means the cwd
 [ -n "$path" ] || decide deny "$field_denied"
+# A file tool may expand a leading ~ to the home directory, but the checks below would read it as cwd/~/..., a name that
+# does not exist. Deny it rather than guess (#626).
+case "$path" in '~'*) decide deny "$tilde_denied" ;; esac
 cwd="$(field .cwd)" || decide deny "$field_denied"
 [ -n "$cwd" ] || cwd="$(pwd -P)"
 case "$path" in /*) abs="$path" ;; *) abs="$cwd/$path" ;; esac

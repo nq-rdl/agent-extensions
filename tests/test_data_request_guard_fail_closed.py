@@ -347,6 +347,38 @@ class FieldReads(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class HomePaths(unittest.TestCase):
+    """A path that starts with ~ would be checked as cwd/~/..., not as the home path the tool may open. It is denied."""
+
+    def setUp(self):
+        self.t = Tree(self)  # HOME is the tree's top, so ~/proj/data/00_raw is the project's raw data
+        self.env = self.t.env(HOME=str(self.t.top))
+
+    def assert_home_deny(self, event):
+        decision, reason, _ = run_guard(event, self.env)
+        self.assertEqual(decision, "deny", event["tool_input"])
+        self.assertIn("absolute path", reason)
+
+    def test_a_file_tool_path_that_starts_with_a_tilde_is_denied(self):
+        for tool in ("Read", "Write", "Edit"):
+            for path in ("~/proj/data/00_raw/sample_cohort.csv", "~/proj/src/pkg/a.py", "~", "~root/x"):
+                with self.subTest(tool=tool, path=path):
+                    self.assert_home_deny(self.t.event(tool, path))
+
+    def test_a_grep_or_glob_root_that_starts_with_a_tilde_is_denied(self):
+        for tool in ("Grep", "Glob"):
+            for path in ("~/proj", "~/proj/data", "~/proj/data/00_raw", "~/proj/src"):
+                with self.subTest(tool=tool, path=path):
+                    self.assert_home_deny(self.t.event(tool, path))
+
+    def test_a_tilde_inside_a_path_is_not_a_home_path(self):
+        (self.t.root / "src" / "~backup").mkdir()
+        self.assertEqual(run_guard(self.t.event("Grep", "src/~backup"), self.env)[:2], ("allow", ""))
+        self.assertEqual(run_guard(self.t.event("Read", self.t.root / "src" / "pkg" / "a.py"), self.env)[:2],
+                         ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class LinkResolution(unittest.TestCase):
     """Item 5: the budget is checked at each link, and a chain is resolved fully, into the directories it reaches."""
 

@@ -87,6 +87,13 @@ hook output, so the hook can print one decision only.
   `path` still means the working directory. A `path` that is present and is not
   a string gives a deny.
 
+### Paths that start with `~`
+
+A file tool may expand a leading `~` to the home directory. The guard cannot
+know that expansion, and it would read `~/x` as a name below the project. Thus
+the guard denies a Read, Write or Edit `file_path`, and a Grep or Glob `path`,
+that starts with `~`. Use an absolute path or a path relative to the project.
+
 ### The Grep and Glob walk
 
 For a Grep or Glob, the guard looks beneath the search root. One `find` walk
