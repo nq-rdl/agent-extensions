@@ -17,7 +17,9 @@ an archived-package unit shipped there. Missing access means unverified, not abs
 
 The request's effective pin remains authoritative for what it can use. Check
 ``framework_ref``, manifest, lock and installed revision, and inspect that tagged
-implementation and tests before adapting examples. Discovery never authorises a
+implementation and tests before adapting examples. ``release.sh runtime`` in the setup
+scripts reports the answer, the manifest pin and the locked commit together, and says
+when they disagree. Discovery never authorises a
 pin change. API minimum versions and explicitly dated historical examples in the
 skills are compatibility facts, not claims about today's latest release.
 
