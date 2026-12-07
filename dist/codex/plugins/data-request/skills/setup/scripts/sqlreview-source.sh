@@ -36,7 +36,10 @@ EOF2
   SR_PARTIAL_OK=1
 }
 
+# The three git probes below are read once for each project root in a run (#563). The answer is exported, so a
+# subshell reuses it. A different SR_ROOT is probed again. A failed probe is never kept.
 sr_source_context() {
+  if [ "${SR_SOURCE_CTX_ROOT:-}" = "$SR_ROOT" ] && [ -n "${SR_SOURCE_TOP:-}" ]; then return 0; fi
   SR_SOURCE_TOP="$(git -C "$SR_ROOT" rev-parse --show-toplevel 2>/dev/null)" || {
     sr_source_error "committed source requires a git repository"; return 2;
   }
@@ -54,6 +57,8 @@ sr_source_context() {
   if [ -s "$grafts" ] || [ -n "$(git -C "$SR_SOURCE_TOP" for-each-ref --format='%(refname)' refs/replace/ 2>/dev/null)" ]; then
     sr_source_error "replacement refs/grafts refused for source evidence"; return 2
   fi
+  export SR_SOURCE_TOP SR_SOURCE_PREFIX
+  SR_SOURCE_CTX_ROOT="$SR_ROOT"; export SR_SOURCE_CTX_ROOT
 }
 
 # Review records are not source. Everything else, including untracked sources,
