@@ -1,13 +1,14 @@
 """The release candidate commit of a new approval (#608).
 
-A write that makes a release record approved must name the release candidate as its commit. The release
-skill reads the candidate with git show and never checks it out, so the candidate can be one of these
-commits only:
+A write that makes a release record approved must name the release candidate as its commit, as a full id
+of 40 characters. The release skill reads the candidate with git show and never checks it out, so the
+candidate can be one of these commits only:
 
 - HEAD;
 - the commit of the record's own existing tag;
-- the tip of the current branch's upstream;
-- the tip of the remote default branch: origin/HEAD, or origin/main when origin/HEAD is not set.
+- the tip of the current branch's upstream, when the upstream is a remote-tracking branch;
+- the tip of the remote default branch: origin/HEAD, or origin/main when origin/HEAD is not set. If
+  origin/HEAD points to a local branch, there is no default form.
 
 The commit must also be an ancestor of HEAD, or HEAD itself. The tip of any other remote-tracking branch is
 refused with a message that names the branch, because a stale feature-branch tip can be an ancestor of HEAD
@@ -209,6 +210,64 @@ class Candidate(unittest.TestCase):
                            input="{not json ZZTEST-SECRET", text=True, capture_output=True, env=e, timeout=60)
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertNotIn("ZZTEST-SECRET", r.stdout + r.stderr)
+
+    # Review findings (#608).
+
+    def test_a_short_commit_id_is_refused_even_when_a_tag_has_that_name(self):
+        c2 = self.commit("c2")
+        self.commit("c3")
+        git(self.root, "tag", c2[:7], "HEAD")  # git ref lookup then resolves the short name to HEAD
+        r = self.candidate(c2[:7])
+        self.assert_refused(r, "full 40-character id")
+        head = git(self.root, "rev-parse", "HEAD")
+        self.assert_refused(self.candidate(head[:7]), "full 40-character id")
+        self.assert_refused(self.candidate(head.upper()), "full 40-character id")
+
+    def test_an_upstream_that_is_a_local_branch_does_not_count(self):
+        old = self.commit("c2")
+        git(self.root, "branch", "old-local")
+        self.commit("c3")
+        git(self.root, "push", "-q", "origin", "main")
+        self.commit("c4")
+        git(self.root, "branch", "-q", "-u", "old-local")
+        self.assertEqual(git(self.root, "rev-parse", "@{upstream}"), old)
+        self.assert_refused(self.candidate(old), "release candidate")
+
+    def test_an_origin_head_that_points_at_a_local_branch_gives_no_default(self):
+        git(self.root, "checkout", "-q", "-b", "feature")
+        old = self.commit("c2")
+        git(self.root, "branch", "old-local")
+        self.commit("c3")
+        git(self.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/old-local")
+        self.assert_refused(self.candidate(old), "release candidate")
+        # No fallback to origin/main either.
+        r = self.candidate(self.c1)
+        self.assert_refused(r, "origin/main", "remote default branch (none)")
+
+    def test_a_tag_value_that_is_not_a_ref_name_is_not_echoed(self):
+        old = self.commit("c2")
+        self.commit("c3")
+        bad = "x\nok head\n\x1b[31m"
+        r = self.candidate(old, tag=bad, stdin=True)
+        self.assert_refused(r, "(invalid)")
+        self.assertEqual(r.stdout.count("\n"), 1, r.stdout)
+        self.assertNotIn("\x1b", r.stdout)
+
+    def test_no_root_and_no_git_repository_gives_the_no_head_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            e = env()
+            e["GIT_CEILING_DIRECTORIES"] = str(Path(d).parent)
+            r = subprocess.run(["bash", str(RELEASE), "candidate", "--stdin"], cwd=d, text=True,
+                               input=json.dumps({"status": "approved", "tag": "v1.0.0", "commit": "a" * 40}),
+                               capture_output=True, env=e, timeout=60)
+        self.assert_refused(r, "no HEAD commit")
+
+    def test_every_other_remote_branch_at_the_tip_is_named_sorted(self):
+        c2 = self.commit("c2")
+        git(self.root, "push", "-q", "origin", f"{c2}:refs/heads/zeta", f"{c2}:refs/heads/alpha")
+        git(self.root, "fetch", "-q", "origin")
+        self.commit("c3")
+        self.assert_refused(self.candidate(c2), "origin/alpha, origin/zeta")
 
 
 if __name__ == "__main__":

@@ -154,11 +154,17 @@
 #                            is compared with the project of the current directory
 #   candidate FILE | candidate --stdin
 #                            is the record's commit a release candidate for a new approval (#608)? The
-#                            candidate is HEAD, the commit of the record's own tag, the upstream tip of the
-#                            current branch, or the remote default branch tip (origin/HEAD, else origin/main).
-#                            It must also be an ancestor of HEAD or HEAD itself. Any other remote-tracking
-#                            tip is refused, and the message names that branch. "ok head", "ok tag",
-#                            "ok upstream" or "ok default" (exit 0), else one "approved:" line (exit 4).
+#                            commit must be the full id: exactly 40 lowercase hexadecimal characters (64 in
+#                            a SHA-256 repository). A short id or a name is refused. The candidate is HEAD,
+#                            the commit of the record's own tag, the upstream tip of the current branch, or
+#                            the remote default branch tip. The upstream counts only when it is a
+#                            remote-tracking branch. The default branch counts only when origin/HEAD points
+#                            to a remote-tracking branch of origin, else origin/main when origin/HEAD is not
+#                            set. If origin/HEAD points elsewhere, there is no default form. The commit must
+#                            also be an ancestor of HEAD or HEAD itself. Any other remote-tracking tip is
+#                            refused, and the message names each such branch. The tag is shown only when it
+#                            is a valid tag name, else "(invalid)". "ok head", "ok tag", "ok upstream" or
+#                            "ok default" (exit 0), else one "approved:" line (exit 4).
 #                            The guard runs it for a write that makes a record approved, or that changes
 #                            the commit or claims of an approved record
 #   render FILE              the paste-ready release body (Markdown) from a valid record; a draft
@@ -2038,7 +2044,7 @@ $slug
 cmd_candidate() {
   sr_need_jq
   command -v git >/dev/null 2>&1 || { printf 'approved: git is needed to check the release candidate commit\n'; return 4; }
-  local target="" doc commit tag root head full tagc up def defref form="" ref tip other="" rc=0
+  local target="" doc commit tag tagshow defshow root head full tagc up def defref form="" ref tip other="" rc=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --stdin) [ -z "$target" ] || usage; target=--stdin ;;
@@ -2058,42 +2064,64 @@ cmd_candidate() {
   commit="$(printf '%s' "$doc" | jq -r 'if type == "object" then (.commit | strings) else error("x") end' 2>/dev/null)" ||
     { printf 'approved: the record is not one JSON object, so its commit cannot be checked\n'; return 4; }
   tag="$(printf '%s' "$doc" | jq -r '.tag | strings' 2>/dev/null)" || tag=""
+  # A full id only: git resolves a short id or a name through refs first, so a tag can stand in for a commit.
   case "$commit" in
-    ""|*[!0-9a-f]*) printf 'approved: commit must be the hexadecimal id of the release candidate commit\n'; return 4 ;;
+    ""|*[!0-9a-f]*) commit="" ;;
   esac
+  case "${#commit}" in 40|64) ;; *) commit="" ;; esac
+  [ -n "$commit" ] || { printf 'approved: commit must be the full 40-character id of the release candidate commit\n'; return 4; }
+  # The tag is echoed only when it is a valid ref name, so a value with a newline or a control code cannot forge a line.
+  tagshow="(none)"
+  if [ -n "$tag" ]; then
+    if git check-ref-format "refs/tags/$tag" 2>/dev/null; then tagshow="$tag"; else tagshow="(invalid)"; fi
+  fi
   if [ -n "${SQLREVIEW_ROOT:-}" ]; then root="$(sr_abspath "$SQLREVIEW_ROOT")"
   else root="$(git rev-parse --show-toplevel 2>/dev/null)" || root=""; fi
-  head="$(git -C "${root:-.}" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" ||
+  [ -n "$root" ] || { printf 'approved: the project has no HEAD commit, so the release candidate cannot be checked\n'; return 4; }
+  head="$(git -C "$root" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" ||
     { printf 'approved: the project has no HEAD commit, so the release candidate cannot be checked\n'; return 4; }
-  full="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)" ||
+  full="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)" || full=""
+  [ "$full" = "$commit" ] ||
     { printf 'approved: commit %s is not a commit in this clone; fetch it, or set commit to the release candidate commit\n' "$commit"; return 4; }
   tagc=""
   if [ -n "$tag" ] && git check-ref-format "refs/tags/$tag" 2>/dev/null; then
     tagc="$(git -C "$root" rev-parse --verify --quiet "refs/tags/$tag^{commit}" 2>/dev/null)" || tagc=""
   fi
-  up="$(git -C "$root" rev-parse --verify --quiet '@{upstream}^{commit}' 2>/dev/null)" || up=""
-  defref="$(git -C "$root" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" || defref=refs/remotes/origin/main
-  def="$(git -C "$root" rev-parse --verify --quiet "$defref^{commit}" 2>/dev/null)" || def=""
+  # The upstream counts only as a remote-tracking branch: a local branch can be set as upstream (branch -u).
+  up=""
+  case "$(git -C "$root" rev-parse --symbolic-full-name '@{upstream}' 2>/dev/null)" in
+    refs/remotes/*) up="$(git -C "$root" rev-parse --verify --quiet '@{upstream}^{commit}' 2>/dev/null)" || up="" ;;
+  esac
+  # The default branch counts only as a remote-tracking branch of origin. When origin/HEAD points anywhere else, there
+  # is no default form: origin/main is then not a silent fallback.
+  def=""
+  if defref="$(git -C "$root" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)"; then :
+  else defref=refs/remotes/origin/main; fi
+  case "$defref" in
+    refs/remotes/origin/*) def="$(git -C "$root" rev-parse --verify --quiet "$defref^{commit}" 2>/dev/null)" || def="" ;;
+    *) defref="" ;;
+  esac
   if [ "$full" = "$head" ]; then form=head
   elif [ -n "$tagc" ] && [ "$full" = "$tagc" ]; then form=tag
   elif [ -n "$up" ] && [ "$full" = "$up" ]; then form=upstream
   elif [ -n "$def" ] && [ "$full" = "$def" ]; then form=default
   fi
   if [ -z "$form" ]; then
-    # Name the first other remote-tracking branch whose tip is this commit, so the refusal says why that tip is not enough.
+    defshow="${defref#refs/remotes/}"; [ -n "$defshow" ] || defshow="none"
+    # Name every other remote-tracking branch whose tip is this commit, so the refusal says why that tip is not enough.
     while IFS= read -r ref; do
       [ -n "$ref" ] || continue
       tip="${ref%% *}"; ref="${ref#* }"
-      if [ "$tip" = "$full" ] && [ "$ref" != "${defref#refs/remotes/}" ]; then other="$ref"; break; fi
+      if [ "$tip" = "$full" ] && [ "$ref" != "${defref#refs/remotes/}" ]; then other="${other:+$other, }$ref"; fi
     done <<EOF_REFS
-$(git -C "$root" for-each-ref --format='%(objectname) %(refname:short)' refs/remotes 2>/dev/null | grep -v '/HEAD$')
+$(git -C "$root" for-each-ref --format='%(objectname) %(refname)' refs/remotes 2>/dev/null | grep -v '/HEAD$' | sed 's# refs/remotes/# #' | LC_ALL=C sort -k2)
 EOF_REFS
     if [ -n "$other" ]; then
       printf 'approved: commit %s is the tip of the remote-tracking branch %s, which is neither the upstream of the current branch nor the remote default branch (%s). Set commit to HEAD (%s), the commit of the tag %s, the upstream tip or the remote default branch tip\n' \
-        "$full" "$other" "${defref#refs/remotes/}" "$head" "${tag:-(none)}"
+        "$full" "$other" "$defshow" "$head" "$tagshow"
     else
       printf 'approved: commit %s is not a release candidate. Set commit to HEAD (%s), the commit of the tag %s%s, the upstream tip of the current branch or the remote default branch tip (%s)\n' \
-        "$full" "$head" "${tag:-(none)}" "${tagc:+ ($tagc)}" "${defref#refs/remotes/}"
+        "$full" "$head" "$tagshow" "${tagc:+ ($tagc)}" "$defshow"
     fi
     return 4
   fi
