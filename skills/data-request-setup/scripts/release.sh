@@ -165,6 +165,7 @@
 #                            refused, and the message names each such branch. The tag is shown only when it
 #                            is a valid tag name, else "(invalid)". "ok head", "ok tag", "ok upstream" or
 #                            "ok default" (exit 0), else one "approved:" line (exit 4).
+#                            Replace refs are ignored. A grafts file refuses the check.
 #                            The guard runs it for a write that makes a record approved, or that changes
 #                            the commit or claims of an approved record
 #   render FILE              the paste-ready release body (Markdown) from a valid record; a draft
@@ -2044,7 +2045,7 @@ $slug
 cmd_candidate() {
   sr_need_jq
   command -v git >/dev/null 2>&1 || { printf 'approved: git is needed to check the release candidate commit\n'; return 4; }
-  local target="" doc commit tag tagshow defshow root head full tagc up def defref form="" ref tip other="" rc=0
+  local target="" grafts doc commit tag tagshow defshow root head full tagc up def defref form="" ref tip other="" rc=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --stdin) [ -z "$target" ] || usage; target=--stdin ;;
@@ -2078,6 +2079,15 @@ cmd_candidate() {
   if [ -n "${SQLREVIEW_ROOT:-}" ]; then root="$(sr_abspath "$SQLREVIEW_ROOT")"
   else root="$(git rev-parse --show-toplevel 2>/dev/null)" || root=""; fi
   [ -n "$root" ] || { printf 'approved: the project has no HEAD commit, so the release candidate cannot be checked\n'; return 4; }
+  # Replace refs and a grafts file rewrite ancestry, so an agent could forge "is an ancestor of HEAD". Ignore replace
+  # refs for every git call below and refuse the check when a grafts file exists.
+  local GIT_NO_REPLACE_OBJECTS=1; export GIT_NO_REPLACE_OBJECTS
+  grafts="$(git -C "$root" rev-parse --git-path info/grafts 2>/dev/null)" || grafts=""
+  case "$grafts" in ""|/*) ;; *) grafts="$root/$grafts" ;; esac
+  if [ -n "$grafts" ] && [ -e "$grafts" ]; then
+    printf 'approved: the project has a git grafts file, which changes commit ancestry, so the release candidate cannot be checked; remove the grafts file\n'
+    return 4
+  fi
   head="$(git -C "$root" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" ||
     { printf 'approved: the project has no HEAD commit, so the release candidate cannot be checked\n'; return 4; }
   full="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)" || full=""

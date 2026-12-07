@@ -174,6 +174,33 @@ class Candidate(unittest.TestCase):
         self.commit("c2")
         self.assert_refused(self.candidate(tagged), "not an ancestor of HEAD")
 
+    def empty_tree(self):
+        return subprocess.run(["git", "hash-object", "-t", "tree", "-w", "--stdin"], cwd=self.root, input="",
+                              check=True, capture_output=True, text=True, env=env()).stdout.strip()
+
+    def orphan_tag(self):
+        orphan = git(self.root, "commit-tree", "-m", "orphan", self.empty_tree())
+        git(self.root, "tag", "v1.0.0", orphan)
+        return orphan
+
+    def test_a_replace_ref_cannot_forge_ancestry(self):
+        orphan = self.orphan_tag()
+        self.commit("c2")
+        self.assert_refused(self.candidate(orphan), "not an ancestor of HEAD")
+        fake = git(self.root, "commit-tree", "-m", "fake", "-p", orphan, f"{self.c1}^{{tree}}")
+        git(self.root, "replace", "-f", self.c1, fake)
+        self.assertEqual(subprocess.run(["git", "merge-base", "--is-ancestor", orphan, "HEAD"],
+                                        cwd=self.root, env=env()).returncode, 0)
+        self.assert_refused(self.candidate(orphan), "not an ancestor of HEAD")
+
+    def test_a_grafts_file_is_refused(self):
+        orphan = self.orphan_tag()
+        self.commit("c2")
+        grafts = Path(self.root, git(self.root, "rev-parse", "--git-path", "info/grafts"))
+        grafts.parent.mkdir(parents=True, exist_ok=True)
+        grafts.write_text(f"{self.c1} {orphan}\n")
+        self.assert_refused(self.candidate(orphan), "grafts")
+
     def test_the_commit_of_another_tag_is_refused(self):
         c2 = self.commit("c2")
         git(self.root, "tag", "v0.9.0")
