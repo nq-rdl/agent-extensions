@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
+import unittest.mock
 
 import gh_mock
 
@@ -212,7 +212,7 @@ class AcceptanceSource(envmod.AcceptanceBase):
         acc = envmod.acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])
         self.record(environment_acceptances=[acc])
         env = gh_mock.install(self._tmp.name, responses, **install)
-        with mock.patch.dict(os.environ, env):
+        with unittest.mock.patch.dict(os.environ, env):
             return self.c.environment()
 
     def body(self, text, login="engineer-handle", thread="https://api.github.com/repos/example-org/THHSRDLENQ-99186/issues/4"):
@@ -235,7 +235,6 @@ class AcceptanceSource(envmod.AcceptanceBase):
             "state": "refuted", "reason": "the source comment does not accept the named run commit"})
 
     def test_an_unchanged_environment_makes_no_call(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             child = envmod.Child(tmp)
             fp = json.loads(child.environment().stdout)["environment_sha256"]
@@ -243,7 +242,7 @@ class AcceptanceSource(envmod.AcceptanceBase):
             child.write(".sqlreview/ledger.json", envmod.ledger([envmod.entry(environment_acceptances=[acc])]))
             child.commit("ledger")
             env = gh_mock.install(tmp, {})
-            with mock.patch.dict(os.environ, env):
+            with unittest.mock.patch.dict(os.environ, env):
                 r = child.environment()
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(json.loads(r.stdout)["status"], "unchanged")

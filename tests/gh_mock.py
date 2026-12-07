@@ -14,7 +14,6 @@ check that no call was made, or that a token was never on the command line. All 
 
 import json
 import os
-import shutil
 import stat
 from pathlib import Path
 
