@@ -17,6 +17,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import gh_mock
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "skills" / "data-request-setup" / "scripts"
@@ -280,6 +283,15 @@ class AcceptanceBase(unittest.TestCase):
         r = self.c.environment()
         self.assertEqual(r.returncode, 12, r.stderr)
         self.held = json.loads(r.stdout)
+        # The human rule (#570): an acceptance counts only when its source comment is verified. A mocked GitHub API
+        # answers for the two source comments these tests use, by the login in by, naming and accepting the run.
+        thread = "https://api.github.com/repos/example-org/THHSRDLENQ-99186/issues/4"
+        body = f"I accept the changed environment for run {self.c.run_commit[:12]}."
+        patcher = mock.patch.dict(os.environ, gh_mock.install(self._tmp.name, {
+            f"repos/example-org/THHSRDLENQ-99186/issues/comments/{n}":
+                gh_mock.comment("engineer-handle", body, issue_url=thread) for n in (1001, 1002)}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def record(self, **extra):
         self.c.write(".sqlreview/ledger.json", ledger([entry(**extra)]))
@@ -974,8 +986,9 @@ class SkillContract(unittest.TestCase):
         rst = flat("skills/data-request-triage/references/ledger.rst")
         for token in ("environment_acceptances", "run_commit", "environment_sha256", "A CI waiver"):
             self.assertIn(token, rst)
-        self.assertIn("refuses known agent logins only", rst)
-        self.assertIn("confirms its author, as for a waiver", rst)
+        # The human rule (#570): the source comment is checked, and offline is never verified.
+        self.assertIn("checks the source through the GitHub REST API", rst)
+        self.assertIn("cannot tell an agent from a human", rst)
 
     def test_release_sh_help_documents_the_command_and_exit_code(self):
         r = run(RELEASE, ["--help"], REPO)
