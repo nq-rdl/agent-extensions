@@ -80,6 +80,20 @@ class WaiverSource(unittest.TestCase):
                 rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=text)})
                 self.assertEqual(rows[0][0], "waived" if ok else "refuted")
 
+    def test_a_sentence_ending_full_stop_may_follow_the_check_name(self):
+        for text, check, ok in ((f"I waive lint. {HEAD[:7]}", "lint", True), (f"waive lint-python. {HEAD[:7]}", "lint-python", True),
+                                (f"waive {HEAD[:7]} for lint.", "lint", True), (f"waive lint.extra {HEAD[:7]}", "lint", False),
+                                (f"waive lint-python {HEAD[:7]}", "lint", False), (f"waive lint.x {HEAD[:7]}", "lint", False)):
+            with self.subTest(text=text):
+                rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=text)}, waivers=[waiver(check=check)])
+                self.assertEqual(rows[0][0], "waived" if ok else "refuted")
+
+    def test_a_backslash_in_a_check_name_is_literal(self):
+        rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=f"waive a_b {HEAD[:7]}")}, waivers=[waiver(check="a\\wb")])
+        self.assertEqual(rows[0][0], "refuted")
+        rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=f"waive a\\wb {HEAD[:7]}")}, waivers=[waiver(check="a\\wb")])
+        self.assertEqual(rows[0][0], "waived")
+
     def test_a_check_name_with_regex_characters_matches_literally(self):
         rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=f"waive a+b {HEAD[:7]}")},
                             waivers=[waiver(check="a+b")])
@@ -99,6 +113,15 @@ class WaiverSource(unittest.TestCase):
                   '"https://github.com/example-org/example-request/pull/4#issuecomment-1001" engineer-handle bogus x')
         r = subprocess.run(["bash", "-c", script], env={**os.environ, **self.env}, capture_output=True, text=True)
         self.assertEqual(r.stdout.strip(), "unverified\tunknown source kind", r.stderr)
+
+    def test_an_unknown_kind_makes_no_call_even_for_a_bad_link(self):
+        env = gh_mock.install(self.root, {})
+        for url in ("https://example.org/not-a-comment",
+                    "https://github.com/example-org/example-request/pull/4#issuecomment-1001"):
+            script = f'. "{base.SCRIPT.parent}/sqlreview-ghsource.sh"; sr_gh_source_check "{url}" engineer-handle bogus x'
+            r = subprocess.run(["bash", "-c", script], env={**os.environ, **env}, capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), "unverified\tunknown source kind", r.stderr)
+        self.assertEqual(gh_mock.calls(env), [])
 
     def test_a_login_that_differs_only_in_case_is_the_same_login(self):
         rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(user={"login": "Engineer-Handle"})})

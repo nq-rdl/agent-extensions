@@ -1585,7 +1585,7 @@ cmd_environment() {
   sr_need_jq
   command -v git >/dev/null 2>&1 || sr_die 2 "git is required to read the commits"
   sr_require_root
-  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null cands cand sha lapsed=0 status doc needticket=0 ledger_ok=null srccheck="" srcstate="" srcreason=""
+  local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null cands cand sha valid lapsed=0 status doc needticket=0 ledger_ok=null srccheck="" srcstate="" srcreason=""
   case "$run_ref" in ""|-*) sr_die 2 "unsafe ref: $run_ref" ;; esac
   case "$head_ref" in ""|-*) sr_die 2 "unsafe ref: $head_ref" ;; esac
   run="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$run_ref^{commit}" 2>/dev/null)" ||
@@ -1631,13 +1631,14 @@ EOA
         [pool[] | (.environment_acceptances // [])[] | select(.run_commit == $run and .environment_sha256 != $fp)] | length')" || lapsed=0
       # The human rule (#570): the acceptance counts only when its source comment is verified. Offline, without
       # credentials or on an API error it is unverified, and the hold stays. Every candidate is tried in order, and
-      # the first one that verifies wins. Without one, the first candidate reports its state. An environment with no
+      # the first one that verifies wins. Without one, an unverified candidate outranks a refuted one, else the first reports. An environment with no
       # change never reads the network, because no acceptance can matter.
       if [ -n "$valid" ] && [ "$(printf '%s' "$r" | jq -cS .)" != "$(printf '%s' "$h" | jq -cS .)" ]; then
         while IFS= read -r cand; do
           [ -n "$cand" ] || continue
           srccheck="$(sr_gh_source_check "$(printf '%s' "$cand" | jq -r .source)" "$(printf '%s' "$cand" | jq -r .by)" acceptance "$run")"
-          if [ "$acc" = null ]; then
+          # Unverified (it could not be read) outranks refuted, so the next step is to run again with access.
+          if [ "$acc" = null ] || { [ "$srcstate" != unverified ] && [ "${srccheck%%$'\t'*}" = unverified ]; }; then
             acc="$cand"; srcstate="${srccheck%%$'\t'*}"; srcreason=""
             [ "$srcstate" = verified ] || srcreason="${srccheck#*$'\t'}"
           fi

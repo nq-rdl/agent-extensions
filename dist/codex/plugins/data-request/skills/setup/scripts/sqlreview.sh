@@ -45,7 +45,7 @@
 #   ledger check FILE                          validate a schema-1 triage ledger store; no init required
 #   ledger [--session] waivers TICKET HEAD     one row per gate waiver: waived (source verified), unverified (the GitHub
 #                                              REST API could not be read), refuted (the source fails a rule) or lapsed
-#                                              (another head). Only waived passes the gate. The one network read here
+#                                              (another head). Exit 0 means the ledger was read. Only waived passes the gate. The one network read here
 #   lint FILE                                  prose code values (validated machine metadata exempt), provisional wording (not in quotes) or
 #                                              unlinked decision sources; three columns, exit 10 when any
 #   lint --notes SQL                           the builder's recorded assumption and limitation text in the analysis-notes

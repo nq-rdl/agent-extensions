@@ -62,6 +62,10 @@ sr_gh_api() {
 sr_gh_source_check() {
   local url="$1" by="$2" kind="$3" name="$4" head="${5:-}" re owner repo type num frag id path bind rc=0 verdict
   re='^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(pull|issues)/([1-9][0-9]*)#(issuecomment-|pullrequestreview-|discussion_r)([0-9]+)$'
+  case "$kind" in
+    waiver|acceptance) ;;
+    *) printf 'unverified\tunknown source kind\n'; return 0 ;;
+  esac
   if ! [[ "$url" =~ $re ]]; then
     printf 'refuted\tthe source is not a link to a GitHub comment, review or review-line comment\n'; return 0
   fi
@@ -81,17 +85,13 @@ sr_gh_source_check() {
     3) printf 'refuted\tthe source comment does not exist or is not visible to these credentials\n'; return 0 ;;
     *) printf 'unverified\t%s\n' "$SR_GH_REASON"; return 0 ;;
   esac
-  case "$kind" in
-    waiver|acceptance) ;;
-    *) printf 'unverified\tunknown source kind\n'; return 0 ;;
-  esac
   verdict="$(printf '%s' "$SR_GH_JSON" | jq -r --arg by "$by" --arg kind "$kind" --arg name "$name" --arg head "$head" \
     --arg bind "$bind" \
     --arg thread "repos/$owner/$repo/$( [ "$bind" = issue ] && printf issues || printf pulls )/$num" '
     def lc: ascii_downcase;
-    def esc: gsub("(?<c>[][\\.^$*+?(){}|/-])"; "\\\(.c)");
+    def esc: gsub("(?<c>[][\\\\.^$*+?(){}|/-])"; "\\\(.c)");
     def word($w): test("(^|[^A-Za-z0-9_])(" + $w + ")($|[^A-Za-z0-9_])"; "i");
-    def token($n): ($n | esc) as $e | test("(^|[^A-Za-z0-9_.-])" + $e + "($|[^A-Za-z0-9_.-])"; "i");
+    def token($n): ($n | esc) as $e | test("(^|[^A-Za-z0-9_.-])" + $e + "($|[^A-Za-z0-9_.-]|[.]($|[ \\t\\r\\n]))"; "i");
     if type != "object" or (.user.login | type) != "string" then "unverified\tthe GitHub API answer has no author"
     else
       ((if $bind == "issue" then .issue_url else .pull_request_url end) // "") as $u

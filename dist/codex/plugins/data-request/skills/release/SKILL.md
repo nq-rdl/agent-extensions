@@ -163,10 +163,10 @@ analyst that the hand-off record is missing. If the entry has `gate_waivers` and
 refuses that entry for an approved record, so the engineer must record the hand-off first. Then run:
 
 ```bash
-bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row per waiver: waived or lapsed
+bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row per waiver: waived, lapsed, unverified or refuted
 ```
 
-A `waived` row is a red check that a human accepted at the hand-off head. The command verified its source comment
+Exit code 0 means that the ledger was read. Only a `waived` row passes the gate. A `waived` row is a red check that a human accepted at the hand-off head. The command verified its source comment
 through the GitHub REST API: the comment exists, its author is `by`, and it names the check and the head, and holds a form of "waive" as a whole word. An `unverified`
 row (offline or no credentials) and a `refuted` row (the comment fails a rule) are not copied. They hold the release
 until the waiver is verified. The `waived` row prints the check, `by`, `at` and source only. It does not print `issue` or `head_sha`. Take those two from the matching item of `gate_waivers` in the

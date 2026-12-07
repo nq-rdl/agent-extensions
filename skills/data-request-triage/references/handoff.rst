@@ -185,6 +185,7 @@ prepares and publishes the release. Never direct the engineer to release.
    the rule. Neither row passes the gate. Run the command again with GitHub access, or ask the
    human to correct the comment. Never treat an unverified waiver as verified.
    A ``lapsed`` row is a waiver for another head, and it does not pass the gate.
+   The command exits 0 when it has read the ledger, whatever the rows say. Only a ``waived`` row passes the gate.
    A new failure that no waiver names stops the hand-off. Never write a waiver on your own.
    Record one only after the human writes the waiver comment on the deliverable PR.
    Never write or post that comment for the human, whatever the instruction.

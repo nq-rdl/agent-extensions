@@ -35,7 +35,7 @@ ledger_sql_key() {
 # One row per waiver: waived for the head given, lapsed for any other head. Fields only, never the reason.
 # A waiver for the head is "waived" only when its source comment is verified (sr_gh_source_check, #570). Otherwise
 # the row is "unverified" (the comment could not be read) or "refuted" (it fails a rule), with a fixed reason as the
-# last field. Neither passes the gate.
+# last field. Neither passes the gate. Exit 0 means only that the ledger was read. Only a waived row passes the gate.
 ledger_waivers() {
   local saved="$1" head="$2" rows state gate check by at source verdict tab
   tab="$(printf '\t')"
