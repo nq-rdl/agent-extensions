@@ -119,6 +119,8 @@ Rows from `carryforward` include recorded `upstream` and `decided` fields: prese
 Keep decision origin separate from engineer confirmation. When evidence identifies the
 decider, attach optional `decided: {by, role, at, source}` to the item: a human handle,
 role, decision date or ISO time, and comment/PR URL or dated document reference.
+When a GitHub comment records the decision, put its link in `source` exactly as GitHub gives it.
+Lint accepts a string that is only one comment link in `decided.source`. A link inside other text is flagged.
 Use `unlinked (verbal)` for a reported verbal decision; never invent a source, decider
 or date from rationale wording. If origin is unknown, omit `decided` and surface the
 attribution question. Show the provenance with the item before confirmation.
@@ -133,7 +135,8 @@ Load `bash "$S/sqlreview.sh" questions "$SLUG" scope` on resume. Keep questions 
 `questions.json`, not duplicate scope/review lists; follow
 `${PLUGIN_ROOT}/skills/setup/references/questions.rst` for IDs, owner and answered
 closure provenance. Migrate legacy strings once with `migrate-questions`; retain historical
-embedded arrays untouched. Closing a question publishes only that store, without a scope
+embedded arrays untouched. Record the closing comment link as `closed.source`, exactly as GitHub gives it, so
+the closure is published once. Closing a question publishes only that store, without a scope
 revision or renewed confirmations. If its answer changes SQL meaning, use the update path.
 Prepare `questions.draft.json` alongside the scope draft before the pre-publish header check,
 including an empty question list when none remain. On resume, retain all existing IDs and

@@ -33,7 +33,12 @@ Closed rows cannot be deleted, reopened or edited; retain their audit history.
 
 Closure requires a human answer and provenance: ``closed.by`` records who supplied
 or recorded the closure, ``at`` preserves the actual date/time precision, and
-``source`` points to the answer. Use ``unlinked (verbal)`` honestly where necessary;
+``source`` points to the answer. When a GitHub comment gives the answer or the decision, record its link as ``closed.source`` or
+``decided.source``, exactly as GitHub gives it. Put nothing else in the field. Lint accepts a string that is
+only one comment link in these two fields. The same link in ``text`` or ``answer`` is still flagged.
+Record the link when you close the question, so that the closure is published once in its final form.
+A published closure cannot change later, so a closure with a wrong or missing link stays as it is.
+Use ``unlinked (verbal)`` honestly where necessary;
 check the source, do not infer approval from a timestamp or status. Optional
 ``decided`` is independent decision origin, following #434's ``by,role,at,source``
 convention, not an engineer confirmation. Unknown origin stays omitted. Closure
