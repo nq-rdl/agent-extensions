@@ -677,6 +677,47 @@ class LeadingSemicolonAndComparisons(Base):
                 self.assertNotIn("identifier-literal", self.rules(out))
 
 
+class Robustness(Base):
+    """A malformed column list and a VALUES list split across lines are read safely (#516)."""
+
+    def header(self, **changes):
+        doc = json.loads(CODES_HEADER[len("-- @supplied: "):])
+        for k, v in changes.items():
+            doc[k] = v
+        return "-- @supplied: " + json.dumps(doc)
+
+    def run_sql(self, sql, rc):
+        return self.check(self.project(sql=sql, pointer=False, template=False), rc=rc)[0]
+
+    def test_a_columns_value_that_is_not_an_array_is_an_unsafe_declaration(self):
+        for bad in (None, "code", 7, {"name": "code"}):
+            with self.subTest(columns=bad):
+                out = self.run_sql(reference_sql(self.header(columns=bad)), 10)
+                self.assertIn("unsafe-declaration", self.rules(out))
+
+    def test_an_absent_columns_value_stays_valid(self):
+        doc = json.loads(CODES_HEADER[len("-- @supplied: "):])
+        doc.pop("columns", None)
+        out = self.run_sql(reference_sql("-- @supplied: " + json.dumps(doc)), 10)
+        self.assertNotIn("unsafe-declaration", self.rules(out))
+
+    def test_a_values_list_split_across_lines_is_listed(self):
+        for sep in ("\n", "\n\n", "\n  "):
+            with self.subTest(sep=repr(sep)):
+                stmt = "SELECT * FROM (VALUES" + sep + "('E11'), ('E12')) v(code);"
+                sql = reference_sql().replace("-- @extract: events\n", "-- @extract: events\n" + stmt + "\n")
+                out = self.run_sql(sql, 10)
+                line = sql.split("\n").index("SELECT * FROM (VALUES") + 1
+                self.assertEqual([(lit["rule"], lit["line"]) for lit in out["literals"]], [("values-list", line)])
+
+    def test_a_split_values_in_an_inline_load_is_reported_once_as_inline_load(self):
+        stmt = 'INSERT INTO "#SampleCodes" (code)\nVALUES\n(\'ZZTEST-1\');'
+        sql = reference_sql().replace("-- @extract: events\n", "-- @extract: events\n" + stmt + "\n")
+        out = self.run_sql(sql, 10)
+        self.assertIn("inline-load", self.rules(out))
+        self.assertEqual(out["literals"], [])
+
+
 class Guidance(unittest.TestCase):
     def test_skills_follow_released_supplied_table_behaviour(self):
         for tree, prefix in TREES:

@@ -947,6 +947,10 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
      .[$x.t] += [{start: $x.start, end: $x.end}])) as $inlineat
 | ([$stmts[] | select(.refs | length > 0)]) as $readers
 | ([range(0; $L | length) | $S[.] | test("\\bVALUES\\b"; "i")]) as $hasvalues
+# A VALUES keyword that ends its line and has "(" on the next non-blank line of the same statement is a split list.
+| ([range(0; $L | length) as $i | select($S[$i] | test("\\bVALUES[[:space:]]*$"; "i"))
+    | ([range($i + 1; $L | length) | select($S[.] | test("[^[:space:]]"))][0]) as $j
+    | select($j != null and $sid[$j] == $sid[$i] and ($S[$j] | test("^[[:space:]]*\\("))) | $i]) as $splitvalues
 | ([range(0; $L | length) | select(($L[.] | isgo) or ($L[.] | startswith("-- @")))]) as $stops
 | def firstat($pre): reduce range(0; $L | length) as $i ({};
     if ($L[$i] | rtrimstr(" ") | startswith($pre)) then ($L[$i] | rtrimstr(" ") | .[($pre | length):]) as $k
@@ -963,7 +967,8 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
    | (($d | has("file") | not) or ($d.file | safe_file)) as $fok
    | (($d | has("kind") | not) or ($d.kind | type == "string" and IN("cohort", "reference", "handoff"))) as $kok
    | (($d | has("format") | not) or ($d.format | type == "number" and (. == 1 or . == 2))) as $mok
-   | (($d.columns // []) | type == "array") as $cok
+   # A present columns value must be an array. A null, a string, a number or an object is unsafe and is never iterated.
+   | (($d | has("columns") | not) or ($d.columns | type == "array")) as $cok
    # A key member must be a declared column name. Without declared columns it must be a plain identifier.
    | (if $cok and ($d | has("columns")) then [$d.columns[] | .name? | select(safe_id)] else null end) as $cnames
    | (($d | has("key") | not)
@@ -1019,7 +1024,7 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
 | ([$linehits[], $stmthits[]] | unique | map({line: (. + 1), rule: "identifier-literal"})) as $idlit
 | {declarations: [$decls[] | del(.kind_ok, .inline, .inline_all, .columns)],
    literals: [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null)
-              | select(($inline | index($i + 1)) == null) | select($L[$i] | test("\\bVALUES[[:space:]]*\\("; "i"))
+              | select(($inline | index($i + 1)) == null) | select(($L[$i] | test("\\bVALUES[[:space:]]*\\("; "i")) or ($splitvalues | index($i)) != null)
               | {line: ($i + 1), rule: "values-list"}],
    findings: ([$heads[] | select(.doc | type != "object") | {line, rule: "header-unreadable"}]
      + [$decls[] | select(has("unsafe")) | {line: .line, rule: "unsafe-declaration"}]
