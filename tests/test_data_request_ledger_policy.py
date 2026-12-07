@@ -211,6 +211,19 @@ class LedgerGateWaivers(unittest.TestCase):
                 self.assertIn("field gate_waivers", r.stderr)
                 self.assertFalse(self.dest.exists())
 
+    def test_comment_url_refuses_a_trailing_newline(self):
+        # The waiver check also refuses a line break in any field, so the link rule is run on its own here.
+        import pathlib
+        import subprocess
+        jq_file = pathlib.Path(__file__).resolve().parents[1] / "skills/data-request-setup/scripts/sqlreview-ledger.jq"
+        text = jq_file.read_text()
+        defn = text[text.index("def comment_url:"):text.index("def safe_path:")]
+        link = "https://github.com/example-org/example-request/pull/4#issuecomment-1001"
+        for value, expected in ((link, "true"), (link + "\n", "false")):
+            r = subprocess.run(["jq", "-n", "--arg", "s", value, defn + "$s | comment_url"],
+                               capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, expected), r.stderr)
+
     def test_a_tab_or_newline_in_a_waiver_field_is_refused(self):
         # The waivers command prints tab-separated rows, so a control character could forge or split a row.
         for field in ("check", "at", "by"):

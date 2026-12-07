@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # pr-replies, sourced by sqlreview.sh (Bash 3.2 + jq). Read-only: three GitHub GETs through gh, no writes.
 # The output holds no comment body: the agent opens each link to read the comment.
+# A row shows the later of the created and edited time and is kept when that time is at or after the start time,
+# so an edited answer and a reply in the same second are listed. A row listed twice is safe. A missed row is not.
+# Without the `timeout` command the gh call has no time limit.
 
 # One gh read. The caller's stdin is never passed on, so a read loop around this helper keeps its lines.
 _prr_get() { # <endpoint path with query>: JSON array on stdout, exit 1 when gh cannot read it
@@ -10,8 +13,15 @@ _prr_get() { # <endpoint path with query>: JSON array on stdout, exit 1 when gh 
   else
     out="$(gh api --paginate "$1" </dev/null 2>/dev/null)" || return 1
   fi
-  # --paginate prints one array for each page. Anything but arrays is unreadable, never empty.
-  printf '%s' "$out" | jq -c -s 'if all(.[]; type == "array") then add // [] else error("not an array") end' 2>/dev/null
+  # --paginate prints one array for each page. No array, or anything but arrays, is unreadable, never empty.
+  printf '%s' "$out" | jq -c -s 'if length > 0 and all(.[]; type == "array") then add else error("not an array") end' 2>/dev/null
+}
+
+_prr_pr_ok() { # <owner/repo#N>: succeeds for the PR form, and refuses . and .. as the owner or the repo
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$' || return 1
+  local owner="${1%%/*}" repo="${1#*/}"
+  repo="${repo%%#*}"
+  [ "$owner" != "." ] && [ "$owner" != ".." ] && [ "$repo" != "." ] && [ "$repo" != ".." ]
 }
 
 _prr_unverified() { # <fixed reason>
@@ -33,7 +43,7 @@ cmd_pr_replies() (
   [ -n "$slug" ] || usage
   sr_need_jq; sr_require_root; sr_safe_slug "$slug"
   if [ -n "$pr" ]; then
-    printf '%s' "$pr" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$' || sr_die 4 "invalid --pr (rule: owner/repo#N)"
+    _prr_pr_ok "$pr" || sr_die 4 "invalid --pr (rule: owner/repo#N)"
   else
     ledger="$SR_ROOT/$SR_DIR/ledger.json"
     sr_no_symlinks "$ledger" || exit 2
@@ -44,7 +54,7 @@ cmd_pr_replies() (
     fi
     [ "$(printf '%s' "$entries" | jq 'length')" -le 1 ] || sr_die 6 "several ledger entries: pass --pr"
     pr="$(printf '%s' "$entries" | jq -r '.[0].handoff.pr? // empty | strings' 2>/dev/null)" || pr=""
-    printf '%s' "$pr" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$' || sr_die 6 "no deliverable PR: pass --pr"
+    _prr_pr_ok "$pr" || sr_die 6 "no deliverable PR: pass --pr"
   fi
   if [ -n "$since" ]; then
     printf '%s' "$since" | jq -R -e 'test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$")' >/dev/null 2>&1 \
@@ -78,12 +88,13 @@ cmd_pr_replies() (
     def epoch: capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
       | (.d + "Z" | fromdateiso8601) - (if .z == "Z" then 0 else ((.z[0:1] + "1" | tonumber) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60)) end);
     def sinceEpoch: if $since == "" then null elif ($epoch | type) == "number" then $epoch else ($since | epoch) end;
+    def later: [.created_at, .updated_at] | map(select(type == "string" and test("\\S"))) | if length == 0 then null else max_by(epoch) end;
     def row($at): select(($at | type) == "string")
       | {at: $at, login: (.user.login // "ghost"), url: .html_url};
-    [($issues[] | row(.created_at)), ($pulls[] | row(.created_at)),
+    [($issues[] | row(later)), ($pulls[] | row(later)),
      ($reviews[] | select((.body // "") | test("\\S")) | row(.submitted_at))]
     | map(. + {t: (.at | epoch)})
-    | map(select(sinceEpoch as $s | $s == null or .t > $s))
+    | map(select(sinceEpoch as $s | $s == null or .t >= $s))
     | sort_by([.t, .url])[]
     | (.login | ascii_downcase) as $who
     | [.at, .login, (if ($owners | index($who)) != null then "yes" else "no" end), .url] | join("\t")

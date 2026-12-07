@@ -30,6 +30,8 @@ mode = fixture.get("__mode")
 if mode == "offline":
     sys.stderr.write("error connecting to api.github.com ZZTEST-secret-detail\\n")
     sys.exit(1)
+if mode == "empty":
+    sys.exit(0)
 if mode == "unauthenticated":
     sys.stderr.write("gh: To use GitHub CLI, run: gh auth login ZZTEST-secret-detail\\n")
     sys.exit(4)
@@ -161,13 +163,44 @@ class PrReplies(unittest.TestCase):
 
     def test_since_flag_overrides_the_default_and_the_default_is_the_latest_recorded_at(self):
         rows = self.rows(self.replies("q", "--since", "2026-09-19T10:00:00Z"))
-        self.assertEqual([r[3] for r in rows], [URL + "issuecomment-5"])  # strictly newer
+        self.assertEqual([r[3] for r in rows], [URL + "discussion_r4", URL + "issuecomment-5"])  # same second is kept
         self.assertEqual(self.rows(self.replies("q", "--since", "2026-09-19T19:59:59+10:00"))[0][3], URL + "discussion_r4")
         self.assertEqual(len(self.rows(self.replies("q", "--since", "2026-01-01T00:00:00Z"))), 5)
         # A review recorded later moves the default forward.
         self.p.write_json("q", "review.json", review_doc("q", **self.fp, recorded_at="2026-09-19T12:00:00.5Z",
                                                          open_questions=[]))
         self.assertEqual([r[3] for r in self.rows(self.replies("q"))], [URL + "issuecomment-5"])
+
+    def test_an_edited_comment_is_listed_with_its_edit_time(self):
+        edited = issue_comment(8, "2026-09-10T10:00:00Z", "analyst-login")
+        edited["updated_at"] = "2026-09-22T11:00:00Z"
+        edited_line = line_comment(9, "2026-09-10T10:00:00Z", "analyst-login")
+        edited_line["updated_at"] = "2026-09-23T11:00:00Z"
+        stale = issue_comment(10, "2026-09-10T10:00:00Z", "analyst-login")
+        stale["updated_at"] = "2026-09-11T11:00:00Z"
+        self.fixture({BASE + "/issues/7/comments": [edited, stale],
+                      BASE + "/pulls/7/comments": [edited_line], BASE + "/pulls/7/reviews": []})
+        self.assertEqual(self.rows(self.replies("q")), [
+            ["2026-09-22T11:00:00Z", "analyst-login", "yes", URL + "issuecomment-8"],
+            ["2026-09-23T11:00:00Z", "analyst-login", "yes", URL + "discussion_r9"]])
+
+    def test_an_endpoint_with_no_output_is_unverified_not_empty(self):
+        self.fixture({"__mode": "empty"})
+        result = self.replies("q")
+        self.assertEqual((result.stdout, result.returncode), ("", 5), result.stderr)
+        self.assertRegex(result.stderr, r"^pr-replies: unverified: [a-z][a-z ,()-]+\n$")
+
+    def test_dot_and_dot_dot_are_refused_as_owner_or_repo(self):
+        for bad in ("./repo#7", "../repo#7", "owner/.#7", "owner/..#7"):
+            result = self.replies("q", "--pr", bad)
+            self.assertEqual((result.returncode, result.stdout), (4, ""), bad)
+        for bad in (".", ".."):
+            for pr in (bad + "/repo#7", "owner/" + bad + "#7"):
+                self.ledger([{"ticket": "example-org/example-repo#1", "handoff": {"pr": pr}}])
+                result = self.replies("q")
+                self.assertEqual((result.returncode, result.stdout), (6, ""), pr)
+                self.assertIn("no deliverable PR: pass --pr", result.stderr)
+        self.assertFalse(self.log.exists())
 
     def test_pr_comes_from_the_single_ledger_entry_or_the_flag(self):
         self.rows(self.replies("q"))
@@ -297,6 +330,13 @@ class PrRepliesProse(unittest.TestCase):
         text = self.read("skills/data-request-setup/references/questions.rst")
         self.assertIn("pr-replies", text)
         self.assertIn("exit 5", text.replace("Exit 5", "exit 5"))
+
+
+    def test_script_header_and_questions_reference_say_gh_has_no_time_limit_without_timeout(self):
+        script = " ".join((SCRIPT.parent / "sqlreview-pr-replies.sh").read_text().replace("\n#", " ").split())
+        self.assertIn("Without the `timeout` command the gh call has no time limit.", script)
+        text = self.read("skills/data-request-setup/references/questions.rst")
+        self.assertIn("Without the ``timeout`` command the gh call has no time limit.", text)
 
 
 if __name__ == "__main__":

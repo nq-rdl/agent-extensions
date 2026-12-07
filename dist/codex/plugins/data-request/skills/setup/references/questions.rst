@@ -53,7 +53,9 @@ analyst's answer, ``closed.by`` (the author login), ``closed.at`` (the comment t
 (the comment link). Exit 5 means the PR could not be read, and the command prints no rows. Tell the engineer
 and ask for confirmation that there is no reply before you open or keep a question. Exit 0 with no rows means
 the PR was read and has nothing newer. Pass ``--pr OWNER/REPO#N`` when the ledger has no single entry with a
-``handoff.pr``, and ``--since`` to change the start time.
+``handoff.pr``, and ``--since`` to change the start time. The time in a row is the later of the creation time and
+the edit time, so an edited answer is listed. A comment at the start time is listed too. Without the ``timeout``
+command the gh call has no time limit.
 
 Commands (``S`` is the installed setup scripts directory)::
 
