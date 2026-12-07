@@ -71,7 +71,7 @@ class Base(unittest.TestCase):
         self.draft = self.d / "scope.draft.json"
         self.fp = Path(self.out.name) / "fingerprints.json"
         self.fp.write_text(json.dumps(FINGERPRINTS))
-        sidecar = {"schemaVersion": 2, "approval_number": "THHSAQUIRE-9042", "decisions": [], "open_questions": [],
+        sidecar = {"schemaVersion": 2, "approval_number": "THHSAQUIRE-90042", "decisions": [], "open_questions": [],
                    "criteria": CRITERIA, "fingerprints": FINGERPRINTS}
         (self.root / "answers.intake.json").write_text(json.dumps(sidecar, indent=2))
         self.write_sql(SQL_18)

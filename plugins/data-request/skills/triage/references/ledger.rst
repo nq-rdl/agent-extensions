@@ -76,11 +76,11 @@ Example entry (the same shape is returned as text; convert to JSON for ``set``):
 .. code-block:: yaml
 
    ticket: rdl-service-desk/service-desk#903
-   enquiry: ENQ9003
-   approval_as_written: THHSAQUIRE9903
-   approval: THHSAQUIRE-9903
-   repo: rdl-service-desk/THHSAQUIRE-9903
-   branch: enq/9003
+   enquiry: ENQ90003
+   approval_as_written: THHSAQUIRE90903
+   approval: THHSAQUIRE-90903
+   repo: rdl-service-desk/THHSAQUIRE-90903
+   branch: enq/90003
    owner: engineer-handle
    stage: validate
    stages_done: [intake, map, draft]
@@ -109,7 +109,7 @@ Example entry (the same shape is returned as text; convert to JSON for ``set``):
    depends_on: [query-builder change merged and released, child re-pinned then scope re-bootstrapped]
    next_action: 'engineer-handle: validate'
    handoff:                 # optional until review handoff exists
-     pr: rdl-service-desk/THHSAQUIRE-9903#4
+     pr: rdl-service-desk/THHSAQUIRE-90903#4
      head_sha: '<40 lowercase hex characters>'   # the PR head the gate was checked on
      run_commit: 89abcdef0123456789abcdef0123456789abcdef   # optional; full SHA of the operator run
      reviewer: reviewer-handle

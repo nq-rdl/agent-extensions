@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: I am the Data Analyst on ENQ9142 (THHSAQUIRE-9942), a paediatric fracture extract. I
+Context: I am the Data Analyst on ENQ99188 (THHSAQUIRE-99189), a paediatric fracture extract. I
 am drafting the release body for tag `v2.1.0`. The repo is not available in this session, so
 work from these excerpts.
 

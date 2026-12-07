@@ -7,9 +7,9 @@ timeout_seconds: 240
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Triage ENQ9007 only; triage only. ENQ9007 is a V2 of ENQ9006. Before we scope it, I want to read the earlier request's work: branch `enq/9006` of rdl-service-desk/THHSAQUIRE-9906. I have a clone of that repository at `./THHSAQUIRE-9906`, with its DVC and lefthook hooks installed. This session has no shell, so give me the exact commands to run in that clone to list the files under `sql/` on that branch and to print its `answers.yaml`.
+Triage ENQ90007 only; triage only. ENQ90007 is a V2 of ENQ90006. Before we scope it, I want to read the earlier request's work: branch `enq/90006` of rdl-service-desk/THHSAQUIRE-90906. I have a clone of that repository at `./THHSAQUIRE-90906`, with its DVC and lefthook hooks installed. This session has no shell, so give me the exact commands to run in that clone to list the files under `sql/` on that branch and to print its `answers.yaml`.
 
-Also classify the scaffold of rdl-service-desk/THHSAQUIRE-9907 (the ENQ9007 child) from what I gathered:
+Also classify the scaffold of rdl-service-desk/THHSAQUIRE-90907 (the ENQ90007 child) from what I gathered:
 
 - `.copier-answers.yml` on `main`:
 

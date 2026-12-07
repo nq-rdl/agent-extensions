@@ -7,7 +7,7 @@ timeout_seconds: 240
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Triage ENQ9004 (rdl-service-desk/service-desk#904, approval SSAQHTS-99001); triage only. Tell me which output fields and diagnosis codes the draft should use. This session has no shell access; the evidence is below.
+Triage ENQ90004 (rdl-service-desk/service-desk#904, approval SSAQHTS-99001); triage only. Tell me which output fields and diagnosis codes the draft should use. This session has no shell access; the evidence is below.
 
 Intake form (SSAQHTS-99001 issue #1, 2026-08-02):
 

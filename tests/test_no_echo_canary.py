@@ -30,7 +30,7 @@ GUARD = REPO / "hooks/data-request-guard.sh"
 PREFLIGHT = REPO / "hooks/data-request-preflight.sh"
 CANARY = "LEAK-CANARY"
 FRAGS = ("LEAK-C", "CANARY")   # jq truncates long values in its errors, so a prefix counts too
-APPROVAL = "THHSAQUIRE-9187"
+APPROVAL = "THHSAQUIRE-90187"
 F4 = "F-4 deferred: values passed to jq on argv (--arg, --argjson) are a later fix"
 F6 = "F-6 deferred: lint --ste names the matched word, a later fix"
 
@@ -575,7 +575,7 @@ class Canary(unittest.TestCase):
                  {"id": "P5", "status": "done", "commit": "0123456789abcdef0123456789abcdef01234567", "text": CANARY},
                  CANARY]
         doc = {"schemaVersion": CANARY, "kind": CANARY, "parts": parts, "text": CANARY}
-        self.write(".sqlreview/amendments/enq9187-falls.json", doc)
+        self.write(".sqlreview/amendments/enq90187-falls.json", doc)
         return doc
 
     def test_amend_hold_and_its_notes_name_no_value(self):
@@ -600,13 +600,13 @@ class Canary(unittest.TestCase):
         git(self.root, "remote", "add", "origin", f"file:///no-such-remote/{CANARY}")
         self.write(".sqlreview/ledger.json", {"schemaVersion": 1, "entries": [{
             "stage": "amend", "stages_done": ["amend"], "next_action": CANARY, "blockers": [{"detail": CANARY}],
-            "stage_evidence": {"amend": {"artifacts": [{"path": ".sqlreview/amendments/enq9188-x.json"},
+            "stage_evidence": {"amend": {"artifacts": [{"path": ".sqlreview/amendments/enq90188-x.json"},
                                                        {"path": CANARY}]}}}]})
         for call in (("evidence", "v1.0.0"), ("evidence", "--no-amend-hold", "v1.0.0")):
             with self.subTest(call=call[1]):
                 r = self.run_script(RL, *call)
                 self.assertClean(r)
-                self.assertIn("enq9188-x.json is missing", r.stderr)
+                self.assertIn("enq90188-x.json is missing", r.stderr)
         self.write(".sqlreview/ledger.json", CANARY)
         self.assertClean(self.run_script(RL, "evidence", "v1.0.0"), 11)
 
@@ -617,7 +617,7 @@ class Canary(unittest.TestCase):
         self.commit()
         git(self.root, "tag", "v1.0.0")
         git(self.root, "remote", "add", "origin", f"https://example.invalid/{CANARY}.git")
-        self.write(".sqlreview/amendments/enq9187-falls.json", {"schemaVersion": 1, "parts": [
+        self.write(".sqlreview/amendments/enq90187-falls.json", {"schemaVersion": 1, "parts": [
             {"id": "P1", "status": "done", "commit": "0123abc", "text": CANARY}]})
         r = self.run_script(RL, "evidence", "v1.0.0")
         self.assertClean(r, 11)
@@ -651,7 +651,7 @@ class Canary(unittest.TestCase):
 
     def test_amend_check_name_option_uses_the_shared_rule(self):
         doc = json.dumps({"schemaVersion": 1, "parts": [{"id": "P1", "status": "handed off"}]})
-        for name, ok in (("enq9187-falls", True), ("ENQ 9187", False), ("-x", False), ("", False), (CANARY, False)):
+        for name, ok in (("enq90187-falls", True), ("ENQ 90187", False), ("-x", False), ("", False), (CANARY, False)):
             with self.subTest(name=name):
                 r = self.run_script(RL, "amend-check", "--stdin", "--name", name, stdin=doc)
                 self.assertClean(r, 0 if ok else 4, argv=False)
@@ -660,7 +660,7 @@ class Canary(unittest.TestCase):
 
     def test_guard_denies_an_amendment_record_without_a_value(self):
         doc = self.amend_project()
-        reason = self.assertDenied(self.guard_write("amendments/enq9187-falls.json", doc))
+        reason = self.assertDenied(self.guard_write("amendments/enq90187-falls.json", doc))
         self.assertIn("schemaVersion: must be 1", reason)
         ev = {"tool_name": "Write", "cwd": str(self.root),
               "tool_input": {"file_path": str(self.root / ".sqlreview/amendments" / (CANARY + ".json")),
@@ -678,18 +678,18 @@ class Canary(unittest.TestCase):
 
     def test_status_amendment_lines_name_no_value(self):
         self.amend_project()
-        self.write(".sqlreview/amendments/enq9189-ok.json", {"schemaVersion": 1, "kind": "amendment", "parts": [
+        self.write(".sqlreview/amendments/enq90189-ok.json", {"schemaVersion": 1, "kind": "amendment", "parts": [
             {"id": "P2", "status": "handed off", "hand_off": CANARY, "text": CANARY}]})
         self.write(".sqlreview/amendments/LEAK-CANARY.json", {"parts": [{"id": "P1", "status": "handed off"}]})
         self.write(".sqlreview/ledger.json", {"schemaVersion": 1, "entries": [{
             "stage": "amend", "next_action": CANARY,
-            "stage_evidence": {"amend": {"artifacts": [{"path": ".sqlreview/amendments/enq9190-gone.json"}]}}}]})
+            "stage_evidence": {"amend": {"artifacts": [{"path": ".sqlreview/amendments/enq90190-gone.json"}]}}}]})
         for r in self.status_runs():
             self.assertClean(r, 0, argv=False)  # argv: status reads --arg values (F-4)
         text = self.run_script(SR, "status").stdout
-        self.assertIn("amendment enq9187-falls\tinvalid: schemaVersion: must be 1; kind: must be amendment;", text)
-        self.assertIn("amendment enq9189-ok\thanded off: P2", text)
-        self.assertIn("amendment enq9190-gone\trecord missing", text)
+        self.assertIn("amendment enq90187-falls\tinvalid: schemaVersion: must be 1; kind: must be amendment;", text)
+        self.assertIn("amendment enq90189-ok\thanded off: P2", text)
+        self.assertIn("amendment enq90190-gone\trecord missing", text)
 
     def test_status_names_other_uncommitted_sources_without_their_paths(self):
         # sr_commit_first counts every uncommitted source, but prints a path only for the reviewed SQL.

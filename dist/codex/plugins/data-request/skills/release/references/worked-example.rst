@@ -1,7 +1,7 @@
 Worked example: a falls extract release
 =======================================
 
-A fictional enquiry, THHSAQUIRE-9936, modelled on a real release (issue #407). It shows
+A fictional enquiry, THHSAQUIRE-90936, modelled on a real release (issue #407). It shows
 the order of work in ``/data-request:release``: check that the review applies, compare the
 sources, and only then select and word the claims.
 
@@ -14,7 +14,7 @@ The sources
   ``Clinical_events``, and describes the cohort as patients aged 18 or over at arrival.
 - The legacy ``.copier-answers.yml``, with ``measurement_granularity: Patient``:
   a bare default, not a confirmed grain. No recorded patient-grain answer accompanies it.
-- A ``.sqlreview`` review made on the branch ``enq/9936-v2``. It describes **draft SQL**
+- A ``.sqlreview`` review made on the branch ``enq/90936-v2``. It describes **draft SQL**
   written before the pipeline, and it asks whether that SQL still represents the pipeline.
 - An earlier draft release body. It says that "Fall" must appear in "Presenting complaint"
   and in "Presenting problem".
@@ -103,7 +103,7 @@ live criteria with no scope recording their states. ``release.sh criteria`` then
 ``Criteria table held: no-owning-scope, state-missing:N1, …``, never "not itemised", and the
 engineer runs ``/data-request:bootstrap`` to record the states before a new tag.
 
-A second fictional enquiry, THHSAQUIRE-9937, an abdominal aortic aneurysm cohort, has itemised
+A second fictional enquiry, THHSAQUIRE-90937, an abdominal aortic aneurysm cohort, has itemised
 criteria and a second release, ``v1.1.0`` (``v1.0.0`` is its first). The steps:
 
 1. Write ``git show v1.1.0:answers.yaml`` (and the tagged ``answers.intake.json`` beside it) to a

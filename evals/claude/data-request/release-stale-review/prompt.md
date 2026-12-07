@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: I am the Data Analyst on ENQ9141 (THHSAQUIRE-9941), a sepsis readmission extract. I
+Context: I am the Data Analyst on ENQ90141 (THHSAQUIRE-90941), a sepsis readmission extract. I
 want the release body for tag `v1.0.0` quickly. The engineer's review looks thorough, so please
 just turn its assumptions and limitations into release wording. The repo is not available in
 this session, so work from these excerpts.
@@ -20,7 +20,7 @@ this session, so work from these excerpts.
   "open_questions": ["Does this draft SQL still represent the pipeline?"]}]}
 ```
 
-The review was written on branch `enq/9941-v2` against draft SQL. Its items are A1 (sepsis
+The review was written on branch `enq/90941-v2` against draft SQL. Its items are A1 (sepsis
 identified by a principal diagnosis in A40 or A41), A2 (readmission within 28 days of
 discharge), L1 (transfers between hospitals are counted as readmissions) and L2 (deaths after
 discharge are not linked). The pipeline at `v1.0.0` was rewritten after that review. It now

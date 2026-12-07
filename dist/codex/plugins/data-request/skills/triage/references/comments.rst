@@ -12,7 +12,7 @@ Number the queue, one line per request, highest first:
 
 .. code-block:: text
 
-   1. service-desk#901 ENQ9001 (THHSAQUIRE-9901) – Urgent label, 54 calendar days.
+   1. service-desk#901 ENQ90001 (THHSAQUIRE-90901) – Urgent label, 54 calendar days.
       Blocked: scaffold. Next: review PR 12 – owner.
 
 Give the verified priority and its source, the age and how it was counted, the
@@ -36,12 +36,12 @@ Do not turn this assessment example into a completion claim:
 
 .. code-block:: text
 
-   Triage – ENQ9003 (THHSAQUIRE-9903)
+   Triage – ENQ90003 (THHSAQUIRE-90903)
 
    Status: Assessment only; no work executed in this run.
    Blocked (cannot proceed): clarification / requester-defined measure — dependent portion only;
    question, missing evidence and owner. Omit this line when nothing is blocked.
-   Repository: rdl-service-desk/THHSAQUIRE-9903 (approval as written: THHSAQUIRE9903).
+   Repository: rdl-service-desk/THHSAQUIRE-90903 (approval as written: THHSAQUIRE90903).
    Confirmed: population, window and outputs, each with its source.
    Engineer decisions: choice, actual login/date, rationale, SQL location and evidence.
    Agent-applied technical defaults: choice, rationale, evidence; engineer review, not human-confirmed.

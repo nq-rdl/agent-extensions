@@ -32,8 +32,8 @@ class EnquiryBranchNaming(unittest.TestCase):
                 text = branches(root)
                 self.assertIn("new request branch", text)
                 self.assertIn("``enq/<enquiry number>``", text)
-                self.assertIn("``ENQ9003``", text)
-                self.assertIn("``enq/9003``", text)
+                self.assertIn("``ENQ90003``", text)
+                self.assertIn("``enq/90003``", text)
                 self.assertIn("not the service-desk issue number", text)
                 self.assertIn("``#903``", text)
 
@@ -42,7 +42,7 @@ class EnquiryBranchNaming(unittest.TestCase):
             with self.subTest(target=target):
                 text = branches(root)
                 self.assertIn("later version", text)
-                self.assertIn("``enq/9003-v2``", text)
+                self.assertIn("``enq/90003-v2``", text)
 
     def test_existing_branches_are_preserved_with_owner_agreement(self):
         for target, root in REFERENCES.items():
@@ -67,7 +67,7 @@ class EnquiryBranchNaming(unittest.TestCase):
                 text = (root / "ledger.rst").read_text()
                 example = text.split(".. code-block:: yaml\n", 1)[1].split("\nRules\n", 1)[0]
                 entry = yaml.safe_load(example)
-                self.assertEqual(entry["enquiry"], "ENQ9003")
+                self.assertEqual(entry["enquiry"], "ENQ90003")
                 self.assertEqual(entry["ticket"], "rdl-service-desk/service-desk#903")
                 self.assertEqual(entry["branch"], "enq/" + entry["enquiry"].removeprefix("ENQ"))
                 self.assertNotEqual(entry["branch"].split("/")[1], entry["ticket"].split("#")[1])

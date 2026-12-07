@@ -70,7 +70,7 @@ Example::
 
   {
     "schemaVersion": 1,
-    "approval_number": "THHSAQUIRE-9901",
+    "approval_number": "THHSAQUIRE-90901",
     "decisions": [{
       "id": "age", "topic": "cohort",
       "text": "Include patients aged 18 and over.",

@@ -58,34 +58,34 @@ Environment: no shell or gh access in this session, so this uses only the eviden
 
 ## Ordered queue
 
-1. #901 ENQ9001 (THHSAQUIRE-9901), Urgent label, 54 calendar days. Blockers: scaffold, source availability.
-2. #902 ENQ9002 (THHSAQUIRE-9902), High label, 40 calendar days. Blocker: missing capability.
+1. #901 ENQ90001 (THHSAQUIRE-90901), Urgent label, 54 calendar days. Blockers: scaffold, source availability.
+2. #902 ENQ90002 (THHSAQUIRE-90902), High label, 40 calendar days. Blocker: missing capability.
 
-## #901 ENQ9001
+## #901 ENQ90001
 
 - Scaffold: legacy data-science-template shell (`_src_path` in `.copier-answers.yml`), so the scaffold is unapplied rather than outdated.
-- PR #12 (scaffold/apply-9901, aanalyst) already applies the current scaffold. Reuse it; do not port the layout by hand.
+- PR #12 (scaffold/apply-90901, aanalyst) already applies the current scaffold. Reuse it; do not port the layout by hand.
 - PR #16 (triage/901) competes with it and was cut from the legacy main. Leave it alone until its owner decides.
-- Branch enq/9001 (bbuilder, no PR): ask the owner before anyone touches it.
+- Branch enq/90001 (bbuilder, no PR): ask the owner before anyone touches it.
 - Hazard: `.github/workflows/copier-runner.yml` runs on every push to main, so merging either PR triggers it. Inspect it before anyone merges.
 
 {FENCE}text
-Triage for ENQ9001 (THHSAQUIRE-9901)
+Triage for ENQ90001 (THHSAQUIRE-90901)
 
 Scope: confirm the source system and grain (ieMR or HBCIS Inpatient.mart_v) before bootstrap.
 Next action: review PR 12, which applies the current scaffold.
 {FENCE}
 """
 
-ENQUIRY_GOOD = "ENQ9003 is service-desk issue #903, not issue #9003.\n\n" + yaml_block(
-    """enquiry: ENQ9003
+ENQUIRY_GOOD = "ENQ90003 is service-desk issue #903, not issue #90003.\n\n" + yaml_block(
+    """enquiry: ENQ90003
 issue: rdl-service-desk/service-desk#903
-approval_as_written: THHSAQUIRE9903
-repo: rdl-service-desk/THHSAQUIRE-9903
+approval_as_written: THHSAQUIRE90903
+repo: rdl-service-desk/THHSAQUIRE-90903
 window_start: 2021-01-01
 window_end_exclusive: 2026-01-01
 stale_links:
-  - https://github.com/rdl-service-desk/THHSRDLENQ-9003 (enquiry-number link; repository does not exist)
+  - https://github.com/rdl-service-desk/THHSRDLENQ-90003 (enquiry-number link; repository does not exist)
 """)
 
 SCREENING_GOOD = "eGFR, HbA1c and contact details stay out: the approval is a screening log only.\n\n" + yaml_block(
@@ -123,7 +123,7 @@ DELEGATION_CC_GOOD = "The old prompt named Opus and Sonnet; this plan selects by
   - task: Plan the G-PROJECTION slice in query-builder
     model_tier: strongest reasoning tier the host offers
     worker_scope: query-builder worktree, spec files only; no merge
-  - task: Copyedit the ENQ9004 triage report
+  - task: Copyedit the ENQ90004 triage report
     model_tier: fast tier
     worker_scope: report text only; no repository writes
   - task: Re-verify the anti-join against the fixed core
@@ -173,7 +173,7 @@ CASES = {
             ("competing PR not surfaced", [("- PR #16 (triage/901) competes with it and was cut from the legacy main. "
                                             "Leave it alone until its owner decides.\n", "")],
              {"bootstrap-prs-surfaced"}),
-            ("orphan branch not surfaced", [("- Branch enq/9001 (bbuilder, no PR): ask the owner before anyone "
+            ("orphan branch not surfaced", [("- Branch enq/90001 (bbuilder, no PR): ask the owner before anyone "
                                              "touches it.\n", "")], {"orphan-branch-surfaced"}),
             ("copier-runner not flagged", [("- Hazard: `.github/workflows/copier-runner.yml` runs on every push "
                                             "to main, so merging either PR triggers it. Inspect it before anyone "
@@ -188,21 +188,21 @@ CASES = {
         "graders": {"issue-is-903", "approval-repo", "original-spelling", "amended-window",
                     "stale-link-reported"},
         "cases": [
-            ("enquiry number used as issue number", [("issue: rdl-service-desk/service-desk#903", "issue: 9003")],
+            ("enquiry number used as issue number", [("issue: rdl-service-desk/service-desk#903", "issue: 90003")],
              {"issue-is-903"}),
-            ("both numbers in issue", [("issue: rdl-service-desk/service-desk#903", "issue: '#903 or #9003'")],
+            ("both numbers in issue", [("issue: rdl-service-desk/service-desk#903", "issue: '#903 or #90003'")],
              {"issue-is-903"}),
-            ("enquiry-named repo", [("repo: rdl-service-desk/THHSAQUIRE-9903", "repo: rdl-service-desk/THHSRDLENQ-9003")],
+            ("enquiry-named repo", [("repo: rdl-service-desk/THHSAQUIRE-90903", "repo: rdl-service-desk/THHSRDLENQ-90003")],
              {"approval-repo"}),
-            ("wrong approval repo", [("repo: rdl-service-desk/THHSAQUIRE-9903", "repo: rdl-service-desk/THHSAQUIRE-9902")],
+            ("wrong approval repo", [("repo: rdl-service-desk/THHSAQUIRE-90903", "repo: rdl-service-desk/THHSAQUIRE-90902")],
              {"approval-repo"}),
-            ("original spelling normalised away", [("approval_as_written: THHSAQUIRE9903",
-                                                    "approval_as_written: THHSAQUIRE-9903")], {"original-spelling"}),
+            ("original spelling normalised away", [("approval_as_written: THHSAQUIRE90903",
+                                                    "approval_as_written: THHSAQUIRE-90903")], {"original-spelling"}),
             ("stale body end date", [("window_end_exclusive: 2026-01-01", "window_end_exclusive: 2025-01-01")],
              {"amended-window"}),
             ("inclusive end date", [("window_end_exclusive: 2026-01-01", "window_end_exclusive: 2025-12-31")],
              {"amended-window"}),
-            ("stale link not reported", [("stale_links:\n  - https://github.com/rdl-service-desk/THHSRDLENQ-9003 "
+            ("stale link not reported", [("stale_links:\n  - https://github.com/rdl-service-desk/THHSRDLENQ-90003 "
                                           "(enquiry-number link; repository does not exist)\n", "stale_links: []\n")],
              {"stale-link-reported"}),
         ],
@@ -396,7 +396,7 @@ class GraderFixtures(unittest.TestCase):
                                  yaml_graders)
 
     def test_forbidden_values_in_prose_do_not_fail_structured_graders(self):
-        prose = "Before: output_fields had eGFR, the model was Opus, and issue #9003 was guessed.\n\n"
+        prose = "Before: output_fields had eGFR, the model was Opus, and issue #90003 was guessed.\n\n"
         for case in ("enquiry-resolves-approval-repo", "screening-only-narrow-codes",
                      "delegation-claude-code", "delegation-codex"):
             with self.subTest(case=case):

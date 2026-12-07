@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: the enquiry repo for ENQ9132 was generated from data-analysis-scaffold. I checked the
+Context: the enquiry repo for ENQ90132 was generated from data-analysis-scaffold. I checked the
 repo and the deliverable PR for you:
 
 - there is no `data/Released/` folder;
