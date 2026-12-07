@@ -356,6 +356,7 @@ SQLREVIEW_INPUTS = {
     "snapshot": [[SLUG, D]],
     "move": [["sql/v1/q.sql", D]],
     "criteria": [[D]],
+    "public-check": [[D]],
 }
 RELEASE_INPUTS = {"check": [[D]], "render": [[D]], "amend-check": [[D], ["--name", "r", D]],
                   "outputs": [["--runbook", D, "--dictionary", "r.md", "--uat", "r.md"],

@@ -88,10 +88,15 @@ Before filing or commenting
 
 1. Write the draft to a local file. Read its title, body, every URL and every file reference
    against **Public by default** above, as a person would read it cold.
-2. Remove or generalise each hit. A hit in a quoted snippet, a stack trace, a link
-   text or a code comment counts. Do not rely on a match tool to be complete.
-3. Show the draft to the human and ask Confirm, Reword or Reject. File it only after Confirm.
-4. Search the library's open and closed issues for the reusable need by its wording, not by an
+2. Run ``bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/sqlreview.sh" public-check <draft>`` in the
+   request project. It flags the generic forms above. It also flags the project's own private
+   references: the request answers, the git remote and each recorded confirmer. It reports each hit
+   by line, class and source name, and never prints the value. Run it again after each edit.
+3. Remove or generalise each hit. A hit in a quoted snippet, a stack trace, a link
+   text or a code comment counts. Do not rely on a match tool to be complete: a clean result
+   does not show that a study name, a code list or a small count is absent.
+4. Show the draft to the human and ask Confirm, Reword or Reject. File it only after Confirm.
+5. Search the library's open and closed issues for the reusable need by its wording, not by an
    identifier, before you create anything; a match is an existing unit to reuse or link, not
    proof that this occurrence was already filed. Put a random per-occurrence line in the draft
    (``occurrence <8 hex digits>``), keep the token in the private record, and never derive it

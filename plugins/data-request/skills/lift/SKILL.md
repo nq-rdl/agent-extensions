@@ -127,6 +127,7 @@ Library issues and comments are public text: follow **Public by default** in the
 block. Leave the enquiry and approval numbers, request-repository links, request file
 references and ledger ids out of the title and body; file an anonymous reproduction and keep
 the exact pipeline revision, ledger id and confirmations in the private ledger and hand-off.
+Before you show the draft, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/sqlreview.sh" public-check <draft>` in the request project and clear every hit.
 Use a structured GitHub tool or `gh issue create --repo <owner> --body-file <file>`.
 After success record the returned URL and `filed` in the private record; after an uncertain
 response, search for the issue by its private per-occurrence token before retrying. Keep confirmed evidence intact across retries.
