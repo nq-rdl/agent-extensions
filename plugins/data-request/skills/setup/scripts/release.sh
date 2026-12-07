@@ -1337,7 +1337,13 @@ def lockentries: split("\n") | reduce (.[], "") as $l ({cur: null, out: []};
   elif ($l | test("^  name: ")) then .cur.name = ($l | sub("^  name: "; "") | sub("[[:space:]]+$"; ""))
   elif ($l | test("^  url: ")) and .cur.url == null then .cur.url = ($l | sub("^  url: "; "") | sub("[[:space:]]+$"; ""))
   else . end) | .out | map(select(. != null and (.url // "" | startswith("git+")) and .name != null));
-def locked($name): [$lock | lockentries[] | select(.name | norm == $name) | .url | urlparts] | unique;
+# A repository as host plus path, so that scheme, user, case, a trailing slash and a trailing .git do not count.
+def repokey: if . == null then null
+  else ascii_downcase | sub("^git\\+"; "") | sub("^[a-z][a-z0-9+.-]*://"; "") | sub("^[^/@]*@"; "")
+       | sub(":[0-9]+/"; "/") | sub(":"; "/") | sub("/+$"; "") | sub("\\.git$"; "") | sub("/+$"; "") end;
+def subkey: if . == null then null else gsub("^/+|/+$"; "") | if . == "" then null else . end end;
+def locked($name): [$lock | lockentries[] | select(.name | norm == $name) | .url | urlparts]
+  | unique_by([.rev, .commit, (.url | repokey), (.subdirectory | subkey)]);
 # Every extract task of a manifest: the extract key of a pixi tasks table, or the cmd of a tasks.extract table, as a
 # string, from the default, feature and tasks.extract tables. A task in any other form (an array, a cmd that is not a
 # string) sets bad and adds no command.
@@ -1350,14 +1356,19 @@ def task: split("\n") | reduce .[] as $l ({h: "", cmds: [], bad: false};
   then ([$l | capture("^[[:space:]]*cmd[[:space:]]*= ?\"(?<c>[^\"]*)\"")][0].c) as $c
        | if $c == null then .bad = true else .cmds += [$c] end
   else . end);
-def pinlist($k): [$pins[] | .[$k] // empty | split(" | ")[] | pinparts] | unique;
+# The task runs the packaged module only when its command starts with one of the real invocations.
+def runsmodule: test("^\\s*(python3?\\s+-m\\s+rdl_extract|rdl-extract|rdl_extract)(\\s|$)");
+def pinlist($k): [$pins[] | .[$k] // empty | split(" | ")[] | pinparts]
+  | unique_by([.rev, (.git | repokey), (.subdirectory | subkey)]);
 # One version for a package from its answer, manifest pin(s) and lock entry: the value they agree on.
 def agree($ref; $p; $l): ([$ref] + [$p[].rev] + [$l[].rev] | map(select(. != null)) | unique) as $v
-  | (($v | length) > 1 or ($p | length) > 1 or ($l | length) > 1) as $d
-  | {values: $v, disagree: $d, value: (if ($d | not) and ($v | length) == 1 then $v[0] else null end)};
+  | ([$p[].git, $l[].url] | map(select(. != null) | repokey) | unique | length > 1) as $rd
+  | ([$p[].subdirectory, $l[].subdirectory] | map(select(. != null) | subkey | select(. != null)) | unique | length > 1) as $sd
+  | (($v | length) > 1 or ($p | length) > 1 or ($l | length) > 1 or $rd or $sd) as $d
+  | {values: $v, disagree: $d, srcdiff: ($rd or $sd), value: (if ($d | not) and ($v | length) == 1 then $v[0] else null end)};
 # The differing sources, for a disagreement that a single revision does not explain.
 def sources($p; $l): ([$p[] | "manifest pin \(.git // "?")\(if .subdirectory then " (" + .subdirectory + ")" else "" end)"]
-  + [$l[] | "lock entry \(.url // "?")#\(.commit // "?")"]) | join(", ");
+  + [$l[] | "lock entry \(.url // "?")\(if .subdirectory then " (" + .subdirectory + ")" else "" end)#\(.commit // "?")"]) | join(", ");
 def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
   elif $a.value == null then "the \($what) version is missing"
   else "the \($what) is pinned at a commit, not a release tag: read its source at that commit" end;
@@ -1393,7 +1404,7 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
      else empty end),
     (if $task == null and ($taskbad | not) and ($multi | not) then "extract_task" else empty end)]) as $missing
 | ($layout == "legacy" and ($tv | tagv) != null and ge($tv; "v0.5.2")) as $legacy_mismatch
-| ($layout == "packaged" and $task != null and ($task | test("rdl_extract") | not)) as $wrongtask
+| ($layout == "packaged" and $task != null and ($task | runsmodule | not)) as $wrongtask
 | ($layout == "packaged" and $rv != null and ($tv | tagv) != null and $rv != $tv and $cj != null
    and (($cj.supported_runtimes // []) | index($rv)) == null) as $notlisted
 | (if $layout != "packaged" then null
@@ -1407,10 +1418,10 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
     ($pins | to_entries[] | select(.value.unparsed == true)
       | "\(.key) names rdl-extract or query-builder in a form this check cannot read"),
     (if $ra.disagree then "the runtime pins disagree: \($ra.values | join(", ")) (runtime_ref, manifest pin, pixi.lock)"
-        + (if ($ra.values | length) <= 1 then ": the sources differ: \(sources($rp; $rl))" else "" end)
+        + (if ($ra.values | length) <= 1 or $ra.srcdiff then ": the sources differ: \(sources($rp; $rl))" else "" end)
      else empty end),
     (if $fa.disagree then "the framework pins disagree: \($fa.values | join(", ")) (framework_ref, manifest pin, pixi.lock)"
-        + (if ($fa.values | length) <= 1 then ": the sources differ: \(sources($fp; $fl))" else "" end)
+        + (if ($fa.values | length) <= 1 or $fa.srcdiff then ": the sources differ: \(sources($fp; $fl))" else "" end)
      else empty end),
     (if $taskbad then "the extract task is in a form this check cannot read" else empty end),
     (if $layout == "legacy" and $tv != null and ($tv | tagv) == null
@@ -1460,7 +1471,7 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
    runtime: {ref: $a.runtime_ref, pin: ($rp[0] // null), lock: ($rl[0] // null), version: $rv},
    framework: {ref: $a.framework_ref, pin: ($fp[0] // null), lock: ($fl[0] // null), version: $fv},
    execution: (if $layout == "packaged" then
-                 {task: $task, implementation: (if ($task // "" | test("rdl_extract")) then "rdl_extract" else null end),
+                 {task: $task, implementation: (if ($task // "" | runsmodule) then "rdl_extract" else null end),
                   command: (if $task == null then null else "pixi run extract -- <runner arguments>" end),
                   framework_command: (if $task == null then null
                                       else "pixi run --environment framework extract -- <runner arguments>" end),

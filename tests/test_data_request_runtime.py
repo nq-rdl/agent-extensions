@@ -284,6 +284,75 @@ class Packaged(Base):
         self.assertTrue(any("runtime pins disagree" in p for p in out["problems"]), out["problems"])
         self.assertIsNone(out["runtime"]["version"])
 
+    def assertSourcesDisagree(self, files, word):
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertEqual(out["status"], "incomplete")
+        self.assertTrue(any("pins disagree" in p and "the sources differ" in p and word in p
+                            for p in out["problems"]), out["problems"])
+        self.assertIsNone(out[word]["version"])
+        states = self.states(out)
+        # A framework disagreement withholds only the guarantees that need a framework version.
+        needing = GUARANTEES if word == "runtime" else GUARANTEES[1:4]
+        self.assertEqual({states[name] for name in needing}, {"unknown"})
+
+    def test_a_lock_entry_from_another_repository_disagrees_at_the_same_rev(self):
+        files = packaged_files()
+        files["pixi.lock"] = lock_v6().replace(f"git+{SCAFFOLD}?", "git+https://github.com/example-org/other.git?")
+        self.assertSourcesDisagree(files, "runtime")
+
+    def test_a_lock_entry_with_another_subdirectory_disagrees_at_the_same_rev(self):
+        files = packaged_files()
+        files["pixi.lock"] = lock_v6().replace("packages%2Frdl-extract", "packages%2Fother")
+        self.assertSourcesDisagree(files, "runtime")
+
+    def test_a_manifest_pin_with_another_subdirectory_disagrees_at_the_same_rev(self):
+        files = packaged_files()
+        files["pyproject.toml"] = packaged_pyproject().replace('subdirectory = "packages/rdl-extract"',
+                                                               'subdirectory = "packages/other"')
+        self.assertSourcesDisagree(files, "runtime")
+
+    def test_a_framework_lock_entry_from_another_repository_disagrees(self):
+        files = packaged_files()
+        files["pixi.lock"] = lock_v6().replace(f"git+{QB}?", "git+https://github.com/example-org/other.git?")
+        self.assertSourcesDisagree(files, "framework")
+
+    def test_a_dot_git_suffix_or_case_difference_alone_still_agrees(self):
+        files = packaged_files()
+        files["pixi.lock"] = lock_v6().replace(f"git+{SCAFFOLD}?", "git+https://GitHub.com/example-org/scaffold/?")
+        files["pyproject.toml"] = packaged_pyproject().replace(f'git = "{QB}"', f'git = "{QB[:-4]}"')
+        out, _ = self.report(self.child(files))
+        self.assertEqual(out["status"], "complete")
+        self.assertEqual(out["runtime"]["version"], "v0.5.11")
+        self.assertEqual(out["framework"]["version"], "v0.10.0")
+        self.assertEqual(set(self.states(out).values()), {"yes"})
+
+    def test_a_missing_subdirectory_on_both_sides_is_equal(self):
+        files = packaged_files()
+        files["pixi.lock"] = lock_v6().replace("subdirectory=packages%2Frdl-extract&", "")
+        files["pyproject.toml"] = packaged_pyproject().replace(', subdirectory = "packages/rdl-extract"', "")
+        out, _ = self.report(self.child(files))
+        self.assertEqual(out["status"], "complete")
+
+    def test_a_task_that_only_mentions_the_module_is_the_wrong_task(self):
+        for cmd in ("python scripts/other.py --label rdl_extract", "python -m rdl_extract_other",
+                    "echo rdl_extract", "python -m other rdl_extract"):
+            files = packaged_files()
+            files["pyproject.toml"] = files["pyproject.toml"].replace('cmd = "python -m rdl_extract"', f'cmd = "{cmd}"')
+            with self.subTest(cmd=cmd):
+                out, _ = self.report(self.child(files), rc=10)
+                self.assertTrue(any("not the rdl_extract module" in p for p in out["problems"]), out["problems"])
+                self.assertAllUnknown(out, "extract task")
+
+    def test_each_real_rdl_extract_invocation_is_accepted(self):
+        for cmd in ("python -m rdl_extract", "python3 -m rdl_extract --help", "  python  -m   rdl_extract",
+                    "rdl-extract run", "rdl_extract"):
+            files = packaged_files()
+            files["pyproject.toml"] = files["pyproject.toml"].replace('cmd = "python -m rdl_extract"', f'cmd = "{cmd}"')
+            with self.subTest(cmd=cmd):
+                out, _ = self.report(self.child(files))
+                self.assertEqual(out["status"], "complete")
+                self.assertEqual(out["execution"]["implementation"], "rdl_extract")
+
     def test_reads_the_extract_task_from_a_table(self):
         files = packaged_files()
         files["pyproject.toml"] = files["pyproject.toml"].replace(
