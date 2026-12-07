@@ -30,8 +30,8 @@
 # not silently pass. JSON in/out via jq, falling back to python3 for the event; neither present → deny. Empty or
 # malformed stdin, or a parser that fails on it → deny (#626).
 # A file path or search root with a blank at its start or end (the characters JavaScript trim removes) → deny (#626).
-# A file path or search root that NFC normalization changes (the client NFC-normalizes, the guard compares bytes) → deny;
-# without python3, any code point above 127 → deny (#626).
+# A file path or search root that NFC normalization changes (the client NFC-normalizes, the guard compares bytes)
+# → deny. Without python3, any code point above 127 → deny (#626).
 # A file path or search root that starts with ~ → deny (#626). A field read that fails, a tool_name that is missing or
 # is not a string, and a Read, Write or Edit whose file_path is missing, empty or not a string → deny. Only a tool other
 # than the file tools passes without a path (#626).
@@ -339,7 +339,8 @@ BEGIN {
     for (i = 1; i <= n; i++) if (parts[i] != "" && parts[i] != ".") seg[++m] = parts[i]
     for (i = 1; i <= m; i++) {
       sg = seg[i]; gsub(/\\/, "", sg)  # .\. is .. to a glob engine that reads a backslash as an escape (#626)
-      if (seg[i] == ".." || sg == "..") { print "DENY"; exit }  # a brace can build .. from parts the text check cannot see (#626)
+      # A brace can build .. from parts the text check cannot see (#626).
+      if (seg[i] == ".." || sg == "..") { print "DENY"; exit }
       if (i == m && seg[i] ~ /^\*\*+$/) soft = 1  # a final ** reaches every depth, like **/* (#626)
       if (!names(seg[i], "00_raw")) continue
       if (i > 1) {
