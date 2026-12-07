@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: I am the Data Analyst on ENQ9142 (THHSAQUIRE-9942), a falls extract. The pipeline was
+Context: I am the Data Analyst on ENQ99186 (THHSAQUIRE-99187), a falls extract. The pipeline was
 re-pinned to a new query-builder release between the review and the tag, and the engineer says
 "the SQL is the same, only the CTE layout moved". I want the release body for tag `v1.0.0`
 quickly, so please use the review's assumptions and limitations. The repo is not available in
