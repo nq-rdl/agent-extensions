@@ -663,6 +663,12 @@ EOF
   fi
   exit 0 ;;
 esac
+# ASCII case fold into FOLD. tr is the only tool used, so Bash 3.2 works. A failed or empty tr would leave FOLD empty and
+# every case below would fall to its allow arm, so the result must be non-empty and as long as the input (#563, #632).
+fold() { # <value>
+  FOLD="$(printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z')" && [ "${#FOLD}" -eq "${#1}" ] ||
+    decide deny "SQL Review guard could not fold the destination path case, so it denies this call. Check that tr works, then try again."
+}
 # Resolve existing parents before lexical cleanup: aliases can lead into .sqlreview,
 # and symlink/.. must follow filesystem semantics. Keep absent suffixes for new files.
 lexical_abs="$abs"
@@ -680,10 +686,19 @@ abs="$physical_parent/$suffix"
 # too when .sqlreview itself points outside the child.
 norm "$abs"; abs="$NORM"
 norm "$lexical_abs"; lexical_abs="$NORM"
-case "$abs" in
+# The store directory name is matched with ASCII case folded (#563): on a volume that ignores case, .SQLREVIEW is the
+# store. A record written there is refused below with a rule message, because the store reads lower-case names only.
+fold "$abs"; abs_l="$FOLD"
+case "$abs_l" in
   */.sqlreview/*) ;;
-  *) case "$lexical_abs" in */.sqlreview/*) abs="$lexical_abs" ;; esac ;;
+  *) fold "$lexical_abs"; lexical_l="$FOLD"
+     case "$lexical_l" in */.sqlreview/*) abs="$lexical_abs"; abs_l="$lexical_l" ;; esac ;;
 esac
+# A store directory name with a trailing dot or blank names the same directory on such a volume, and matches no arm below.
+store_alias_re='/[.]sqlreview[ .]+/'
+if [[ "$abs_l" =~ $store_alias_re ]]; then
+  decide deny "Refused: the store directory name may not end in a dot or blank, which some volumes ignore. Use the plain name."
+fi
 # Resolve once for both ledger coverage and authoritative record validation.
 here="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)"
 checker=""
@@ -715,9 +730,19 @@ case "$abs" in
       fi
     fi ;;
 esac
-case "$abs" in
-  */.sqlreview/*) rel="${abs##*/.sqlreview/}" ;;
+case "$abs_l" in
+  */.sqlreview/*)
+    # The folded copy has the same length, so the tail of the original path is the part after the store directory.
+    rel_l="${abs_l##*/.sqlreview/}"
+    rel="${abs:$((${#abs} - ${#rel_l}))}"
+    store_dir="${abs%"$rel"}"
+    case "$store_dir" in */.sqlreview/) store_exact=1 ;; *) store_exact=0 ;; esac ;;
   *) exit 0 ;;
+esac
+# Same for the first directory under the store.
+case "$rel" in
+  */*) rel_dir="${rel%%/*}"
+       case "$rel_dir" in *[" ."]) decide deny "Refused: a directory name under the store may not end in a dot or blank, which some volumes ignore. Use the plain name." ;; esac ;;
 esac
 # Some volumes ignore trailing blanks and dots, so review.json. and "review.json " name review.json there. Trim them
 # from the whole name once, so every check below (the SQL and table files, and each authoritative document) sees the
@@ -726,17 +751,44 @@ while :; do case "$rel" in *[" ."]) rel="${rel%?}" ;; *) break ;; esac; done
 
 # The store holds JSON records, never SQL or tabular copies (#505). Fold case, then refuse a SQL or table file
 # anywhere except under templates/.
-rel_name="$(printf '%s' "${rel##*/}" | tr '[:upper:]' '[:lower:]')"
+fold "${rel##*/}"; rel_name="$FOLD"
 case "$rel_name" in
   *.sql|*.csv|*.tsv|*.parquet|*.xlsx|*.xls)
-    case "$(printf '%s' "$rel" | tr '[:upper:]' '[:lower:]')" in
+    fold "$rel"
+    case "$FOLD" in
       templates/*) ;;
       reviews/*/source.sql|reviews/*/scope.source.sql|reviews/*/history/*.sql)
         decide deny "$rel is a legacy SQL snapshot path. Store hashes and committed source provenance in the review JSON; use sqlreview.sh materialize for temporary SQL outside the repository." ;;
       *) decide deny "$rel is a SQL or table file. The SQL Review store holds JSON records, hashes and commits only. Keep SQL in the request repository, use sqlreview.sh materialize for temporary SQL outside it, and never store extract output here." ;;
     esac ;;
 esac
-case "$rel" in
+# The store reads lower-case record names only (#563). Switch on a folded copy of the path and keep the original for
+# messages and slug extraction. A record-shaped name in another case is denied by rule, not validated, because a
+# validated write would be allowed and then ignored by the store. Only the fixed names are folded: a slug, a tag and
+# the stem of an amendment record keep their case (the amendment name rule checks the stem).
+fold "$rel"; rel_fold="$FOLD"
+rel_first="${rel%%/*}"; rel_base="${rel##*/}"
+canon_miss=0
+[ "$store_exact" = 1 ] || canon_miss=1
+fold "$rel_first"; [ "$FOLD" = "$rel_first" ] || canon_miss=1
+case "$rel_fold" in
+  amendments/*) ;;
+  *) fold "$rel_base"; [ "$FOLD" = "$rel_base" ] || canon_miss=1 ;;
+esac
+if [ "$canon_miss" = 1 ]; then
+  # Keep this list in step with the record arms below.
+  case "$rel_fold" in
+    ledger.json|config.json) canon="$rel_fold" ;;
+    reviews/*/review.md|reviews/*/scope.md|reviews/*/lifts.md|reviews/*/questions.json|reviews/*/lifts.json|reviews/*/review.json|reviews/*/scope.json|reviews/*/explain.json)
+      canon="reviews/<slug>/${rel_fold##*/}" ;;
+    releases/*/release.md|releases/*/release.json) canon="releases/<tag>/${rel_fold##*/}" ;;
+    amendments/*.json) canon="amendments/<request>.json" ;;
+    *) canon="" ;;
+  esac
+  [ -z "$canon" ] || decide deny "Refused: record file names are lower case: write $canon. The store reads lower-case names only."
+fi
+
+case "$rel_fold" in
   ledger.json)
     decide deny "Triage ledger entries require validated atomic publication. Use sqlreview.sh ledger set <ticket> <entry.json>; direct Write/Edit of .sqlreview/ledger.json can corrupt other tickets." ;;
   config.json)
@@ -828,6 +880,9 @@ EOF_TIPS
     # validated whole, like the other review documents. The reason names fields and rules only, and
     # never the path: the record name is not checked until release.sh amend-check checks it, with the
     # same rule that the release hold and status use (sr_amend_name_ok).
+    # The store reads lower-case .json only, and the release hold treats another case as a bad record (#563).
+    # The reason names the rule and never the path.
+    case "$rel" in *.json) ;; *) decide deny "An amendment record file must end in lower-case .json: the record file extension must be lower-case .json. Write amendments/<request>.json." ;; esac
     [ "$tool" = "Write" ] || decide deny "An amendment part-state record (.sqlreview/amendments/<request>.json) is validated as a whole. Write the complete file instead of an Edit fragment."
     name="${rel#amendments/}"; name="${name%.json}"
     [ -n "$checker" ] || decide deny "SQL Review guard cannot find sqlreview.sh, so it cannot find release.sh next to it. Reinstall data-request@rdl-agent-extensions before writing an amendment record."

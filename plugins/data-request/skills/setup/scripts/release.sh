@@ -944,6 +944,8 @@ rl_amend_verify() { # <commit> <release commit>
 rl_amend_hold() { # <ref> <commit> [note]
   local ref="$1" commit="$2" mode="${3:-hold}" f rel kind id field c rows open="" stale="" unver="" bad="" missing="" vrc fc nl='
 '
+  local ncg; ncg="$(shopt -p nocaseglob)"
+  shopt -s nocaseglob  # a record named req.JSON still counts (#563)
   for f in "$SR_ROOT/$SR_DIR"/amendments/*.json; do
     [ -e "$f" ] || continue
     # A record file name prints only in the shape that the guard allows (no-echo), as status does.
@@ -951,6 +953,7 @@ rl_amend_hold() { # <ref> <commit> [note]
     rel="$SR_DIR/amendments/$SR_AMEND_NAME.json"
     sr_no_symlinks "$f" || exit 2
     rows="$(sr_amend_rows "$f")"
+    [ "$SR_AMEND_EXT_BAD" = 0 ] || bad="$bad${nl}release held: $rel: $SR_AMEND_EXT_RULE"
     while IFS="$(printf '\t')" read -r kind id field c; do
       if [ "$kind" = open ]; then open="$open $id"
       elif [ "$kind" = bad ]; then bad="$bad${nl}release held: $rel: field $field is missing or invalid"
@@ -967,6 +970,7 @@ rl_amend_hold() { # <ref> <commit> [note]
 $rows
 EOT
   done
+  eval "$ncg"
   rl_amend_ledger_missing  # sets missing: amended in the ledger, record file named but absent
   [ -n "$open$stale$unver$bad$missing" ] || return 0
   if [ "$mode" = note ]; then
@@ -1046,26 +1050,39 @@ cmd_evidence() {
 # sql_body_sha256, each header_revisions body, and the body of the SQL at the scope's own git_commit
 # when its sha256 equals the recorded one (hash-only reviews, #548: no scope.source.sql copy exists).
 # One git show per file. Exit 0 current, 1 stale, 2 operational.
+# It installs process-wide EXIT, HUP, INT and TERM traps, so call it once per run and never from a shell that has its own.
 rl_scope_current() { # <slug> <commit>
-  local slug="$1" commit="$2" doc sql full gc at="" body tmp known
+  local slug="$1" commit="$2" doc sql full gc at="" body known rc
   doc="$(git -C "$SR_ROOT" show "$commit:./$SR_DIR/reviews/$slug/scope.json" 2>/dev/null)" || return 2
   sql="$(printf '%s' "$doc" | jq -r '.sql_path // "" | strings' 2>/dev/null)" || return 2
   full="$(printf '%s' "$doc" | jq -r '.sql_sha256 // "" | strings' 2>/dev/null)" || return 2
   [ -z "$sql" ] || sr_safe_path "$sql"
-  tmp="$(mktemp -d)" || return 2
-  if [ -n "$sql" ] && git -C "$SR_ROOT" show "$commit:./$sql" > "$tmp/sql" 2>/dev/null; then at="$(sr_sha256 "$tmp/sql")"; fi
-  if [ "$at" = "$full" ]; then rm -rf "$tmp"; return 0; fi
-  if [ -z "$at" ] || [ -z "$full" ] || ! body="$(sr_body_sha256 "$tmp/sql")"; then rm -rf "$tmp"; return 1; fi
+  # The blobs come from the shared source reader (#563): a symlink or a missing file is unavailable (status 6) and
+  # reads as stale. Only an operational failure (status 2) stops. The workspace has an EXIT trap like rl_review_row.
+  sc_tmp="$(sr_source_workspace)" || return 2
+  # sc_tmp is deliberately not local: the EXIT trap runs after this function returns and reads it then.
+  trap 'rm -rf "$sc_tmp"' EXIT
+  trap 'exit 2' HUP INT TERM
+  if [ -n "$sql" ]; then
+    rc=0; sr_source_show "$commit" "$sql" "$sc_tmp/sql" 2>/dev/null || rc=$?
+    case "$rc" in 0) at="$(sr_sha256 "$sc_tmp/sql")" || return 2 ;; 6) ;; *) return 2 ;; esac
+  fi
+  [ "$at" != "$full" ] || return 0
+  if [ -z "$at" ] || [ -z "$full" ] || ! body="$(sr_body_sha256 "$sc_tmp/sql")"; then return 1; fi
   known="$(printf '%s' "$doc" | jq -r '(.sql_body_sha256, (.header_revisions // [] | .[]? | .sql_body_sha256)) | strings' 2>/dev/null)"
   gc="$(printf '%s' "$doc" | jq -r '.git_commit // "" | strings' 2>/dev/null)" || gc=""
   case "$gc" in
     ""|*[!0-9a-f]*) ;;
-    *) if git -C "$SR_ROOT" show "$gc:./$sql" > "$tmp/base" 2>/dev/null && [ "$(sr_sha256 "$tmp/base")" = "$full" ]; then
-         known="$known
-$(sr_body_sha256 "$tmp/base" || true)"
-       fi ;;
+    *) rc=0; sr_source_show "$gc" "$sql" "$sc_tmp/base" 2>/dev/null || rc=$?
+       case "$rc" in
+         0) if [ "$(sr_sha256 "$sc_tmp/base")" = "$full" ]; then
+              known="$known
+$(sr_body_sha256 "$sc_tmp/base" || true)"
+            fi ;;
+         6) ;;
+         *) return 2 ;;
+       esac ;;
   esac
-  rm -rf "$tmp"
   printf '%s\n' "$known" | grep -qx "$body"
 }
 

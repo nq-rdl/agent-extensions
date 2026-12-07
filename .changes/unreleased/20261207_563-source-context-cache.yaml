@@ -1,0 +1,3 @@
+kind: Fixed
+body: "data-request: committed-source reads now probe git for the source context once for each project root in a run (#563)"
+time: 2026-12-07T00:00:07Z

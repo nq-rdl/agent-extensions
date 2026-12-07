@@ -320,10 +320,13 @@ cmd_init() {
 _status_amendments() { # <json 0|1>
   local json="$1" arec aname akind aid af ac open findings nxt id lline lfile="$SR_ROOT/$SR_DIR/ledger.json"
   SR_AMEND_ROWS=""
+  local ncg; ncg="$(shopt -p nocaseglob)"
+  shopt -s nocaseglob  # a record named req.JSON still counts (#563)
   for arec in "$SR_ROOT/$SR_DIR"/amendments/*.json; do
     [ -e "$arec" ] || continue
     sr_amend_label "$arec"; aname="$SR_AMEND_NAME"
     open=""; findings=""
+    [ "$SR_AMEND_EXT_BAD" = 0 ] || findings="(file): $SR_AMEND_EXT_RULE"
     if sr_no_symlinks "$arec" 2>/dev/null; then
       while IFS="$SR_TAB" read -r akind aid af ac; do
         case "$akind" in
@@ -334,7 +337,7 @@ _status_amendments() { # <json 0|1>
 $(sr_amend_rows "$arec")
 EOT
     else
-      findings="(file): must not be a symbolic link"
+      findings="${findings:+$findings; }(file): must not be a symbolic link"
     fi
     for id in $open; do
       nxt="the engineer comments done: $id <commit> or the analyst comments withdrawn: $id <reason> on the deliverable PR, then /data-request:amend updates $SR_DIR/amendments/$aname.json before release"
@@ -347,6 +350,7 @@ EOT
       [ "$json" = 1 ] || printf 'amendment %s\tinvalid: %s\tnext=%s\n' "$aname" "$findings" "$nxt"
     fi
   done
+  eval "$ncg"
   # The ledger shows an amendment but its record file is missing. The filter lists each path once.
   if [ -f "$lfile" ] && [ ! -L "$lfile" ]; then
     while IFS= read -r lline; do
@@ -1803,7 +1807,7 @@ cmd_materialize() (
   # into the repository past a textual check. The file itself must not be a symlink.
   parent="$(cd "$(dirname "$output")" 2>/dev/null && pwd -P)" || sr_die 2 "output directory does not exist"
   output="${parent%/}/$(basename "$output")"
-  [ ! -L "$output" ] || sr_die 2 "symlink path refused: $output"
+  [ ! -L "$output" ] || sr_die 2 "symlink path refused (rule: no symbolic link in a path)"
   sr_no_symlinks "$output" || exit 2
   case "$output" in "$SR_SOURCE_TOP"|"$SR_SOURCE_TOP"/*) sr_die 2 "output must be outside the git tree" ;; esac
   [ ! -e "$output" ] || [ -f "$output" ] || sr_die 2 "output is not a regular file"
@@ -2771,10 +2775,10 @@ _header_decisions() ( # SQL DRAFT intended-human-confirmer parsed-notes
 )
 
 # ---------------------------------------------------------------------------------------------
-# Before move rewrites slug and sql_path, archive the current scope/review document unchanged as
+# Before move renames the directory or rewrites slug and sql_path, archive the current scope/review document unchanged as
 # history/<kind>/<revision>.json: its git_commit holds the SQL at the old path. History entries
 # are kept as they were recorded; the directory, not the slug inside, now identifies them.
-_move_archive_history() { # <new slug>
+_move_archive_history() { # <slug of the directory to archive in>
   local d="$SR_REVIEWS/$1" kind doc archive
   for kind in scope review; do
     doc="$d/$kind.json"
@@ -2859,6 +2863,8 @@ cmd_move() {
       [ ! -f "$SR_REVIEWS/$oldslug/$kind.md" ] || renders="$renders $kind"
     done
   fi
+  # Archive first (#563): a failure here leaves the directory, marker and JSON as they were.
+  _move_archive_history "$oldslug" || sr_die 2 "cannot archive the pre-move source binding; nothing was moved"
   [ "$oldslug" = "$newslug" ] || mv "$SR_REVIEWS/$oldslug" "$SR_REVIEWS/$newslug" || sr_die 2 "move failed"
   case "$bytes" in
     changed) printf 'sql-changed\n' > "$SR_REVIEWS/$newslug/rebind-required" || sr_die 2 "cannot mark stale"
@@ -2872,7 +2878,6 @@ cmd_move() {
         printf 'sqlreview: SQL bytes unchanged at the new path. Carried evidence still compares with the recorded commit. Publish a new revision at the new path.\n' >&2
       fi ;;
   esac
-  _move_archive_history "$newslug" || sr_die 2 "cannot archive the pre-move source binding; review needs repair"
   # Renders are rebuilt from the rebound JSON below; only these three fixed names in the slug directory go.
   (
     cd "$SR_REVIEWS/$newslug" || exit 2

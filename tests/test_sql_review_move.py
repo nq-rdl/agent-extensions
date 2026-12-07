@@ -107,6 +107,28 @@ class Move(unittest.TestCase):
         self.assertEqual(d.returncode, 0, d.stdout + d.stderr)
         self.assertEqual(list((self.p.root / ".sqlreview").rglob("*.sql")), [])  # #505: no SQL copies
 
+    def test_failed_archive_changes_nothing_and_a_retry_succeeds(self):
+        """#563: the pre-move binding is archived before the directory moves, so a failure leaves the review as it was."""
+        self.reviewed()
+        self.git("mv", "q.sql", "new.sql")
+        committed(self.p)
+        old = self.reviews / "q"
+        blocker = old / "history" / "scope" / "1.json"
+        blocker.mkdir(parents=True)
+        before = (old / "scope.json").read_text()
+        r = run(["move", "q.sql", "new.sql"], self.p.root)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(old.is_dir())
+        self.assertFalse((self.reviews / "new").exists())
+        self.assertFalse((old / "rebind-required").exists())
+        self.assertEqual((old / "scope.json").read_text(), before)
+        self.assertEqual(json.loads((old / "scope.json").read_text())["slug"], "q")
+        blocker.rmdir()
+        r = run(["move", "q.sql", "new.sql"], self.p.root)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.reviews / "new" / "history" / "scope" / "1.json").is_file())
+        self.assertFalse(old.exists())
+
     def test_carry_after_an_identical_move_is_still_proved_from_git(self):
         self.reviewed()
         _, moved = self.move()

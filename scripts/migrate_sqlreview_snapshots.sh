@@ -156,7 +156,11 @@ fi
 # Preserve custom ignore bytes as a prefix; append only missing exclusions.
 if [ -d "$store" ]; then
     if [ -f "$ignore" ]; then cat "$ignore" > "$scratch/ignore"; else : > "$scratch/ignore"; fi
-    for rule in '/reviews/**/source.sql' '/reviews/**/scope.source.sql' '/reviews/**/history/*.sql'; do
+    # The same rules, in the same order, as `sqlreview.sh init` writes into a new .sqlreview/.gitignore (#563).
+    # This script runs from a maintainer checkout and cannot source the skill library, so the list is repeated here.
+    # tests/test_sql_review_snapshot_migration.py compares the two.
+    for rule in '/reviews/**/source.sql' '/reviews/**/scope.source.sql' '/reviews/**/history/*.sql' \
+        '/reviews/**/*.draft.json' '*.sql' '*.csv' '*.tsv' '*.parquet' '*.xlsx' '*.xls' '!templates/**'; do
         if ! grep -F -x -q -- "$rule" "$scratch/ignore"; then
             if [ -s "$scratch/ignore" ] && [ -n "$(tail -c 1 "$scratch/ignore")" ]; then printf '\n' >> "$scratch/ignore"; fi
             printf '%s\n' "$rule" >> "$scratch/ignore"

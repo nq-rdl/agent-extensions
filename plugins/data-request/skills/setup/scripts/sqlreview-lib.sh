@@ -106,7 +106,7 @@ sr_relpath() {
   sr_no_symlinks "$abs" || return 2
   case "$abs" in
     "$SR_ROOT"/*) printf '%s\n' "${abs#"$SR_ROOT"/}" ;;
-    *) sr_die 2 "$1 is outside the project root $SR_ROOT" ;;
+    *) sr_die 2 "path is outside the project root (rule: paths stay inside the project)" ;;
   esac
 }
 
@@ -115,7 +115,7 @@ sr_relpath() {
 sr_no_symlinks() {
   local p="$1"
   while [ "$p" != / ] && [ "$p" != . ]; do
-    [ ! -L "$p" ] || { printf 'sqlreview: symlink path refused: %s\n' "$p" >&2; return 2; }
+    [ ! -L "$p" ] || { printf 'sqlreview: symlink path refused (rule: no symbolic link in a path)\n' >&2; return 2; }
     # dirname: drop trailing slashes, then the last component ("a" -> ".", "/a" -> "/").
     while :; do case "$p" in ?*/) p="${p%/}" ;; *) break ;; esac; done
     case "$p" in */*) p="${p%/*}" ;; *) p=. ;; esac
@@ -976,10 +976,18 @@ SR_AMEND_NAME_RULE='the record name must use lower-case letters, digits and hyph
 sr_amend_name_ok() { # <name>
   case "$1" in ""|-*|*[!a-z0-9-]*) return 1 ;; esac
 }
+# The extension rule (#563): the store reads lower-case .json only, so a file that ends in .json in any
+# other case is held, never ignored. The guard, the release hold and status print this fixed text.
+SR_AMEND_EXT_RULE='the record file extension must be lower-case .json'
 # The name a record file prints under: its name without .json, or "(invalid name)". Sets SR_AMEND_NAME.
+# Sets SR_AMEND_EXT_BAD to 1 when the name ends in .json in a case other than lower case, else 0.
 sr_amend_label() { # <record file path>
-  SR_AMEND_NAME="${1##*/}"; SR_AMEND_NAME="${SR_AMEND_NAME%.json}"
-  sr_amend_name_ok "$SR_AMEND_NAME" || SR_AMEND_NAME="(invalid name)"
+  SR_AMEND_NAME="${1##*/}"; SR_AMEND_EXT_BAD=0
+  case "$SR_AMEND_NAME" in
+    *.json) SR_AMEND_NAME="${SR_AMEND_NAME%.json}" ;;
+    *) SR_AMEND_EXT_BAD=1 ;;
+  esac
+  { [ "$SR_AMEND_EXT_BAD" = 0 ] && sr_amend_name_ok "$SR_AMEND_NAME"; } || SR_AMEND_NAME="(invalid name)"
 }
 # The validator rows (SR_AMEND_JQ) of one record file, or of standard input when no file is given. A
 # document that jq cannot parse is one fixed bad row, so every reader reports the same finding, and
