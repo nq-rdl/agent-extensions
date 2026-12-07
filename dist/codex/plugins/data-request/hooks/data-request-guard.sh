@@ -29,9 +29,9 @@
 # then the canonical skills/ tree; when none is found the guard DENIES — a missing guardrail must
 # not silently pass. JSON in/out via jq, falling back to python3 for the event; neither present → deny. Empty or
 # malformed stdin, or a parser that fails on it → deny (#626).
-# A file path or search root that starts with ~ → deny (#626). A field read that fails, a tool_name that is missing or is not a
-# string, and a Read, Write or Edit whose file_path is missing, empty or not a string → deny. Only a tool other than the file
-# tools passes without a path (#626).
+# A file path or search root that starts with ~ → deny (#626). A field read that fails, a tool_name that is missing or
+# is not a string, and a Read, Write or Edit whose file_path is missing, empty or not a string → deny. Only a tool other
+# than the file tools passes without a path (#626).
 set -u
 # Fail closed (#626). Claude Code stops this hook after 10 seconds. Without "onFailure": "block" on the hook entry
 # (Claude Code v2.1.295 or later), a timeout or an exit status other than 0 or 2 lets the tool call run. Three layers
@@ -118,9 +118,10 @@ command -v jq >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || {
 input="$(cat 2>/dev/null)" || input=""
 event_denied="The data-request guard could not read this tool call as a JSON object (or its JSON parser failed), so it cannot check the path and denies the call. Check that jq (1.6 or later) works, then try again."
 
-# <.dotted.path>: the string value from $input. A value that is absent or null gives an empty string and status 0. A parser
-# failure, a step through a value that is not an object, or a value that is not a string gives a non-zero status, so a
-# caller can deny. Without that status, a failed read looked like an absent field and ended in an early allow (#626).
+# <.dotted.path>: the string value from $input. A value that is absent or null gives an empty string and status 0. A
+# parser failure, a step through a value that is not an object, or a value that is not a string gives a non-zero status,
+# so a caller can deny. Without that status, a failed read looked like an absent field and ended in an early allow
+# (#626).
 field() {
   if command -v jq >/dev/null 2>&1; then
     printf '%s' "$input" | jq -r "$1 | if . == null then empty elif type == \"string\" then . else error(\"not a string\") end" 2>/dev/null
@@ -218,15 +219,14 @@ NL='
 #                                   only wildcards after **/ (as in **/*), or a final **, is denied only when a walk
 #                                   was cut short or found an entry at depth 7.
 # Any check that fails or runs out of time denies: the supervisor at the top holds the deadline and the error trap.
-# A path that starts with ~ is denied before any of this, because it cannot be resolved without the tool's own expansion (#626).
-# A governing project is any directory, from the target's lexical and physical path and from the cwd up, that
-# holds a data/00_raw entry of any type (a dangling link counts).
-# A glob is checked as text because it can reach the directory from a root above it. It is expanded (braces),
-# split into segments and matched against the name 00_raw, ignoring case and trailing blanks and dots. It is
-# denied only when a segment after a data/ or **/ boundary, or a segment with a literal character at the start,
-# could match that name. So *draw*.py and Drawing*.md pass; data/00_r[a]w/*, data/0?_raw/* and **/00_RAW/** do not.
-# A final segment of only wildcards after **/ (as in **/*), or a final ** (as in ** or src/**), reaches every depth.
-# It is held back (SOFT) for the depth-7 check below.
+# A path that starts with ~ is denied before any of this, because it cannot be resolved without the tool's own expansion
+# (#626). A governing project is any directory, from the target's lexical and physical path and from the cwd up, that
+# holds a data/00_raw entry of any type (a dangling link counts). A glob is checked as text because it can reach the
+# directory from a root above it. It is expanded (braces), split into segments and matched against the name 00_raw,
+# ignoring case and trailing blanks and dots. It is denied only when a segment after a data/ or **/ boundary, or a
+# segment with a literal character at the start, could match that name. So *draw*.py and Drawing*.md pass;
+# data/00_r[a]w/*, data/0?_raw/* and **/00_RAW/** do not. A final segment of only wildcards after **/ (as in **/*), or a
+# final ** (as in ** or src/**), reaches every depth. It is held back (SOFT) for the depth-7 check below.
 GLOB_RAW_AWK='
 function gm(p, pi, s, si,   c, ch, k, e, start, cl, neg, hit, lo, hi) {
   while (pi <= length(p)) {
@@ -422,7 +422,8 @@ walk_dir() {
     if [ -d "$target" ]; then
       if [ -e "$target/data/00_raw" ] || [ -L "$target/data/00_raw" ]; then decide deny "$above_denied"; fi
       case "$target" in */[dD][aA][tT][aA]) if [ -e "$target/00_raw" ] || [ -L "$target/00_raw" ]; then decide deny "$above_denied"; fi ;; esac
-      # A link that is itself named data (any case) acts as the data directory of its project, whatever its target is called.
+      # A link that is itself named data (any case) acts as the data directory of its project, whatever its target is
+      # called.
       case "${entry##*/}" in
         [dD][aA][tT][aA])
           for raw_name in "$target"/00_[rR][aA][wW]; do
@@ -445,9 +446,9 @@ EOF
   # walk that completed just as the clock ticked over is not denied (SECONDS has whole-second steps).
   [ "$walk_done" = true ] || decide deny "$budget_denied"
 }
-# <dir>: queues a linked directory for its own walk, unless that exact directory was already walked or queued. A directory
-# below one that was walked is not skipped, because a walk covers only 6 levels from its own start, so a link into the
-# tree can reach what that walk could not (#626). The cap of 20 walks and this list bound a loop of links.
+# <dir>: queues a linked directory for its own walk, unless that exact directory was already walked or queued. A
+# directory below one that was walked is not skipped, because a walk covers only 6 levels from its own start, so a link
+# into the tree can reach what that walk could not (#626). The cap of 20 walks and this list bound a loop of links.
 queue_dir() {
   local q
   while IFS= read -r q; do
@@ -557,16 +558,15 @@ EOF
     done <<EOF
 $raws
 EOF
-    # A root further above a project that is not on the cwd chain would pass the checks above, so look beneath
-    # the root, to a fixed depth that keeps the guard fast: 6 levels cover a project up to 4 directories below
-    # the root. A root higher than that is not searched deeper, which is the stated limit. One walk lists every
-    # data/00_raw entry of any type (a directory, a file, a link) and every symbolic link, and a link is
-    # resolved. A link that leads to a directory queues that directory for a walk of its own, to the same depth,
-    # unless that exact directory was already walked or queued, so a chain of links is followed to its end. A link into
-    # a directory below one already walked is still walked, because a walk reaches only 6 levels (#626). More than 200 links or 20
-    # walks is refused, because the guard cannot check them all quickly. The walks and the link resolution share the
-    # time budget set at the top. When it runs out the guard denies, because a hook that runs past the Claude Code
-    # timeout can let the tool call through.
+    # A root further above a project that is not on the cwd chain would pass the checks above, so look beneath the root,
+    # to a fixed depth that keeps the guard fast: 6 levels cover a project up to 4 directories below the root. A root
+    # higher than that is not searched deeper, which is the stated limit. One walk lists every data/00_raw entry of any
+    # type (a directory, a file, a link) and every symbolic link, and a link is resolved. A link that leads to a
+    # directory queues that directory for a walk of its own, to the same depth, unless that exact directory was already
+    # walked or queued, so a chain of links is followed to its end. A link into a directory below one already walked is
+    # still walked, because a walk reaches only 6 levels (#626). More than 200 links or 20 walks is refused, because the
+    # guard cannot check them all quickly. The walks and the link resolution share the time budget set at the top. When
+    # it runs out the guard denies, because a hook that runs past the Claude Code timeout can let the tool call through.
     if [ -d "$raw_physical" ]; then
       links=0; walks=0
       walk_seen="$raw_physical$NL"; walk_queue="$raw_physical$NL"
