@@ -231,6 +231,8 @@ NL='
 #                                   under it finds a data/00_raw entry of ANY type, or when that search finds a
 #                                   symbolic link whose resolved target is at, under or above a RAW_PHYS, holds
 #                                   data/00_raw, or is one.
+#   Grep or Glob root               is walked at its lexical path as well as its physical one, because the client
+#                                   resolves .. lexically (W/lnk/.. means W) (#626).
 #   Grep or Glob root               also denied when it has a .git or node_modules component, as written or after links
 #                                   are resolved, because the walk prunes those directories (#626). The walk prunes only
 #                                   a real directory of that name. A link of that name is resolved, and a link that
@@ -593,6 +595,9 @@ EOF
     if [ -d "$raw_physical" ]; then
       links=0; walks=0
       walk_seen="$raw_physical$NL"; walk_queue="$raw_physical$NL"
+      # The client resolves .. lexically, so a root such as W/lnk/.. means W, while the physical path is the parent of
+      # the link target. The root as written is walked too, so what lies below W is checked (#626).
+      if [ "$raw_lexical" != "$raw_physical" ] && [ -d "$raw_lexical" ]; then queue_dir "$raw_lexical"; fi
       while [ -n "$walk_queue" ]; do
         dir="${walk_queue%%"$NL"*}"; walk_queue="${walk_queue#*"$NL"}"
         walks=$((walks + 1))

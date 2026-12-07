@@ -677,6 +677,55 @@ class WalkLinks(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class LexicalRoots(unittest.TestCase):
+    """The client resolves .. lexically (Node path.resolve), so W/lnk/.. means W even when lnk is a link to elsewhere. The
+    walk must start at that lexical root too, not only at the physical one (#626)."""
+
+    def setUp(self):
+        self.t = Tree(self)
+        self.cwd = self.t.top / "elsewhere"
+        self.cwd.mkdir()
+
+    def layout(self, name, with_raw):
+        """top/<name>/{lnk -> ../E<name>/x}, with top/<name>/proj/data/00_raw when with_raw. Returns the root."""
+        root = self.t.top / name
+        (self.t.top / f"E{name}" / "x").mkdir(parents=True)
+        root.mkdir()
+        if with_raw:
+            (root / "proj" / "data" / "00_raw").mkdir(parents=True)
+            (root / "proj" / "data" / "00_raw" / "ids.csv").write_text("study_id\nZZTEST-007\n")
+        (root / "lnk").symlink_to(f"../E{name}/x")
+        return root
+
+    def event(self, tool, path, flt=None):
+        event = self.t.event(tool, str(path), flt)
+        event["cwd"] = str(self.cwd)
+        return event
+
+    def test_a_lexical_root_above_raw_data_is_denied_when_its_physical_path_is_not(self):
+        root = self.layout("w1", True)
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                decision, reason, _ = run_guard(self.event(tool, f"{root}/lnk/.."))
+                self.assertEqual(decision, "deny")
+                self.assertIn("data/00_raw", reason)
+
+    def test_a_wildcard_only_filter_gets_the_depth_check_at_the_lexical_root(self):
+        root = self.layout("w2", False)
+        deep = root.joinpath(*[f"d{i}" for i in range(7)])
+        deep.mkdir(parents=True)
+        decision, reason, _ = run_guard(self.event("Glob", f"{root}/lnk/..", "**/*"))
+        self.assertEqual(decision, "deny")
+        self.assertIn("made only of wildcards", reason)
+
+    def test_a_lexical_root_with_no_raw_data_still_passes(self):
+        root = self.layout("w3", False)
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.event(tool, f"{root}/lnk/.."))[:2], ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class DepthBackstop(unittest.TestCase):
     """Item 7: the walk stops at depth 6. For a wildcard-only filter, which could reach any depth, the depth-7
     backstop denies when anything lies below the walk, so no deeper path is allowed without a read."""
