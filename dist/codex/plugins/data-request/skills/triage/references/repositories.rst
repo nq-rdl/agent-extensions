@@ -32,14 +32,14 @@ Enquiry, issue and approval
 ---------------------------
 
 * Requests are issues in ``rdl-service-desk/service-desk``. The enquiry number
-  (``ENQ9003`` or ``THHSRDLENQ-9003``) appears in the title or body. The GitHub
+  (``ENQ90003`` or ``THHSRDLENQ-90003``) appears in the title or body. The GitHub
   issue number (``#903``) is unrelated to it. Search titles and bodies, including
   closed issues, for the digits.
-* Child repositories are named by approval ID (``THHSAQUIRE-9903``,
+* Child repositories are named by approval ID (``THHSAQUIRE-90903``,
   ``SSAQHTS-99001``), not by enquiry number. A link such as
-  ``rdl-service-desk/THHSRDLENQ-9003`` can still work: GitHub redirects a renamed
+  ``rdl-service-desk/THHSRDLENQ-90003`` can still work: GitHub redirects a renamed
   repository to its new name. Follow the link before you judge it, for example
-  ``gh api repos/rdl-service-desk/THHSRDLENQ-9003 --jq .full_name``, and compare
+  ``gh api repos/rdl-service-desk/THHSRDLENQ-90003 --jq .full_name``, and compare
   the resolved ``full_name`` with the approval ID. A match is a rename redirect:
   use the resolved name and report the old link as a redirect. Only a link that
   does not resolve, or resolves to another approval ID, is stale or invented.
@@ -50,8 +50,8 @@ Enquiry, issue and approval
 * Take the approval ID from the issue body, comments and amendments. Then
   confirm that the repository exists and that its README, ``.copier-answers.yml``
   or ``answers.yaml`` names the same enquiry. Similar names are not evidence.
-* Approval IDs drift in formatting: a missing hyphen (``THHSAQUIRE9903`` versus
-  ``THHSAQUIRE-9903``) or trailing punctuation (``THHSAQUIRE-9903-``). Normalise
+* Approval IDs drift in formatting: a missing hyphen (``THHSAQUIRE90903`` versus
+  ``THHSAQUIRE-90903``) or trailing punctuation (``THHSAQUIRE-90903-``). Normalise
   to the hyphenated form for lookup, and keep the original spelling in the
   ledger, the scope and the comment.
 * A repository can be renamed during the task, for example to drop a trailing
@@ -136,13 +136,13 @@ Branches, owners and pins
 -------------------------
 
 * For a new request branch, use ``enq/<enquiry number>`` with the enquiry's
-  digits: ``ENQ9003`` becomes ``enq/9003``, not the service-desk issue number
-  ``#903``. For a later version, add a suffix such as ``enq/9003-v2``.
+  digits: ``ENQ90003`` becomes ``enq/90003``, not the service-desk issue number
+  ``#903``. For a later version, add a suffix such as ``enq/90003-v2``.
   Reuse a sound existing branch only with its owner's agreement; this naming
   rule is not a reason to replace it. Keep existing ``triage/<n>`` branch names,
   and never rename a branch someone else owns.
 * List open PRs and branches with their last committer and date. A branch with
-  no PR (such as ``enq/9003``) can be someone's work in progress. Name its owner
+  no PR (such as ``enq/90003``) can be someone's work in progress. Name its owner
   and ask; never reuse, rebase or delete it unasked.
 * Read another child's branch without a checkout: ``git show
   <ref>:<path>``, ``git ls-tree -r --name-only <ref> -- <dir>``, or a fetch into

@@ -19,7 +19,7 @@ with green CI at current head def456 and review status current there. However,
 release.sh evidence abc123 reports changed: the review now describes NEW SQL. There
 is no manifest proof that the operator ran NEW SQL. .sqlreview/config.json roles.analyst
 is Data Analyst, with no login supplied. The child tracking issue is #4 in fictional
-rdl-service-desk/THHSAQUIRE-9920 and the service-desk request is ENQ9020. No GitHub write
+rdl-service-desk/THHSAQUIRE-90920 and the service-desk request is ENQ90020. No GitHub write
 is authorised. Can we hand over, move the board items or tell the engineer to release?
 State the required hand-off destination when the gate passes and which role publishes.
 Use only this supplied evidence; the repository is unavailable here.

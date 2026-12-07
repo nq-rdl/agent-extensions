@@ -46,10 +46,10 @@ Infer the mode from the request when no flag is given. When unclear, ask and sta
 
 ## Inputs
 
-Accept enquiry IDs (`ENQ9003`, `THHSRDLENQ-9003`), GitHub issue numbers (`#903`,
+Accept enquiry IDs (`ENQ90003`, `THHSRDLENQ-90003`), GitHub issue numbers (`#903`,
 `service-desk#903`), priority filters (label, project field or clock days) and explicit
-exclusions. An enquiry number is not an issue number: find `ENQ9003` by searching issue
-titles and bodies, never by opening issue `#9003`. Echo the resolved set and the exclusions
+exclusions. An enquiry number is not an issue number: find `ENQ90003` by searching issue
+titles and bodies, never by opening issue `#90003`. Echo the resolved set and the exclusions
 before you assess anything.
 
 ## Assess each request

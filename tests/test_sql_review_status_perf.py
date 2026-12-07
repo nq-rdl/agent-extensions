@@ -81,7 +81,7 @@ class StatusProcessCount(unittest.TestCase):
             tmp = Path(tmp)
             p = build(tmp / "project", units)
             for i in range(amendments):  # each record has one handed-off part
-                rec = p.root / ".sqlreview" / "amendments" / f"enq{9100 + i}.json"
+                rec = p.root / ".sqlreview" / "amendments" / f"enq{90100 + i}.json"
                 rec.parent.mkdir(exist_ok=True)
                 rec.write_text(json.dumps({"schemaVersion": 1, "kind": "amendment", "parts": [
                     {"id": "P1", "status": "done", "commit": "a" * 40}, {"id": "P2", "status": "handed off"}]}))

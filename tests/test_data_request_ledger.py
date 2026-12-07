@@ -14,8 +14,8 @@ TICKET = 'rdl-service-desk/service-desk#903'
 
 
 def entry(ticket=TICKET):
-    return dict(ticket=ticket, enquiry='ENQ9003', repo='rdl-service-desk/THHSAQUIRE-9903',
-                approval='THHSAQUIRE-9903', branch='triage/903', owner='engineer-handle',
+    return dict(ticket=ticket, enquiry='ENQ90003', repo='rdl-service-desk/THHSAQUIRE-90903',
+                approval='THHSAQUIRE-90903', branch='triage/903', owner='engineer-handle',
                 stage='validate', stages_done=['intake', 'map', 'draft'],
                 evidence_revision={'ticket': '2026-09-29', 'sql_commit': 'abc123'},
                 stage_evidence={'intake': {'sources': ['ticket'], 'artifacts': []},

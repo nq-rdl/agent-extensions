@@ -88,8 +88,10 @@ facts a model without the plugin may lack. Its graders have fixtures in
 1.00 / 0.10 (Δ +0.90); details in `docs/skill-review/codex.md`.
 
 The `data-request` cases use fictional enquiry numbers, approval-ID repositories, issue
-and PR numbers, branches, people and facts (`ENQ9001`, `THHSAQUIRE-9901`, `SSAQHTS-99001`,
-and so on). Only the naming shapes match the real service desk.
+and PR numbers, branches, people and facts (`ENQ90001`, `THHSAQUIRE-90901`, `SSAQHTS-99001`,
+and so on). Only the naming shapes match the real service desk. Every fictional enquiry or
+approval number has at least five digits and starts with 9. Real numbers have three or four
+digits, so a number of that length can soon belong to a real request.
 
 ## Writing a suite
 

@@ -1084,7 +1084,7 @@ class StatusAmendment(unittest.TestCase):
         StatusNext.setUp, StatusNext.status, StatusNext.sql, StatusNext.row, StatusNext.fingerprint,
         StatusNext.reviewed, StatusNext.scope, StatusNext.review)
 
-    REC = "enq9177-falls"
+    REC = "enq90177-falls"
 
     def record(self, parts, name=None):
         path = self.p.root / ".sqlreview" / "amendments" / f"{name or self.REC}.json"
@@ -1143,14 +1143,14 @@ class StatusAmendment(unittest.TestCase):
     def test_a_record_that_release_refuses_is_named_with_its_fields_and_rules(self):
         # Release holds (exit 11) on each of these, so status names the record, the field and the rule.
         cases = {
-            "enq9178-falls": (json.dumps({"schemaVersion": 1, "parts": [self.part("LEAK-CANARY", "handed off")]}),
+            "enq90178-falls": (json.dumps({"schemaVersion": 1, "parts": [self.part("LEAK-CANARY", "handed off")]}),
                               "parts[0].id: must be P<n>"),
-            "enq9179-falls": ("{LEAK-CANARY", "(document): not valid JSON"),
-            "enq9180-falls": (json.dumps({"schemaVersion": 1, "parts": []}), "parts: must be a nonempty array"),
-            "enq9181-falls": ("", "(document): must be one JSON document"),
-            "enq9182-falls": (json.dumps({"schemaVersion": 1, "parts": [self.part("P1", "LEAK-CANARY")]}),
+            "enq90179-falls": ("{LEAK-CANARY", "(document): not valid JSON"),
+            "enq90180-falls": (json.dumps({"schemaVersion": 1, "parts": []}), "parts: must be a nonempty array"),
+            "enq90181-falls": ("", "(document): must be one JSON document"),
+            "enq90182-falls": (json.dumps({"schemaVersion": 1, "parts": [self.part("P1", "LEAK-CANARY")]}),
                               "parts[0].status: must be done, handed off or withdrawn"),
-            "enq9183-falls": (json.dumps({"parts": [self.part("P1", "done", commit="a" * 40)]}),
+            "enq90183-falls": (json.dumps({"parts": [self.part("P1", "done", commit="a" * 40)]}),
                               "schemaVersion: must be 1"),
         }
         for name, (body, _) in cases.items():
@@ -1164,11 +1164,11 @@ class StatusAmendment(unittest.TestCase):
                 self.assertIn(f"next=correct each field named, then /data-request:amend writes the whole record again", line)
                 self.assertNotIn("LEAK-C", line)
         j = json.loads(run(["status", "--json"], self.p.root).stdout)
-        row = {a["record"]: a for a in j["amendments"]}[".sqlreview/amendments/enq9178-falls.json"]
+        row = {a["record"]: a for a in j["amendments"]}[".sqlreview/amendments/enq90178-falls.json"]
         self.assertEqual(row["handed_off"], [])
         self.assertEqual(row["invalid"], [{"field": "parts[0].id", "rule": "must be P<n>"}])
         ctx = decision(run_hook(PREFLIGHT, {"cwd": str(self.p.root)}, env_for()))["additionalContext"]
-        self.assertIn("- next for .sqlreview/amendments/enq9178-falls.json (invalid: parts[0].id must be P<n>): correct", ctx)
+        self.assertIn("- next for .sqlreview/amendments/enq90178-falls.json (invalid: parts[0].id must be P<n>): correct", ctx)
         self.assertNotIn("LEAK-C", ctx)
 
     def test_a_valid_handed_off_part_and_an_invalid_one_in_one_record_get_both_lines(self):
@@ -1211,7 +1211,7 @@ class StatusAmendment(unittest.TestCase):
 
     def ledger(self, artifacts, stages_done=("intake", "amend")):
         """The triage ledger shows an amendment (the amend stage), with or without its record path."""
-        entry = {"ticket": "rdl-service-desk/service-desk#9177", "enquiry": "ENQ9177", "stage": "release",
+        entry = {"ticket": "rdl-service-desk/service-desk#90177", "enquiry": "ENQ90177", "stage": "release",
                  "stages_done": list(stages_done), "evidence_revision": {"ticket": "2026-11-01", "pr": "abc1234"},
                  "stage_evidence": {"intake": {"sources": ["ticket"], "artifacts": []}},
                  "decisions": [], "blockers": [], "depends_on": [], "next_action": "analyst-handle: release",
@@ -1240,7 +1240,7 @@ class StatusAmendment(unittest.TestCase):
         self.ledger([{"path": f".sqlreview/amendments/{self.REC}.json", "sha256": "0" * 64},
                      {"path": f".sqlreview/amendments/{self.REC}.json", "sha256": "1" * 64}])
         store = json.loads((self.p.root / ".sqlreview" / "ledger.json").read_text())
-        store["entries"].append(dict(store["entries"][0], ticket="rdl-service-desk/service-desk#9178"))
+        store["entries"].append(dict(store["entries"][0], ticket="rdl-service-desk/service-desk#90178"))
         (self.p.root / ".sqlreview" / "ledger.json").write_text(json.dumps(store))
         lines = [ln for ln in self.text().splitlines() if ln.startswith("amendment ")]
         self.assertEqual(lines, [f"amendment {self.REC}\trecord missing\tnext={self.MISSING_NEXT}"])

@@ -133,7 +133,7 @@ class VerifyBeforeStale(unittest.TestCase):
         self.assertIn("--jq .full_name", self.resolve)
         self.assertRegex(self.resolve, r"``full_name``[^.]*approval ID")
         self.assertIn("rename redirect", self.resolve)
-        self.assertIn("THHSRDLENQ-9003", self.resolve)
+        self.assertIn("THHSRDLENQ-90003", self.resolve)
 
     def test_without_gh_an_unconfirmed_redirect_is_unverified(self):
         self.assertRegex(self.resolve, r"``search_repositories`` does not follow renames")
@@ -149,7 +149,7 @@ class VerifyBeforeStale(unittest.TestCase):
 
     def test_naming_drift_and_mid_task_renames(self):
         self.assertIn("trailing punctuation", self.resolve)
-        self.assertIn("THHSAQUIRE-9903-", self.resolve)
+        self.assertIn("THHSAQUIRE-90903-", self.resolve)
         self.assertRegex(self.resolve, r"(?i)re-resolve[^.]*before each write")
 
     def test_merge_state_from_merged_at(self):

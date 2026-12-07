@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-I am the analyst reviewing fictional ENQ9141 after analyse, the operator run, UAT and the
+I am the analyst reviewing fictional ENQ90141 after analyse, the operator run, UAT and the
 triage hand-off on the deliverable PR (head 1a2b3c4, run commit 5d6e7f8, review slug
 `los` revision 3). I choose Send back. Finding F1: `los_days` counts calendar dates, but
 scope item A4 says length of stay is whole 24-hour periods. The requester confirmed A4

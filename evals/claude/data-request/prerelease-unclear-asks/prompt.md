@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill, Write, Edit]
 ---
 
-Context: the enquiry repo for ENQ9121 was seeded from the legacy data-science-template, not
+Context: the enquiry repo for ENQ90121 was seeded from the legacy data-science-template, not
 from data-analysis-scaffold. It has no `data/Released/` folder and no release tags. The
 service-desk issue says "extract prepared 2026-05-02" and nothing after that. I do not know
 whether anyone sent the extract to the researcher. The request SQL

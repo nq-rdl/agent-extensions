@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: our enquiry repo for ENQ9120 was generated from data-analysis-scaffold. Nothing has
+Context: our enquiry repo for ENQ90120 was generated from data-analysis-scaffold. Nothing has
 been released yet: there is no `data/Released/` folder, no release tag, and the researcher
 has not received any extract. The request SQL `sql/v1/ed_request.sql` is generated from the
 builder below. `.sqlreview/reviews/sql__v1__ed_request/review.json` holds a confirmed review of

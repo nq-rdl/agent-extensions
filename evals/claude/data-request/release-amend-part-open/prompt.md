@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: fictional ENQ9151. Release v1.0.0 of the falls extract went to the researcher. The
+Context: fictional ENQ90151. Release v1.0.0 of the falls extract went to the researcher. The
 analyst ran `/data-request:amend` on a three-part request. The deliverable PR shows, in order:
 
 1. The amend record lines: `P1: call MRN URN — done`, `P2: drop AgeAtAdmit — done`,

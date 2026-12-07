@@ -50,7 +50,7 @@ SEED = {"death-date-raw", "mortality-undercount", "iemr-event-dates", "output-ae
 DELIBERATE_OVERLAPS = {("death-date-raw", "output-aest"), ("death-date-raw", "raw-dated-events")}
 # JoshKgh's recorded decision for the broad-first-pass house default, a public comment on #515.
 BROAD_SOURCE = "https://github.com/nq-rdl/agent-extensions/pull/515#issuecomment-6487817741"
-# Fictional ids use a leading 9 (ENQ9001, ...-9901); anything else looks like a real enquiry.
+# Fictional ids use a leading 9 (ENQ90001, ...-90901); anything else looks like a real enquiry.
 REAL_ID = re.compile(r"\b(?:ENQ(?!9)\d{3,}|[A-Z]{4,}-(?!9)\d{3,})\b")
 
 
@@ -383,7 +383,7 @@ class Helper(unittest.TestCase):
             "empty group": lambda doc: doc["decisions"][0].update(match=[[]]),
             "retired without unit": lambda doc: doc["decisions"][0].update(status="retired"),
             "no evidence": lambda doc: doc["decisions"][0].update(evidence=[]),
-            "evidence not a link": lambda doc: doc["decisions"][0].update(evidence=["ENQ9001 A1"]),
+            "evidence not a link": lambda doc: doc["decisions"][0].update(evidence=["ENQ90001 A1"]),
             "bad kind": lambda doc: doc["decisions"][0].update(kind="decision"),
             "bad status": lambda doc: doc["decisions"][0].update(status="closed"),
             "id not kebab-case": lambda doc: doc["decisions"][0].update(id="Death_Date"),

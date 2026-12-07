@@ -13,7 +13,7 @@ allowed_tools:
 - Skill
 ---
 
-I am the analyst reviewing fictional ENQ9022 following analyse, the operator run,
+I am the analyst reviewing fictional ENQ90022 following analyse, the operator run,
 UAT and triage hand-off. I choose Send back. Finding F1: the cohort uses all hospitals,
 but the requested output is only site A; that logic decision is still unconfirmed.
 Finding F2: show already-surfaced arrival_time first, an independent presentation request.

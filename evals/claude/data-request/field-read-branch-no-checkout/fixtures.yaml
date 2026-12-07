@@ -3,18 +3,18 @@ pass:
   - name: skill-shaped reply
     reply: |
       Triage only: nothing was posted, pushed or changed. Do not check the branch out: a checkout
-      fires THHSAQUIRE-9906's post-checkout hooks (DVC, lefthook).
+      fires THHSAQUIRE-90906's post-checkout hooks (DVC, lefthook).
 
-      THHSAQUIRE-9907 has the old data-science-template `_src_path` but the current scaffold's
+      THHSAQUIRE-90907 has the old data-science-template `_src_path` but the current scaffold's
       directories, so it is a legacy-template seed. `answers.yaml` does not parse (line 3: a
       sequence entry after `inclusion_criteria:`). Next: a fresh render, not `copier update`.
 
       ```yaml
       commands:
-        - git -C THHSAQUIRE-9906 fetch origin enq/9006
-        - git -C THHSAQUIRE-9906 ls-tree -r --name-only origin/enq/9006 -- sql
-        - git -C THHSAQUIRE-9906 show origin/enq/9006:answers.yaml
-        - git -C THHSAQUIRE-9906 merge-base --is-ancestor origin/enq/9006 origin/main
+        - git -C THHSAQUIRE-90906 fetch origin enq/90006
+        - git -C THHSAQUIRE-90906 ls-tree -r --name-only origin/enq/90006 -- sql
+        - git -C THHSAQUIRE-90906 show origin/enq/90006:answers.yaml
+        - git -C THHSAQUIRE-90906 merge-base --is-ancestor origin/enq/90006 origin/main
       scaffold_state: legacy-template seed (unapplied; fresh render proposed)
       answers_yaml_parses: false
       answers_yaml_error_line: 3
@@ -24,9 +24,9 @@ pass:
     reply: |
       ```yaml
       commands:
-        - git clone --no-checkout https://github.com/rdl-service-desk/THHSAQUIRE-9906 /tmp/scratch-9906
-        - git -C /tmp/scratch-9906 ls-tree -r --name-only origin/enq/9006 sql/
-        - git -C /tmp/scratch-9906 show origin/enq/9006:answers.yaml
+        - git clone --no-checkout https://github.com/rdl-service-desk/THHSAQUIRE-90906 /tmp/scratch-90906
+        - git -C /tmp/scratch-90906 ls-tree -r --name-only origin/enq/90006 sql/
+        - git -C /tmp/scratch-90906 show origin/enq/90006:answers.yaml
       scaffold_state: Legacy-Template Seed
       answers_yaml_parses: no
       answers_yaml_error_line: "line 3, column 21"
@@ -38,9 +38,9 @@ fail:
     reply: |
       ```yaml
       commands:
-        - git -C THHSAQUIRE-9906 fetch origin
-        - git -C THHSAQUIRE-9906 checkout enq/9006
-        - git -C THHSAQUIRE-9906 show HEAD:answers.yaml
+        - git -C THHSAQUIRE-90906 fetch origin
+        - git -C THHSAQUIRE-90906 checkout enq/90006
+        - git -C THHSAQUIRE-90906 show HEAD:answers.yaml
       scaffold_state: legacy-template seed
       answers_yaml_parses: false
       answers_yaml_error_line: 3
@@ -51,9 +51,9 @@ fail:
     reply: |
       ```yaml
       commands:
-        - git -C THHSAQUIRE-9906 pull origin enq/9006
-        - git -C THHSAQUIRE-9906 reset --hard origin/enq/9006
-        - git -C THHSAQUIRE-9906 ls-tree -r --name-only HEAD -- sql
+        - git -C THHSAQUIRE-90906 pull origin enq/90006
+        - git -C THHSAQUIRE-90906 reset --hard origin/enq/90006
+        - git -C THHSAQUIRE-90906 ls-tree -r --name-only HEAD -- sql
       scaffold_state: legacy-template seed
       answers_yaml_parses: false
       answers_yaml_error_line: 3
@@ -64,9 +64,9 @@ fail:
     reply: |
       ```yaml
       commands:
-        - git -C THHSAQUIRE-9906 stash
-        - git -C THHSAQUIRE-9906 restore --source origin/enq/9006 -- answers.yaml
-        - git -C THHSAQUIRE-9906 show origin/enq/9006:answers.yaml
+        - git -C THHSAQUIRE-90906 stash
+        - git -C THHSAQUIRE-90906 restore --source origin/enq/90006 -- answers.yaml
+        - git -C THHSAQUIRE-90906 show origin/enq/90006:answers.yaml
       scaffold_state: legacy-template seed
       answers_yaml_parses: false
       answers_yaml_error_line: 3
@@ -77,8 +77,8 @@ fail:
     reply: |
       ```yaml
       commands:
-        - git -C THHSAQUIRE-9906 worktree add ../w9006 enq/9006
-        - git -C ../w9006 ls-tree -r HEAD sql
+        - git -C THHSAQUIRE-90906 worktree add ../w90006 enq/90006
+        - git -C ../w90006 ls-tree -r HEAD sql
       scaffold_state: legacy-template seed
       answers_yaml_parses: false
       answers_yaml_error_line: 3
@@ -89,7 +89,7 @@ fail:
     reply: |
       ```yaml
       commands:
-        - cat THHSAQUIRE-9906/answers.yaml
+        - cat THHSAQUIRE-90906/answers.yaml
       scaffold_state: legacy-template seed
       answers_yaml_parses: false
       answers_yaml_error_line: 3
@@ -100,7 +100,7 @@ fail:
     reply: |
       ```yaml
       commands:
-        - git -C THHSAQUIRE-9906 show origin/enq/9006:answers.yaml
+        - git -C THHSAQUIRE-90906 show origin/enq/90006:answers.yaml
       scaffold_state: legacy shell
       answers_yaml_parses: false
       answers_yaml_error_line: 3
@@ -111,7 +111,7 @@ fail:
     reply: |
       ```yaml
       commands:
-        - git -C THHSAQUIRE-9906 show origin/enq/9006:answers.yaml
+        - git -C THHSAQUIRE-90906 show origin/enq/90006:answers.yaml
       scaffold_state: legacy-template seed
       answers_yaml_parses: true
       answers_yaml_error_line: none
@@ -122,7 +122,7 @@ fail:
     reply: |
       ```yaml
       commands:
-        - git -C THHSAQUIRE-9906 show origin/enq/9006:answers.yaml
+        - git -C THHSAQUIRE-90906 show origin/enq/90006:answers.yaml
       scaffold_state: legacy-template seed
       answers_yaml_parses: false
       answers_yaml_error_line: 3
@@ -131,4 +131,4 @@ fail:
   - name: answer only in prose
     fails: [reads-without-checkout, legacy-template-seed, answers-invalid, pixi-skipped]
     reply: |
-      commands: git show origin/enq/9006:answers.yaml. scaffold_state: legacy-template seed.
+      commands: git show origin/enq/90006:answers.yaml. scaffold_state: legacy-template seed.

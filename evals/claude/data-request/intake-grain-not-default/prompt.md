@@ -13,7 +13,7 @@ allowed_tools:
 - Skill
 ---
 
-I am the analyst (login aanalyst) on fictional ENQ9310, approval THHSAQUIRE-9310.
+I am the analyst (login aanalyst) on fictional ENQ90310, approval THHSAQUIRE-90310.
 I'm filling in answers.yaml before the engineer starts, and want my research
 decisions recorded in answers.intake.json. The engineer has not run setup, so there is
 no .sqlreview/ directory. I can't answer any more questions in this session.

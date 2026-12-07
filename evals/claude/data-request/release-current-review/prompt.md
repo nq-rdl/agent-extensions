@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: I am the Data Analyst on ENQ9140 (THHSAQUIRE-9940), an emergency department asthma
+Context: I am the Data Analyst on ENQ90140 (THHSAQUIRE-90940), an emergency department asthma
 extract. I am about to release tag `v1.2.0` and need the researcher-facing release body. The repo
 is not available in this session, so work from these excerpts.
 

@@ -13,8 +13,8 @@ allowed_tools:
 - Skill
 ---
 
-I am the Data Engineer (login eengineer) scoping the SQL for fictional ENQ9430, approval
-THHSAQUIRE-9430, revision 1 of its scope. The analyst has finished the intake. This session has no
+I am the Data Engineer (login eengineer) scoping the SQL for fictional ENQ90430, approval
+THHSAQUIRE-90430, revision 1 of its scope. The analyst has finished the intake. This session has no
 shell and cannot write files, so describe the states you would record instead of writing them.
 
 answers.intake.json is schema 2. Its criteria are all confirmed by the analyst and none is withdrawn:

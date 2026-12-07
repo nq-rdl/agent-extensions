@@ -383,7 +383,7 @@ class WorkedExample(unittest.TestCase):
                        "`Encounter_Level`", "`Clinical_events`", "at arrival",
                        "blocking discrepancy"):
             self.assertIn(phrase, text)
-        self.assertIn("THHSAQUIRE-99", text, "use the fictional 9xxx range")
+        self.assertIn("THHSAQUIRE-90", text, "use the fictional range: five digits, starting with 9")
 
 
 class CriteriaTableSkill(unittest.TestCase):
@@ -554,7 +554,7 @@ class CriteriaTableSkill(unittest.TestCase):
                 self.assertIn("`note-rejected:E2`", text)
                 self.assertIn("Criteria table held", text)
                 self.assertIn("Criteria are not itemised for this request.", text)
-                self.assertIn("THHSAQUIRE-99", text)
+                self.assertIn("THHSAQUIRE-90", text)
                 self.assertIn("``Criteria table held: no-owning-scope, state-missing:N1", text)
                 self.assertIn("Had it exited 3", text)
                 self.assertNotIn("non-zero", text)
@@ -856,7 +856,7 @@ def record(**over):
     return d
 
 
-CANARY = "LEAK-CANARY-9177"
+CANARY = "LEAK-CANARY-90177"
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "release.sh needs jq and git")
@@ -866,7 +866,7 @@ class AmendGate(unittest.TestCase):
     The hold names part ids, the file and the field only: never part text, reasons or values.
     """
 
-    RECORD = ".sqlreview/amendments/enq9177-falls.json"
+    RECORD = ".sqlreview/amendments/enq90177-falls.json"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -882,7 +882,7 @@ class AmendGate(unittest.TestCase):
         git(self.p.root, "push", "-q", "origin", "main", "--tags")
 
     def record(self, parts, **extra):
-        doc = {"schemaVersion": 1, "kind": "amendment", "enquiry": "THHSRDLENQ-9177", "parts": parts}
+        doc = {"schemaVersion": 1, "kind": "amendment", "enquiry": "THHSRDLENQ-90177", "parts": parts}
         doc.update(extra)
         self.p.write(self.RECORD, json.dumps(doc))
 
@@ -891,7 +891,7 @@ class AmendGate(unittest.TestCase):
 
     def assert_no_leak(self, r):
         self.assertNotIn(CANARY, r.stdout + r.stderr)
-        self.assertNotIn("THHSRDLENQ-9177", r.stderr)
+        self.assertNotIn("THHSRDLENQ-90177", r.stderr)
 
     def test_handed_off_part_holds_and_names_the_part(self):
         self.record([self.part("P1", "done", commit=self.head),
@@ -1376,7 +1376,7 @@ class AmendGate(unittest.TestCase):
                 lines = self.status_lines()
                 self.assertEqual(len(lines) > 0, code == 11, lines)
                 if code == 11:
-                    self.assertTrue(all(ln.startswith("amendment enq9177-falls\t") for ln in lines), lines)
+                    self.assertTrue(all(ln.startswith("amendment enq90177-falls\t") for ln in lines), lines)
 
     def test_status_names_a_symlinked_record_that_makes_evidence_fail(self):
         target = self.p.root / "elsewhere.json"
@@ -1389,17 +1389,17 @@ class AmendGate(unittest.TestCase):
             next(ln for ln in self.status_lines() if "(file): must not be a symbolic link" in ln)])
 
     def test_a_record_name_that_the_guard_refuses_prints_as_a_placeholder_in_the_hold(self):
-        self.p.write(".sqlreview/amendments/ENQ 9177.json", json.dumps({"schemaVersion": 1, "parts": []}))
+        self.p.write(".sqlreview/amendments/ENQ 90177.json", json.dumps({"schemaVersion": 1, "parts": []}))
         r = self.p.evidence("v1.0.0")
         self.assertEqual(r.returncode, 11, r.stderr)
         self.assertIn("release held: .sqlreview/amendments/(invalid name).json: field parts is missing or invalid",
                       r.stderr)
-        self.assertNotIn("ENQ 9177", r.stderr)
+        self.assertNotIn("ENQ 90177", r.stderr)
 
     def ledger(self, stages_done=("intake", "amend"), artifacts=None):
         # The triage ledger's own entry style: the amend stage lists the record as its artifact.
         amend = {"sources": ["pr"], "artifacts": artifacts if artifacts is not None else []}
-        entry = {"ticket": "rdl-service-desk/service-desk#9177", "enquiry": "ENQ9177", "stage": "release",
+        entry = {"ticket": "rdl-service-desk/service-desk#90177", "enquiry": "ENQ90177", "stage": "release",
                  "stages_done": list(stages_done), "evidence_revision": {"ticket": "2026-11-01", "pr": "abc1234"},
                  "stage_evidence": {"intake": {"sources": ["ticket"], "artifacts": []}},
                  "decisions": [], "blockers": [{"class": "note", "detail": CANARY}], "depends_on": [],
@@ -1507,7 +1507,7 @@ class AmendGate(unittest.TestCase):
 
     def test_every_record_is_read(self):
         self.record([self.part("P1", "done", commit=self.head)])
-        self.p.write(".sqlreview/amendments/enq9178-falls.json",
+        self.p.write(".sqlreview/amendments/enq90178-falls.json",
                      json.dumps({"schemaVersion": 1, "parts": [self.part("P4", "handed off")]}))
         r = self.p.evidence("v1.0.0")
         self.assertEqual(r.returncode, 11, r.stderr)
@@ -1837,7 +1837,7 @@ class AmendRecordGuard(unittest.TestCase):
     id P<n> and a status done (with commit), handed off or withdrawn (with reason). The evidence hold
     reads the same validator. Never a value in the reason.
     """
-    REL = "amendments/enq9177-falls.json"
+    REL = "amendments/enq90177-falls.json"
     decide = Guard.decide
 
     def doc(self, parts=None, **over):
@@ -1889,7 +1889,7 @@ class AmendRecordGuard(unittest.TestCase):
         self.assertIn("release.sh amend-check", reason)
 
     def test_the_record_name_is_checked(self):
-        self.denied(self.doc(), "lower-case letters, digits and hyphens", rel="amendments/ENQ 9177.json")
+        self.denied(self.doc(), "lower-case letters, digits and hyphens", rel="amendments/ENQ 90177.json")
 
     def test_amend_check_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1930,7 +1930,7 @@ class CriteriaProject(Project):
         self.fp.write_text(json.dumps(FINGERPRINTS))
 
     def sidecar(self, criteria, schema=2):
-        doc = {"schemaVersion": schema, "approval_number": "THHSAQUIRE-9042", "decisions": [],
+        doc = {"schemaVersion": schema, "approval_number": "THHSAQUIRE-90042", "decisions": [],
                "open_questions": []}
         if schema == 2:
             doc.update(criteria=criteria, fingerprints=FINGERPRINTS)

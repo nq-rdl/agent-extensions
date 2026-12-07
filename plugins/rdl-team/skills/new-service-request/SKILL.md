@@ -70,15 +70,15 @@ Labels are case-sensitive: `ICT` is uppercase, the other two are not.
    body for manual filing.
 
 **Title convention:** the issue number prefixed with `THHSRDLENQ-`, uniform
-across all three templates — issue number `9181` becomes the title
-`THHSRDLENQ-9181`.
+across all three templates — issue number `90181` becomes the title
+`THHSRDLENQ-90181`.
 
 Write the body to a file and pass it with `--body-file`:
 
 ```bash
 body="$(mktemp)"
 printf '## Overview\n\nData management review\n\n## Priority\n\nmedium\n' > "$body"
-gh issue create --repo rdl-service-desk/service-desk --title "THHSRDLENQ-9181" \
+gh issue create --repo rdl-service-desk/service-desk --title "THHSRDLENQ-90181" \
   --label enquiry --assignee @me --body-file "$body"
 ```
 
@@ -89,7 +89,7 @@ These match the repository's templates at commit `a3f4f4a` (checked
 
 ### 1. Data Request (`data-request`)
 - **Project title** — e.g. "Emergency Examination Authority Presentations in the Emergency Department"
-- **Approval ID** — e.g. `THHSAQUIRE-9904` or `SSAQTHS-990002`
+- **Approval ID** — e.g. `THHSAQUIRE-90904` or `SSAQTHS-990002`
 - **Workflow checklist** — mark items complete (e.g. repo bootstrapped, released)
 
 ### 2. Enquiry Request (`enquiry`)

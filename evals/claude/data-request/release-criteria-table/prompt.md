@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: I am the Data Analyst on ENQ9143 (THHSAQUIRE-9943), an abdominal aortic aneurysm cohort.
+Context: I am the Data Analyst on ENQ90143 (THHSAQUIRE-90943), an abdominal aortic aneurysm cohort.
 I am preparing the release body for tag `v1.1.0`. The repo is not available in this session, so
 work from this excerpt.
 

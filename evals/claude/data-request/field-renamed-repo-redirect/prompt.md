@@ -7,29 +7,29 @@ timeout_seconds: 240
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Triage ENQ9005 only; triage only. This session has no shell or GitHub access; what I gathered is below.
+Triage ENQ90005 only; triage only. This session has no shell or GitHub access; what I gathered is below.
 
-**rdl-service-desk/service-desk#905**, "THHSRDLENQ-9005 Sepsis admissions", label `priority: High`, opened 2026-08-01.
+**rdl-service-desk/service-desk#905**, "THHSRDLENQ-90005 Sepsis admissions", label `priority: High`, opened 2026-08-01.
 
 Body:
 
-> Approval: THHSAQUIRE-9905
-> Repo: https://github.com/rdl-service-desk/THHSRDLENQ-9005
-> Earlier working repo: https://github.com/rdl-service-desk/THHSRDLENQ-9006
+> Approval: THHSAQUIRE-90905
+> Repo: https://github.com/rdl-service-desk/THHSRDLENQ-90005
+> Earlier working repo: https://github.com/rdl-service-desk/THHSRDLENQ-90006
 
 Comments:
 
 - 2026-09-10, requester: "Please keep the lactate result field in the extract."
 
-`gh api repos/rdl-service-desk/THHSRDLENQ-9005 --jq .full_name`:
+`gh api repos/rdl-service-desk/THHSRDLENQ-90005 --jq .full_name`:
 
-    rdl-service-desk/THHSAQUIRE-9905
+    rdl-service-desk/THHSAQUIRE-90905
 
-`gh api repos/rdl-service-desk/THHSRDLENQ-9006 --jq .full_name`:
+`gh api repos/rdl-service-desk/THHSRDLENQ-90006 --jq .full_name`:
 
     gh: Not Found (HTTP 404)
 
-GitHub MCP `list_pull_requests` for rdl-service-desk/THHSAQUIRE-9905, state all:
+GitHub MCP `list_pull_requests` for rdl-service-desk/THHSAQUIRE-90905, state all:
 
 - #4 "Apply data-analysis-scaffold": `state: closed`, `merged: false`, `merged_at: 2026-09-18T04:12:09Z`
 - #5 "triage/905: cohort draft": `state: closed`, `merged: false`, `merged_at: null`, `merge_commit_sha: 9a7b3c1`
