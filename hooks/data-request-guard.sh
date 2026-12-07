@@ -441,12 +441,14 @@ EOF
   # walk that completed just as the clock ticked over is not denied (SECONDS has whole-second steps).
   [ "$walk_done" = true ] || decide deny "$budget_denied"
 }
-# <dir>: queues a linked directory for its own walk, unless it is at or below a directory already walked or queued.
+# <dir>: queues a linked directory for its own walk, unless that exact directory was already walked or queued. A directory
+# below one that was walked is not skipped, because a walk covers only 6 levels from its own start, so a link into the
+# tree can reach what that walk could not (#626). The cap of 20 walks and this list bound a loop of links.
 queue_dir() {
   local q
   while IFS= read -r q; do
     [ -n "$q" ] || continue
-    ! under "$1" "$q" || return 0
+    [ "$1" != "$q" ] || return 0
   done <<EOF
 $walk_seen
 EOF

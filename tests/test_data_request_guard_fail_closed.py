@@ -599,6 +599,18 @@ class WalkLinks(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.assertEqual(run_guard(self.t.event(tool, str(self.t.top / "ws6")))[:2], ("allow", ""))
 
+    def test_a_link_to_a_directory_below_the_walk_start_reaches_raw_data_beyond_the_walk_depth(self):
+        # R/a/b/c/d/e/f/data/00_raw is 8 levels below R. The walk of R stops at 6. Below the link target d it is 4.
+        root = self.t.top / "r"
+        deep = root.joinpath("a", "b", "c", "d")
+        raw = deep.joinpath("e", "f", "data", "00_raw")
+        raw.mkdir(parents=True)
+        (raw / "ids.csv").write_text("study_id\nZZTEST-006\n")
+        (root / "lnk").symlink_to(deep)
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_raw_deny(tool, root)
+
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class DepthBackstop(unittest.TestCase):

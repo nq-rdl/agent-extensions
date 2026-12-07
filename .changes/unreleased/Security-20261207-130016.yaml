@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard follows a link into a directory below one it already searched (#626)'
+time: 2026-12-07T13:00:07.000000000Z
