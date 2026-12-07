@@ -766,6 +766,9 @@ case "$rel" in
     [ -n "$checker" ] || decide deny "SQL Review guard cannot find sqlreview.sh, so it cannot find release.sh next to it. Reinstall data-request@rdl-agent-extensions before writing $rel."
     command -v jq >/dev/null 2>&1 || decide deny "Release records are validated with jq, which is not installed. Install jq (>= 1.6) before writing $rel."
     content="$(field .tool_input.content)"
+    # Content that is not exactly one JSON value gets a content diagnostic, so a jq parse failure below is a real error.
+    printf '%s' "$content" | jq -se 'length == 1' >/dev/null 2>&1 ||
+      decide deny "$rel has content that is empty or not valid JSON, so the guard cannot check it. Write the complete record as one JSON object."
     # The check compares each cited review revision with the current records of this record's own project (#589).
     # The root is the part before the FIRST /.sqlreview/, so a nested .sqlreview segment cannot move it.
     release_root="${abs%%/.sqlreview/*}"
@@ -843,6 +846,9 @@ fi
 command -v jq >/dev/null 2>&1 || decide deny "SQL Review documents are validated with jq, which is not installed. Install jq (>= 1.6) before writing $rel."
 
 content="$(field .tool_input.content)"
+# Content that is not exactly one JSON value gets a content diagnostic, so a jq parse failure below is a real error.
+printf '%s' "$content" | jq -se 'length == 1' >/dev/null 2>&1 ||
+  decide deny "$rel has content that is empty or not valid JSON, so the guard cannot check it. Write the complete record as one JSON object."
 # These two jq tests yield true or false for any JSON content, so status 0 is a problem, 1 is clean and any other status
 # is an error, which denies (#626).
 rc=0
