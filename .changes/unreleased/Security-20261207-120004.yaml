@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard prints a fixed deny when jq and python3 cannot print its decision (#626)'
+time: 2026-12-07T12:00:04.000000000Z

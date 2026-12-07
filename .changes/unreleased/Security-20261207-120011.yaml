@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard denies a link that readlink cannot read (#626)'
+time: 2026-12-07T12:00:11.000000000Z
