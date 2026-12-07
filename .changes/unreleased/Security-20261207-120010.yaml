@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard denies a call when awk or tr fails while it checks a path (#626)'
+time: 2026-12-07T12:00:10.000000000Z

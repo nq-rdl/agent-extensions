@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard denies a backslash-escaped .. in a Grep glob or Glob pattern (#626)'
+time: 2026-12-07T16:00:02.000000000Z
