@@ -336,6 +336,7 @@ BEGIN {
     n = split(OUT[a], parts, "/"); m = 0
     for (i = 1; i <= n; i++) if (parts[i] != "" && parts[i] != ".") seg[++m] = parts[i]
     for (i = 1; i <= m; i++) {
+      if (seg[i] == "..") { print "DENY"; exit }  # a brace can build .. from parts the text check cannot see (#626)
       if (i == m && seg[i] ~ /^\*\*+$/) soft = 1  # a final ** reaches every depth, like **/* (#626)
       if (!names(seg[i], "00_raw")) continue
       if (i > 1) {

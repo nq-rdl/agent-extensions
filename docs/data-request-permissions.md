@@ -151,6 +151,8 @@ when `find` reports an error, such as a directory that it cannot read.
   that has such a component, so it cannot cover that root. A link found by the
   walk that leads into one of them also gives a deny, with its own text. Use a
   narrower path, such as `src/`, `sql/` or `skills/`.
+- **Filter with `..`.** The guard denies a filter that contains `..`. It also expands braces and denies a segment that
+  is exactly `..` after the expansion, so `.{.,x}/00_raw/*` is denied.
 - **Depth.** The walk stops at depth 6. A filter that is only wildcards, such as
   `**/*` or `**`, can reach any depth. For such a filter, the guard denies when
   anything exists at depth 7. Thus no deeper path is allowed without a read.
