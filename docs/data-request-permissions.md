@@ -106,6 +106,16 @@ U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF. A
 blank inside a path, such as `src/my dir`, is allowed. Give a path with no
 leading or trailing blank.
 
+### Paths with a combining mark
+
+The client normalizes a path to the composed form (NFC). The guard compares
+bytes. A directory named `Café` with a composed `é` is thus reached by the
+decomposed name `Café` (`e` and U+0301), and the guard would see a different
+name. The guard denies a Read, Write or Edit `file_path`, and a Grep or Glob
+`path`, that holds a combining mark in U+0300 to U+036F, U+1AB0 to U+1AFF,
+U+1DC0 to U+1DFF, U+20D0 to U+20FF or U+FE20 to U+FE2F. Give the path in
+composed (NFC) form. The working directory is not tested.
+
 ### The Grep and Glob walk
 
 For a Grep or Glob, the guard looks beneath the search root. One `find` walk

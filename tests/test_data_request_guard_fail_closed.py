@@ -726,6 +726,54 @@ class LexicalRoots(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class CombiningMarks(unittest.TestCase):
+    """The client NFC-normalizes a path, so a decomposed name (e plus U+0301) opens the directory with the composed name
+    (U+00E9). The guard compares bytes, so it denies a path with a combining mark and asks for the composed form
+    (#626)."""
+
+    def setUp(self):
+        self.t = Tree(self)
+        self.composed = self.t.top / "Caf\u00e9"
+        (self.composed / "data" / "00_raw").mkdir(parents=True)
+        (self.composed / "data" / "00_raw" / "ids.csv").write_text("study_id\nZZTEST-008\n")
+        (self.composed / "ok" / "src").mkdir(parents=True)
+
+    def assert_nfc_deny(self, tool, path):
+        decision, reason, _ = run_guard(self.t.event(tool, path))
+        self.assertEqual(decision, "deny", (tool, path))
+        self.assertIn("composed (NFC) form", reason)
+
+    def test_a_decomposed_root_that_reaches_raw_data_is_denied(self):
+        decomposed = self.t.top / "Cafe\u0301"
+        self.assertFalse(decomposed.exists())  # a byte-exact file system sees a different name
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_nfc_deny(tool, str(decomposed))
+        self.assert_nfc_deny("Read", str(decomposed / "data" / "00_raw" / "ids.csv"))
+
+    def test_a_combining_mark_from_each_range_is_denied(self):
+        for mark in ("\u0300", "\u036f", "\u1ab0", "\u1aff", "\u1dc0", "\u1dff", "\u20d0", "\u20ff", "\ufe20",
+                     "\ufe2f"):
+            with self.subTest(code=hex(ord(mark))):
+                self.assert_nfc_deny("Grep", "src/e" + mark + "x")
+                self.assert_nfc_deny("Read", str(self.t.root / "src" / ("a" + mark + ".py")))
+
+    def test_a_composed_root_with_no_raw_data_still_passes(self):
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool, str(self.composed / "ok" / "src")))[:2], ("allow", ""))
+
+    def test_the_cwd_is_not_checked_for_combining_marks(self):
+        event = self.t.event("Grep", "src")
+        event["cwd"] = str(self.t.root)
+        self.assertEqual(run_guard(event)[:2], ("allow", ""))
+        decomposed = self.t.top / "Cafe\u0301-cwd" / "src"
+        decomposed.mkdir(parents=True)
+        event["cwd"] = str(decomposed.parent)
+        self.assertEqual(run_guard(event)[:2], ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class DepthBackstop(unittest.TestCase):
     """Item 7: the walk stops at depth 6. For a wildcard-only filter, which could reach any depth, the depth-7
     backstop denies when anything lies below the walk, so no deeper path is allowed without a read."""
