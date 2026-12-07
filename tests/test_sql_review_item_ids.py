@@ -97,6 +97,17 @@ class ItemIds(unittest.TestCase):
         self.assertIn("L4\tlimitations\tid clash", r.stdout + r.stderr)
         self.assertFalse((self.dir / "scope.json").exists())
 
+    def test_a_clashing_free_text_id_is_not_echoed(self):
+        bad = "ZZTEST free text\nsecond line"
+        self.write("review.json", self.doc("review", assumptions=[item(bad, "Review meaning")]))
+        r = self.publish(self.doc("scope", assumptions=[item(bad, "Scope meaning")]))
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 4, out)
+        self.assertNotIn("ZZTEST", out)
+        self.assertNotIn("second line", out)
+        self.assertIn("(invalid id)\tassumptions\tid clash: review (invalid id) has other text", out)
+        self.assertFalse((self.dir / "scope.json").exists())
+
     def test_same_id_same_text_other_rationale_is_allowed(self):
         self.write("scope.json", self.doc("scope", assumptions=[item("A12", "Same meaning", rationale="one")]))
         r = self.publish(self.doc("review", assumptions=[item("A12", "Same meaning", rationale="two")]))

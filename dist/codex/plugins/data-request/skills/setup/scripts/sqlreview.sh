@@ -1409,19 +1409,22 @@ _publish_lint_rows() { # <doc>
 
 # A new id in <doc> that the other published record uses for other text, as
 # "<id>\t<assumptions|limitations>\tid clash: <other kind> <id> has other text; take sqlreview.sh next-id".
-# An id already in this record's published revision (<old>) is kept. Prints ids and rules only.
+# An id already in this record's published revision (<old>) is kept. Prints ids and rules only: an id
+# of another shape prints as "(invalid id)", so free text in an id field never reaches the output.
 _publish_id_clash() { # <staged doc> <published doc of this kind> <other kind> <other published doc>
   local doc="$1" old="$2" other_kind="$3" other="$4"
   [ -f "$other" ] || return 0
   [ -f "$old" ] || old=/dev/null
-  jq -r --slurpfile old "$old" --slurpfile other "$other" --arg ok "$other_kind" '
+  jq -r -L "$SR_SCRIPT_DIR" --slurpfile old "$old" --slurpfile other "$other" --arg ok "$other_kind" '
+    include "sqlreview-noecho";
     def items($d; $l): [($d[$l] // [])[]? | objects | select((.id | type) == "string")];
     ("assumptions", "limitations") as $l
     | ([items($old[0] // {}; $l)[].id]) as $kept
     | items(.; $l)[] | select(.id as $i | ($kept | index($i)) == null)
     | .id as $i | .text as $t
     | select(items($other[0]; $l) | any(.id == $i and .text != $t))
-    | "\($i)\t\($l)\tid clash: \($ok) \($i) has other text; take sqlreview.sh next-id"' "$doc"
+    | ($i | safe_id) as $shown
+    | "\($shown)\t\($l)\tid clash: \($ok) \($shown) has other text; take sqlreview.sh next-id"' "$doc"
 }
 
 # Allocate the next free assumption or limitation id across a slug's records (#571).
