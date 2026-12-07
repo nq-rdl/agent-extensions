@@ -6,7 +6,6 @@ contracts, not evidence of live model behaviour.
 """
 import json
 import os
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -163,6 +162,16 @@ class PrReplies(unittest.TestCase):
             self.assertEqual(call[0], "api")
             self.assertIn("--paginate", call)
             self.assertFalse([a for a in call if a in ("-X", "--method", "-f", "-F", "--field", "--input")])
+
+    def test_a_response_larger_than_one_argument_still_lists_replies(self):
+        # One execve argument is capped near 128 KiB on Linux: the bodies must not travel as jq arguments.
+        self.fixture({
+            BASE + "/issues/7/comments": [issue_comment(3, "2026-09-18T10:00:00Z", "analyst-login", body="x" * 200000)],
+            BASE + "/pulls/7/comments": [],
+            BASE + "/pulls/7/reviews": [],
+        })
+        self.assertEqual(self.rows(self.replies("q")),
+                         [["2026-09-18T10:00:00Z", "analyst-login", "yes", URL + "issuecomment-3"]])
 
     def test_owner_match_covers_open_questions_only_and_ignores_case(self):
         rows = {r[3]: r[2] for r in self.rows(self.replies("q"))}

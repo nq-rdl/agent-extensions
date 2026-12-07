@@ -90,10 +90,17 @@ cmd_pr_replies() (
   issues="$(_prr_get "$base/issues/$n/comments?per_page=100")" || _prr_unverified "gh could not read the pull request (offline, not signed in or no access)"
   pulls="$(_prr_get "$base/pulls/$n/comments?per_page=100")" || _prr_unverified "gh could not read the pull request (offline, not signed in or no access)"
   reviews="$(_prr_get "$base/pulls/$n/reviews?per_page=100")" || _prr_unverified "gh could not read the pull request (offline, not signed in or no access)"
-  local out
-  out="$(jq -r -n --argjson issues "$issues" --argjson pulls "$pulls" --argjson reviews "$reviews" \
+  # The responses go to jq through files: a long PR thread would exceed the kernel limit on one argument.
+  local out tmpd
+  tmpd="$(mktemp -d)" || _prr_unverified "the replies could not be read"
+  trap 'rm -rf "$tmpd"' EXIT
+  printf '%s' "$issues" >"$tmpd/issues.json"; printf '%s' "$pulls" >"$tmpd/pulls.json"
+  printf '%s' "$reviews" >"$tmpd/reviews.json"
+  out="$(jq -r -n --slurpfile issues_f "$tmpd/issues.json" --slurpfile pulls_f "$tmpd/pulls.json" \
+    --slurpfile reviews_f "$tmpd/reviews.json" \
     --argjson owners "$owners" --arg since "$since" --argjson epoch "$epoch" '
-    def epoch: capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+    $issues_f[0] as $issues | $pulls_f[0] as $pulls | $reviews_f[0] as $reviews
+    | def epoch: capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
       | (.d + "Z" | fromdateiso8601) - (if .z == "Z" then 0 else ((.z[0:1] + "1" | tonumber) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60)) end);
     def sinceEpoch: if $since == "" then null elif ($epoch | type) == "number" then $epoch else ($since | epoch) end;
     def later: [.created_at, .updated_at] | map(select(type == "string" and test("\\S"))) | if length == 0 then null else max_by(epoch) end;
