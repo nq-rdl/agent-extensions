@@ -177,7 +177,9 @@ class GuardHook(unittest.TestCase):
 
     def test_trailing_blanks_and_dots_in_a_record_name_get_the_same_check(self):
         # Some volumes ignore trailing blanks and dots, so review.json. is review.json there. The name check
-        # trims them for the authoritative documents as it does for SQL and table files.
+        # trims trailing dots for the authoritative documents as it does for SQL and table files. A path that ends
+        # in a blank is denied before the name check (#626): Claude Code trims the path, so the guard cannot check
+        # the raw string safely.
         store = self.root / ".sqlreview"
         unconfirmed = json.dumps(review_doc(assumptions=[item("A1", "x", status="pending")]))
         records = ("reviews/s/review.json", "reviews/s/scope.json", "reviews/s/explain.json",
@@ -191,12 +193,13 @@ class GuardHook(unittest.TestCase):
             self.assertIn(plain, ("deny", "ask"), rel)
             for tail in (".", " ", "..", ". ", " ."):
                 with self.subTest(rel=rel, tail=repr(tail)):
-                    self.assertEqual(verdict(store / (rel + tail)), plain)
-        for tail in (".", " "):
+                    expected = "deny" if tail.endswith(" ") else plain
+                    self.assertEqual(verdict(store / (rel + tail)), expected)
+        for tail, reason in ((".", "AskUserQuestion"), (" ", "no leading or trailing blank")):
             with self.subTest(write="review.json", tail=repr(tail)):
                 d = decision(run_hook(GUARD, write_event(self.reviews / "s" / ("review.json" + tail), unconfirmed, self.root), self.env))
                 self.assertEqual(d["permissionDecision"], "deny")
-                self.assertIn("AskUserQuestion", d["permissionDecisionReason"])
+                self.assertIn(reason, d["permissionDecisionReason"])
         self.assert_passthrough(run_hook(GUARD, write_event(self.reviews / "s" / "review.draft.json.", unconfirmed, self.root), self.env))
         self.assert_passthrough(run_hook(GUARD, write_event(self.reviews / "s" / "notes.json.", "{}", self.root), self.env))
 
