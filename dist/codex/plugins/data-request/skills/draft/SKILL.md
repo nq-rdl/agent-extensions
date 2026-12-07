@@ -118,6 +118,9 @@ Do not reword it, or the SQL header check fails.
 Builder SQL is generated, so commit it through the scaffold's amend guard:
 
 1. Write the SQL to `sql/v<N>/<name>_request.sql`. The `_request.sql` suffix is the naming rule.
+   Then run `bash "${PLUGIN_ROOT}/skills/setup/scripts/sqlreview.sh" lint --notes sql/v<N>/<name>_request.sql`.
+   It lints the `record_assumption` and `record_limitation` text in the header. Fix each hit in the builder
+   and write the SQL again before you record it. The review gate runs the same rules later.
 2. Run `pixi run --environment framework amend record sql/v<N>/<name>_request.sql --builder MODULE:FUNCTION
    --server ALIAS --input FILE` for it. Take `ALIAS` from the server configuration. Without `--server`, the
    guard records the scaffold default alias. Repeat `--input` once for each repo-local input of the builder.
