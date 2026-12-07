@@ -921,7 +921,7 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
   ([range(0; $L | length)] | group_by($sid[.]) | map(. as $ls
      | ($ls | map($C[.]) | join(" ")) as $ct | ($ls | map($S[.]) | join(" ")) as $st
      | {start: $ls[0], end: $ls[-1],
-        ins: [$ct | split(";")[] | . as $p | capture($insre; "i") | {t: (.t | norm), inline: ($p | literal_source)}],
+        ins: [$ct | split(";")[] | . as $p | (capture($insre; "i"), capture($selre; "i")) | {t: (.t | norm), inline: ($p | literal_source)}],
         crt: [$ct | split(";")[] | (capture($crere; "i"), capture($selre; "i")) | .t | norm],
         refs: [$st | gsub("DELETE[[:space:]]+FROM[[:space:]]+"; "DELETE "; "i") | split(";")[]
                | select(test("^[[:space:]]*(DROP|CREATE)[[:space:]]"; "i") | not)
@@ -941,9 +941,19 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
    | {line: ($i + 1), doc: (try ($L[$i][14:] | fromjson) catch null)}] as $heads
 | ([$heads[] | .line]) as $headlines
 | [$heads[] | select(.doc | type == "object") | .doc as $d | .line as $hl
-   | if ($d.name | safe_id) and ($d.table | type == "string" and startswith("#") and (.[1:] | safe_id))
-        and (($d.file // "x.csv") | safe_file)
-        and (($d.key // []) | type == "array") and (($d.columns // []) | type == "array")
+   # Each field is checked before it is echoed. A failing field is reported as null and its value never leaves the script.
+   | ($d.name | safe_id) as $nok
+   | ($d.table | type == "string" and startswith("#") and (.[1:] | safe_id)) as $tok
+   | (($d | has("file") | not) or ($d.file | safe_file)) as $fok
+   | (($d | has("kind") | not) or ($d.kind | type == "string" and IN("cohort", "reference", "handoff"))) as $kok
+   | (($d | has("format") | not) or ($d.format | type == "number" and (. == 1 or . == 2))) as $mok
+   | (($d.columns // []) | type == "array") as $cok
+   # A key member must be a declared column name. Without declared columns it must be a plain identifier.
+   | (if $cok and ($d | has("columns")) then [$d.columns[] | .name? | select(safe_id)] else null end) as $cnames
+   | (($d | has("key") | not)
+      or ($d.key | type == "array"
+          and all(.[]; . as $m | type == "string" and (if $cnames == null then safe_id else any($cnames[]; . == $m) end)))) as $yok
+   | if ($nok and $tok and $fok and $kok and $mok and $cok and $yok)
      then ($loadat[$d.name]) as $lp
        | (if $lp == null then null else blockend($lp) end) as $le
        | ($unmatchedat[$d.name]) as $up
@@ -966,7 +976,9 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
                                 | . == "personal" or . == "sensitive" or . == "health")) | .name]
                     + (if $k == "cohort" or $k == "handoff" then [($d.key // [])[] | select(safe_id)] else [] end)),
           needs: (if $k == "cohort" then null else "supplied_kinds" end)}
-     else {unsafe: $hl} end] as $decls
+     else {unsafe: true, line: $hl, name: (if $nok then $d.name else null end), kind: (if $kok then $d.kind else null end),
+           format: (if $mok then $d.format else null end), table: (if $tok then $d.table else null end),
+           key: (if $yok then $d.key else null end), file: (if $fok then ($d.file // null) else null end)} end] as $decls
 | ([$decls[] | .inline_all[]?]) as $inline
 | (["urn", "mrn", "study_?id", "person_?id", "patient_?id", "participant_?id", "alias", "nhi", "ur_?number"]
    + [$decls[] | .columns[]? | esc] | unique | join("|")) as $cols
@@ -981,12 +993,12 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
 | [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null) | $L[$i] as $x
    | select(($x | test($cmp; "i")) or ($x | test($rev; "i")) or ($x | test("\u0027[A-Za-z]{1,8}-?[0-9]{5,}\u0027")))
    | {line: ($i + 1), rule: "identifier-literal"}] as $idlit
-| {declarations: [$decls[] | select(has("unsafe") | not) | del(.kind_ok, .inline, .inline_all, .columns)],
+| {declarations: [$decls[] | del(.kind_ok, .inline, .inline_all, .columns)],
    literals: [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null)
               | select(($inline | index($i + 1)) == null) | select($L[$i] | test("\\bVALUES[[:space:]]*\\("; "i"))
               | {line: ($i + 1), rule: "values-list"}],
    findings: ([$heads[] | select(.doc | type != "object") | {line, rule: "header-unreadable"}]
-     + [$decls[] | select(has("unsafe")) | {line: .unsafe, rule: "unsafe-declaration"}]
+     + [$decls[] | select(has("unsafe")) | {line: .line, rule: "unsafe-declaration"}]
      + [$decls[] | select(has("unsafe") | not) | . as $d
         | (if .kind_ok then empty else {name: $d.name, rule: "kind-format"} end),
           (if .created then empty else {name: $d.name, rule: "not-created"} end),
@@ -1013,6 +1025,11 @@ cmd_supplied() {
   n="$(printf '%s' "$decls" | jq 'length')"
   # Provenance by existence in the git index only. No file under data/ is opened or read.
   while [ "$i" -lt "$n" ]; do
+    # An unsafe declaration has no checked name or file, so no path is built from it.
+    if [ "$(printf '%s' "$decls" | jq -r --argjson i "$i" '.[$i].unsafe // false')" = true ]; then
+      i=$((i + 1))
+      continue
+    fi
     name="$(printf '%s' "$decls" | jq -r --argjson i "$i" '.[$i].name')"
     file="$(printf '%s' "$decls" | jq -r --argjson i "$i" '.[$i].file // ""')"
     kind="$(printf '%s' "$decls" | jq -r --argjson i "$i" '.[$i].kind')"

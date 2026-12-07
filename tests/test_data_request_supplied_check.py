@@ -530,6 +530,70 @@ class ReviewFixes(Base):
         self.assertNotIn("not-created", self.rules(out))
 
 
+class SelectIntoAndDeclarationFields(Base):
+    """A SELECT INTO source is checked for inline values, and an invalid declaration field is never echoed (#516)."""
+
+    CREATE = 'CREATE TABLE "#SampleCodes" ("code" VARCHAR(20) NOT NULL);'
+
+    def codes(self, sql):
+        project = self.project(sql=sql, pointer=False, template=False)
+        r = project.sqlreview("supplied", SQL_PATH)
+        self.assertNotIn(LEAK, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def test_a_select_into_with_a_constant_source_is_an_inline_load(self):
+        loads = {
+            "string": "SELECT 'ZZTEST-1' AS code INTO \"#SampleCodes\";",
+            "number": 'SELECT 1 AS code INTO "#SampleCodes";',
+            "subselect": "SELECT (SELECT 'ZZTEST-1') AS code INTO \"#SampleCodes\";",
+            "unquoted": "SELECT 'ZZTEST-1' AS code INTO #SampleCodes;",
+        }
+        for name, stmt in loads.items():
+            with self.subTest(name):
+                out = self.codes(reference_sql().replace(self.CREATE, stmt))
+                self.assertIn("inline-load", self.rules(out))
+
+    def test_a_select_into_from_a_table_is_not_an_inline_load(self):
+        stmt = 'SELECT s.id AS code INTO "#SampleCodes" FROM "omop"."src" s;'
+        out = self.codes(reference_sql().replace(self.CREATE, stmt))
+        self.assertNotIn("inline-load", self.rules(out))
+
+    def header(self, key, value):
+        doc = json.loads(CODES_HEADER[len("-- @supplied: "):])
+        doc[key] = value
+        return "-- @supplied: " + json.dumps(doc)
+
+    def test_an_invalid_declaration_field_is_flagged_and_never_echoed(self):
+        bad = {
+            "key": [LEAK], "kind": LEAK, "format": LEAK, "name": LEAK, "table": "#" + LEAK,
+            "file": LEAK + "/x.csv",
+        }
+        for field, value in bad.items():
+            with self.subTest(field):
+                r, out = self.codes_raw(self.header(field, value))
+                self.assertNotIn(LEAK, r.stdout + r.stderr)
+                self.assertIn("unsafe-declaration", self.rules(out))
+                (d,) = out["declarations"]
+                self.assertIsNone(d[field])
+
+    def codes_raw(self, header):
+        project = self.project(sql=reference_sql(header), pointer=False, template=False)
+        r = project.sqlreview("supplied", SQL_PATH)
+        self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+        return r, json.loads(r.stdout)
+
+    def test_a_key_that_names_no_declared_column_is_unsafe(self):
+        r, out = self.codes_raw(self.header("key", ["other"]))
+        self.assertIn("unsafe-declaration", self.rules(out))
+        self.assertIsNone(out["declarations"][0]["key"])
+
+    def test_a_valid_declaration_is_echoed_unchanged(self):
+        out = self.codes(reference_sql())
+        (d,) = out["declarations"]
+        self.assertEqual((d["name"], d["kind"], d["format"], d["key"]), ("sample_codes", "reference", 2, ["code"]))
+        self.assertNotIn("unsafe-declaration", self.rules(out))
+
+
 class LeadingSemicolonAndComparisons(Base):
     """A leading semicolon and every comparison form are read like the plain forms (#516)."""
 
