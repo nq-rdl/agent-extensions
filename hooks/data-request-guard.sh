@@ -30,8 +30,8 @@
 # not silently pass. JSON in/out via jq, falling back to python3 for the event; neither present → deny. Empty or
 # malformed stdin, or a parser that fails on it → deny (#626).
 # A file path or search root with a blank at its start or end (the characters JavaScript trim removes) → deny (#626).
-# A file path or search root with a Unicode combining mark (the client NFC-normalizes, the guard compares bytes) → deny
-# (#626).
+# A file path or search root that NFC normalization changes (the client NFC-normalizes, the guard compares bytes) → deny;
+# without python3, any code point above 127 → deny (#626).
 # A file path or search root that starts with ~ → deny (#626). A field read that fails, a tool_name that is missing or
 # is not a string, and a Read, Write or Edit whose file_path is missing, empty or not a string → deny. Only a tool other
 # than the file tools passes without a path (#626).
@@ -143,7 +143,7 @@ sys.stdout.write(d)' "$1" 2>/dev/null
 }
 field_denied="The data-request guard could not read a field of this tool call (its parser failed, or the field is missing or is not a string where one is needed), so it cannot check the path and denies the call. Check that jq (1.6 or later) works, then try again."
 blank_denied="A path or search root with a blank at its start or end cannot be checked safely, because the client trims it before it uses it. Give a path with no leading or trailing blank."
-mark_denied="A path or search root with a combining mark (a letter and a separate accent) cannot be checked safely, because the client joins them into one character before it uses the path. Give the path in composed (NFC) form."
+mark_denied="A path or search root with a character that NFC normalization changes (a letter and a separate accent, Hangul jamo, or a compatibility character) cannot be checked safely, because the client rewrites it before it uses the path. Without python3 the guard cannot check any non-ASCII path. Give the path in composed (NFC) form."
 decide() { # <allow|deny|ask> <reason>
   # A decision that jq and python3 both fail to print would end in silence, which allows the call. Print a fixed deny
   # then (#626).
@@ -200,21 +200,21 @@ blank = "\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u200
 sys.exit(0 if isinstance(v, str) and v and (v[0] in blank or v[-1] in blank) else 1)' && edge=1 || edge=0
   fi
   [ "$edge" = 0 ] || decide deny "$blank_denied"
-  # The client NFC-normalizes a path, and the guard compares bytes. A decomposed name (a letter and a combining mark) can
-  # open a directory whose name is composed, so the guard denies a combining mark in U+0300-U+036F, U+1AB0-U+1AFF,
-  # U+1DC0-U+1DFF, U+20D0-U+20FF or U+FE20-U+FE2F. The cwd is not tested: the guard reads it from the event as given.
-  if command -v jq >/dev/null 2>&1; then
-    printf '%s' "$input" | jq -e 'def mark: (. >= 768 and . <= 879) or (. >= 6832 and . <= 6911) or (. >= 7616 and . <= 7679) or (. >= 8400 and . <= 8447) or (. >= 65056 and . <= 65071);
-      (if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path else null end)
-      | type == "string" and any(explode[]; mark)' >/dev/null 2>&1 && mark=1 || mark=0
-  else
-    printf '%s' "$input" | python3 -c 'import json,re,sys
+  # The client NFC-normalizes a path, and the guard compares bytes. A decomposed name can open a directory whose name is
+  # composed: a letter and a combining mark, Hangul jamo, or a singleton such as U+212B. So the guard denies a path that
+  # NFC would change. Without python3 it cannot check, so it denies any code point above 127. The cwd is not tested: the
+  # guard reads it from the event as given.
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$input" | python3 -c 'import json,sys,unicodedata
 try: d = json.load(sys.stdin)
 except Exception: sys.exit(1)
 t = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
 k = "path" if d.get("tool_name") in ("Grep", "Glob") else "file_path" if d.get("tool_name") in ("Read", "Write", "Edit") else None
 v = t.get(k) if k else None
-sys.exit(0 if isinstance(v, str) and re.search("[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]", v) else 1)' && mark=1 || mark=0
+sys.exit(0 if isinstance(v, str) and unicodedata.normalize("NFC", v) != v else 1)' && mark=1 || mark=0
+  else
+    printf '%s' "$input" | jq -e '(if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path else null end)
+      | type == "string" and any(explode[]; . > 127)' >/dev/null 2>&1 && mark=1 || mark=0
   fi
   [ "$mark" = 0 ] || decide deny "$mark_denied"
 esac

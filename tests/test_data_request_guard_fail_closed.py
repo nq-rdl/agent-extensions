@@ -751,9 +751,9 @@ class CombiningMarks(unittest.TestCase):
                 self.assert_nfc_deny(tool, str(decomposed))
         self.assert_nfc_deny("Read", str(decomposed / "data" / "00_raw" / "ids.csv"))
 
-    def test_a_combining_mark_from_each_range_is_denied(self):
-        for mark in ("\u0300", "\u036f", "\u1ab0", "\u1aff", "\u1dc0", "\u1dff", "\u20d0", "\u20ff", "\ufe20",
-                     "\ufe2f"):
+    def test_a_combining_mark_that_composes_is_denied(self):
+        # The guard now asks NFC itself, so a mark with no composed form (U+036F, U+1AB0 and the like) changes nothing.
+        for mark in ("\u0300", "\u0301", "\u0302", "\u0308", "\u030c"):
             with self.subTest(code=hex(ord(mark))):
                 self.assert_nfc_deny("Grep", "src/e" + mark + "x")
                 self.assert_nfc_deny("Read", str(self.t.root / "src" / ("a" + mark + ".py")))

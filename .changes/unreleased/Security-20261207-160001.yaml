@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard denies a path that NFC normalization changes, and any non-ASCII path without python3 (#626)'
+time: 2026-12-07T16:00:01.000000000Z
