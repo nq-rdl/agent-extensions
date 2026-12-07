@@ -417,6 +417,13 @@ walk_dir() {
     if [ -d "$target" ]; then
       if [ -e "$target/data/00_raw" ] || [ -L "$target/data/00_raw" ]; then decide deny "$above_denied"; fi
       case "$target" in */[dD][aA][tT][aA]) if [ -e "$target/00_raw" ] || [ -L "$target/00_raw" ]; then decide deny "$above_denied"; fi ;; esac
+      # A link that is itself named data (any case) acts as the data directory of its project, whatever its target is called.
+      case "${entry##*/}" in
+        [dD][aA][tT][aA])
+          for raw_name in "$target"/00_[rR][aA][wW]; do
+            if [ -e "$raw_name" ] || [ -L "$raw_name" ]; then decide deny "$above_denied"; fi
+          done ;;
+      esac
     fi
     while IFS= read -r r; do
       [ -n "$r" ] || continue

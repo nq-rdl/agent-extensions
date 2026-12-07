@@ -572,6 +572,30 @@ class WalkLinks(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.assertEqual(run_guard(self.t.event(tool, str(root)))[:2], ("allow", ""))
 
+    def test_a_link_named_data_to_a_directory_that_holds_00_raw_is_denied(self):
+        store = self.t.top / "store" / "foo"
+        (store / "00_raw").mkdir(parents=True)
+        (store / "00_raw" / "ids.csv").write_text("study_id\nZZTEST-005\n")
+        proj = self.t.top / "ws5" / "proj"
+        proj.mkdir(parents=True)
+        for i, name in enumerate(("data", "DATA")):
+            link = self.t.top / f"ws5{i}" / "proj" / name
+            link.parent.mkdir(parents=True)
+            link.symlink_to(store)
+            for tool in ("Grep", "Glob"):
+                with self.subTest(name=name, tool=tool):
+                    self.assert_raw_deny(tool, self.t.top / f"ws5{i}")
+
+    def test_a_link_named_data_to_a_clean_directory_passes(self):
+        store = self.t.top / "store" / "bar"
+        store.mkdir(parents=True)
+        proj = self.t.top / "ws6" / "proj"
+        proj.mkdir(parents=True)
+        (proj / "data").symlink_to(store)
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool, str(self.t.top / "ws6")))[:2], ("allow", ""))
+
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class DepthBackstop(unittest.TestCase):
