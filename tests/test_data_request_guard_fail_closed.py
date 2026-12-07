@@ -820,20 +820,28 @@ class NfcChanges(unittest.TestCase):
                 self.assertEqual(run_guard(self.t.event(tool, str(clean)))[:2], ("allow", ""))
 
     def no_python_path(self):
-        """A PATH directory that links every tool on the real PATH except python."""
+        """A PATH directory that links every tool on the real PATH except python, resolved as a shell does: the first
+        executable file of each name in PATH order wins. A dangling link or a non-executable entry is skipped, so it
+        cannot hide a later real tool. Any other error fails the test, because a PATH that silently lacks a tool would
+        let a deny come from the missing tool rather than from the missing python3."""
         bin_dir = self.t.top / "nopy"
         bin_dir.mkdir()
         for d in os.environ["PATH"].split(os.pathsep):
             if not os.path.isdir(d):
                 continue
-            for name in os.listdir(d):
-                if name.startswith("python") or (bin_dir / name).exists():
+            for name in sorted(os.listdir(d)):
+                src = os.path.join(d, name)
+                if name.startswith("python") or os.path.lexists(bin_dir / name):
                     continue
-                try:
-                    (bin_dir / name).symlink_to(os.path.join(d, name))
-                except OSError:
-                    pass
-        return {"PATH": str(bin_dir)}
+                if not (os.path.isfile(src) and os.access(src, os.X_OK)):
+                    continue
+                (bin_dir / name).symlink_to(src)
+        path = str(bin_dir)
+        needed = ("bash", "jq", "awk", "find", "readlink", "tr", "timeout", "grep", "sed", "dirname", "basename", "wc")
+        for tool in needed:
+            self.assertIsNotNone(shutil.which(tool, path=path), f"{tool} is missing from the python-free PATH")
+        self.assertIsNone(shutil.which("python3", path=path))
+        return {"PATH": path}
 
     def test_without_python3_any_non_ascii_path_is_denied(self):
         env = self.no_python_path()
