@@ -87,10 +87,17 @@ class GuardHook(unittest.TestCase):
             with self.subTest(ev["tool_input"]["file_path"]):
                 self.assert_passthrough(run_hook(GUARD, ev, self.env))
 
-    def test_other_tools_and_malformed_stdin_are_noops(self):
+    def test_other_tools_are_noops(self):
         self.assert_passthrough(run_hook(GUARD, {"tool_name": "Bash", "tool_input": {"command": "echo x > .sqlreview/reviews/a/review.json"}}, self.env))
-        self.assert_passthrough(run_hook(GUARD, "not json", self.env))
-        self.assert_passthrough(run_hook(GUARD, "", self.env))
+
+    def test_malformed_or_empty_stdin_is_denied(self):
+        # The hook runs only for the file tools. An event it cannot parse names no path to check, so it fails closed
+        # (#626): a broken parser must not allow every call.
+        for stdin in ("not json", ""):
+            with self.subTest(stdin=stdin):
+                r = run_hook(GUARD, stdin, self.env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(decision(r)["permissionDecision"], "deny")
 
     def test_confirmed_review_write_is_allowed(self):
         f = self.reviews / "reports__monthly" / "review.json"
@@ -131,6 +138,18 @@ class GuardHook(unittest.TestCase):
         d = decision(run_hook(GUARD, write_event(self.reviews / "s" / "review.json", "{oops", self.root), self.env))
         self.assertEqual(d["permissionDecision"], "deny")
 
+    def test_empty_blank_or_non_json_record_names_the_content_not_the_tools(self):
+        # The guard must blame the content, not jq or python3, when a record is not one JSON value (#626).
+        paths = (self.reviews / "s" / "review.json", self.root / ".sqlreview" / "releases" / "v1" / "release.json")
+        for path in paths:
+            for content in ("", "   ", "notjson"):
+                with self.subTest(path=path.name, content=content):
+                    d = decision(run_hook(GUARD, write_event(path, content, self.root), self.env))
+                    reason = d["permissionDecisionReason"]
+                    self.assertEqual(d["permissionDecision"], "deny")
+                    self.assertNotIn("could not run its check", reason)
+                    self.assertTrue(path.name in reason or "not valid JSON" in reason, reason)
+
     def test_edit_of_authoritative_json_is_denied(self):
         for name in ("review.json", "scope.json"):
             with self.subTest(name):
@@ -170,7 +189,9 @@ class GuardHook(unittest.TestCase):
 
     def test_trailing_blanks_and_dots_in_a_record_name_get_the_same_check(self):
         # Some volumes ignore trailing blanks and dots, so review.json. is review.json there. The name check
-        # trims them for the authoritative documents as it does for SQL and table files.
+        # trims trailing dots for the authoritative documents as it does for SQL and table files. A path that ends
+        # in a blank is denied before the name check (#626): Claude Code trims the path, so the guard cannot check
+        # the raw string safely.
         store = self.root / ".sqlreview"
         unconfirmed = json.dumps(review_doc(assumptions=[item("A1", "x", status="pending")]))
         records = ("reviews/s/review.json", "reviews/s/scope.json", "reviews/s/explain.json",
@@ -184,12 +205,13 @@ class GuardHook(unittest.TestCase):
             self.assertIn(plain, ("deny", "ask"), rel)
             for tail in (".", " ", "..", ". ", " ."):
                 with self.subTest(rel=rel, tail=repr(tail)):
-                    self.assertEqual(verdict(store / (rel + tail)), plain)
-        for tail in (".", " "):
+                    expected = "deny" if tail.endswith(" ") else plain
+                    self.assertEqual(verdict(store / (rel + tail)), expected)
+        for tail, reason in ((".", "AskUserQuestion"), (" ", "no leading or trailing blank")):
             with self.subTest(write="review.json", tail=repr(tail)):
                 d = decision(run_hook(GUARD, write_event(self.reviews / "s" / ("review.json" + tail), unconfirmed, self.root), self.env))
                 self.assertEqual(d["permissionDecision"], "deny")
-                self.assertIn("AskUserQuestion", d["permissionDecisionReason"])
+                self.assertIn(reason, d["permissionDecisionReason"])
         self.assert_passthrough(run_hook(GUARD, write_event(self.reviews / "s" / "review.draft.json.", unconfirmed, self.root), self.env))
         self.assert_passthrough(run_hook(GUARD, write_event(self.reviews / "s" / "notes.json.", "{}", self.root), self.env))
 

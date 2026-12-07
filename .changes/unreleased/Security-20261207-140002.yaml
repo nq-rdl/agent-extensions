@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard searches a Grep or Glob root as the client reads it when a link and .. are used (#626)'
+time: 2026-12-07T14:00:02.000000000Z

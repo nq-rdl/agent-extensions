@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard denies an empty or malformed hook event instead of allowing it (#626)'
+time: 2026-12-07T12:00:05.000000000Z

@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard denies a brace in a Grep glob or Glob pattern that builds a .. segment (#626)'
+time: 2026-12-07T15:00:01.000000000Z
