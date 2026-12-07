@@ -90,8 +90,10 @@
 #                              unverified  changed, and an acceptance names RUN and the fingerprint, but its source
 #                                          comment is not verified: the hold (exit 12). acceptance_source gives
 #                                          {state: unverified (the GitHub REST API could not be read) or refuted
-#                                          (the comment does not exist, is by another login, or does not name and
-#                                          accept RUN), reason}. Offline is never verified
+#                                          (the comment does not exist, is by another login, or does not name RUN
+#                                          and hold accept, accepted, accepts or accepting as a whole word),
+#                                          reason}. Every candidate acceptance is tried in order, and the first
+#                                          that verifies counts. Offline is never verified
 #                              not-pinned  no environment pin was found at either commit, so the environment is
 #                                          not compared (exit 0)
 #                            environment_sha256 is the fingerprint of the execution dependencies at HEAD, so an
@@ -1614,25 +1616,39 @@ cmd_environment() {
          | select(.run_commit == $run and .environment_sha256 == $fp)
          | {ticket: $t, by, at, source, head_sha}] | .[]')" || cands=""
       # An acceptance counts only when its head_sha is HEAD or an ancestor of it, so a copied entry fails.
-      acc=null
+      valid=""
       while IFS= read -r cand; do
         [ -n "$cand" ] || continue
         sha="$(printf '%s' "$cand" | jq -r .head_sha)"
         case "$sha" in *[!0-9a-f]*|"") continue ;; esac
         [ "${#sha}" = 40 ] || continue
         git -C "$SR_ROOT" cat-file -e "$sha^{commit}" 2>/dev/null || continue
-        if git -C "$SR_ROOT" merge-base --is-ancestor "$sha" "$head" 2>/dev/null; then acc="$cand"; break; fi
+        if git -C "$SR_ROOT" merge-base --is-ancestor "$sha" "$head" 2>/dev/null; then valid="$valid$cand"$'\n'; fi
       done <<EOA
 $cands
 EOA
       lapsed="$(printf '%s' "$ledger" | jq -r --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
         [pool[] | (.environment_acceptances // [])[] | select(.run_commit == $run and .environment_sha256 != $fp)] | length')" || lapsed=0
       # The human rule (#570): the acceptance counts only when its source comment is verified. Offline, without
-      # credentials or on an API error it is unverified, and the hold stays.
-      if [ "$acc" != null ]; then
-        srccheck="$(sr_gh_source_check "$(printf '%s' "$acc" | jq -r .source)" "$(printf '%s' "$acc" | jq -r .by)" acceptance "$run")"
-        srcstate="${srccheck%%$'\t'*}"
-        [ "$srcstate" = verified ] || srcreason="${srccheck#*$'\t'}"
+      # credentials or on an API error it is unverified, and the hold stays. Every candidate is tried in order, and
+      # the first one that verifies wins. Without one, the first candidate reports its state. An environment with no
+      # change never reads the network, because no acceptance can matter.
+      if [ -n "$valid" ] && [ "$(printf '%s' "$r" | jq -cS .)" != "$(printf '%s' "$h" | jq -cS .)" ]; then
+        while IFS= read -r cand; do
+          [ -n "$cand" ] || continue
+          srccheck="$(sr_gh_source_check "$(printf '%s' "$cand" | jq -r .source)" "$(printf '%s' "$cand" | jq -r .by)" acceptance "$run")"
+          if [ "$acc" = null ]; then
+            acc="$cand"; srcstate="${srccheck%%$'\t'*}"; srcreason=""
+            [ "$srcstate" = verified ] || srcreason="${srccheck#*$'\t'}"
+          fi
+          if [ "${srccheck%%$'\t'*}" = verified ]; then
+            acc="$cand"; srcstate=verified; srcreason=""; break
+          fi
+        done <<EOV
+$valid
+EOV
+      elif [ -n "$valid" ]; then
+        acc="${valid%%$'\n'*}"
       fi
     else
       ledger_ok=false

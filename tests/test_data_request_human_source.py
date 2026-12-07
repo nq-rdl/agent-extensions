@@ -14,6 +14,7 @@ import importlib
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -37,7 +38,7 @@ MARKER = "ZZTEST-BODY-MARKER"
 
 
 def good_waiver_comment(**over):
-    c = gh_mock.comment("engineer-handle", f"I waive unit-tests at this head. {MARKER}", issue_url=THREAD_ISSUE)
+    c = gh_mock.comment("engineer-handle", f"I waive unit-tests at {HEAD[:7]}. {MARKER}", issue_url=THREAD_ISSUE)
     c.update(over)
     return c
 
@@ -65,13 +66,47 @@ class WaiverSource(unittest.TestCase):
                                  "https://github.com/example-org/example-request/pull/4#issuecomment-1001"]])
         self.assertNotIn(MARKER, r.stdout + r.stderr)
 
+    def test_the_head_may_be_named_in_upper_case_and_longer_than_seven_characters(self):
+        for text in (f"waive unit-tests {HEAD[:7].upper()}", f"waived unit-tests at {HEAD[:20]}."):
+            with self.subTest(text=text):
+                rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=text)})
+                self.assertEqual(rows[0][0], "waived")
+
+    def test_the_check_name_is_a_whole_token(self):
+        for text, ok in ((f"waive (unit-tests) {HEAD[:7]}", True), (f"waive unit-tests, {HEAD[:7]}", True),
+                         (f"waive my.unit-tests {HEAD[:7]}", False), (f"waive unit_tests-x {HEAD[:7]}", False),
+                         (f"waive xunit-tests {HEAD[:7]}", False)):
+            with self.subTest(text=text):
+                rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=text)})
+                self.assertEqual(rows[0][0], "waived" if ok else "refuted")
+
+    def test_a_check_name_with_regex_characters_matches_literally(self):
+        rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=f"waive a+b {HEAD[:7]}")},
+                            waivers=[waiver(check="a+b")])
+        self.assertEqual(rows[0][0], "waived")
+        rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=f"waive aab {HEAD[:7]}")},
+                            waivers=[waiver(check="a+b")])
+        self.assertEqual(rows[0][0], "refuted")
+
+    def test_the_api_call_pins_the_host(self):
+        self.rows({ISSUE_PATH: good_waiver_comment()})
+        argv = gh_mock.calls(self.env)[0]["argv"]
+        self.assertEqual(argv[argv.index("--hostname") + 1], "github.com")
+
+    def test_an_unknown_kind_is_never_verified(self):
+        self.env.update(gh_mock.install(self.root, {ISSUE_PATH: good_waiver_comment()}))
+        script = (f'. "{base.SCRIPT.parent}/sqlreview-ghsource.sh"; sr_gh_source_check '
+                  '"https://github.com/example-org/example-request/pull/4#issuecomment-1001" engineer-handle bogus x')
+        r = subprocess.run(["bash", "-c", script], env={**os.environ, **self.env}, capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "unverified\tunknown source kind", r.stderr)
+
     def test_a_login_that_differs_only_in_case_is_the_same_login(self):
         rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(user={"login": "Engineer-Handle"})})
         self.assertEqual(rows[0][0], "waived")
 
     def test_review_and_review_line_links_are_read_from_their_endpoints(self):
-        review = gh_mock.comment("engineer-handle", "Waived: unit-tests", pull_request_url=THREAD_PULL)
-        line = gh_mock.comment("engineer-handle", "Waive unit-tests here", pull_request_url=THREAD_PULL)
+        review = gh_mock.comment("engineer-handle", f"Waived: unit-tests at {HEAD[:7]}", pull_request_url=THREAD_PULL)
+        line = gh_mock.comment("engineer-handle", f"Waive unit-tests at {HEAD[:7]} here", pull_request_url=THREAD_PULL)
         base_src = "https://github.com/example-org/example-request/pull/4#"
         rows, _ = self.rows({REVIEW_PATH: review, LINE_PATH: line}, waivers=[
             waiver(source=base_src + "pullrequestreview-77"),
@@ -90,7 +125,13 @@ class WaiverSource(unittest.TestCase):
             ("other thread", good_waiver_comment(
                 issue_url="https://api.github.com/repos/example-org/example-request/issues/5"),
              "the source comment belongs to another pull request or issue"),
-            ("missing", 404, "the source comment does not exist"),
+            ("missing", 404, "the source comment does not exist or is not visible to these credentials"),
+            ("no head", good_waiver_comment(body=f"I waive unit-tests at this head. {MARKER}"),
+             "the source comment does not name the head of the waiver"),
+            ("unwaived", good_waiver_comment(body=f"unwaived: unit-tests {HEAD[:7]} {MARKER}"),
+             "the source comment does not waive the named check"),
+            ("longer check name", good_waiver_comment(body=f"waive unit-tests-fast {HEAD[:7]} {MARKER}"),
+             "the source comment does not waive the named check"),
         ]
         for name, answer, reason in cases:
             with self.subTest(case=name):
@@ -153,6 +194,7 @@ class AcceptanceSource(envmod.AcceptanceBase):
         return gh_mock.comment(login, text, issue_url=thread)
 
     PATH = "repos/example-org/THHSRDLENQ-99186/issues/comments/1001"
+    SRC = "https://github.com/example-org/THHSRDLENQ-99186/pull/4#issuecomment-"
 
     def test_a_verified_acceptance_lifts_the_hold(self):
         r = self.accept({self.PATH: self.body(f"I accept the relock for run {self.c.run_commit[:12]}.")})
@@ -160,6 +202,27 @@ class AcceptanceSource(envmod.AcceptanceBase):
         doc = json.loads(r.stdout)
         self.assertEqual(doc["status"], "accepted")
         self.assertEqual(doc["acceptance_source"], {"state": "verified", "reason": None})
+
+    def test_a_whole_word_is_needed_for_the_decision(self):
+        r = self.accept({self.PATH: self.body(f"unacceptable for run {self.c.run_commit[:12]}")})
+        doc = json.loads(r.stdout)
+        self.assertEqual(doc["acceptance_source"], {
+            "state": "refuted", "reason": "the source comment does not accept the named run commit"})
+
+    def test_an_unchanged_environment_makes_no_call(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            child = envmod.Child(tmp)
+            fp = json.loads(child.environment().stdout)["environment_sha256"]
+            acc = envmod.acceptance(child.run_commit, fp, child.head())
+            child.write(".sqlreview/ledger.json", envmod.ledger([envmod.entry(environment_acceptances=[acc])]))
+            child.commit("ledger")
+            env = gh_mock.install(tmp, {})
+            with mock.patch.dict(os.environ, env):
+                r = child.environment()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout)["status"], "unchanged")
+            self.assertEqual(gh_mock.calls(env), [])
 
     def test_an_offline_acceptance_is_unverified_and_holds(self):
         r = self.accept({self.PATH: "offline"})

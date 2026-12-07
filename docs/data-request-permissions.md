@@ -47,15 +47,18 @@ The human rule applies to waivers and acceptances:
 - `ledger waivers` and `release.sh environment` read the `source` comment
   through the GitHub REST API. The comment must exist on the pull request or
   issue that the link names, its author must be the login in `by`, and its body
-  must hold the decision. A waiver names the check. An acceptance names the run
-  commit.
+  must hold the decision. A waiver names the check and its head, and holds a
+  form of "waive" as a whole word. An acceptance names the run commit and holds
+  a form of "accept" as a whole word. The check name is a whole token.
 - Offline, without credentials or after an API error, the result is
   "unverified", and the gate holds. It is never treated as verified.
 
 Residual risk: agents post under a human account. The source check proves that
 the login in `by` wrote a comment that names the decision. It cannot tell an
 agent from a human. An agent must never write a waiver or acceptance comment for
-the human.
+the human. The check does not read negation, such as "not waive". It does not
+bind the comment to the deliverable PR. An acceptance comment names the run, not
+the environment fingerprint.
 
 ## If the runtime denies an action
 

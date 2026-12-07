@@ -230,7 +230,7 @@ class LedgerGateWaivers(unittest.TestCase):
         other = "fedcba9876543210fedcba9876543210fedcba98"
         # The waived row needs a verified source comment (#570). The GitHub API is mocked.
         self.env.update(gh_mock.install(self.root, {"repos/example-org/example-request/issues/comments/1001":
-            gh_mock.comment("engineer-handle", "I waive unit-tests for this head.",
+            gh_mock.comment("engineer-handle", f"I waive unit-tests at {self.HEAD[:7]}.",
                             issue_url="https://api.github.com/repos/example-org/example-request/issues/4")}))
         self.save(self.with_waivers(waiver(), waiver(check="framework-tests", head_sha=other)))
         rows = self.run_helper("waivers", TICKET, self.HEAD).stdout.splitlines()

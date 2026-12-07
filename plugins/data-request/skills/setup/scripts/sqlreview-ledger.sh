@@ -47,7 +47,7 @@ ledger_waivers() {
   while IFS="$tab" read -r state gate check by at source; do
     [ -n "$state" ] || continue
     if [ "$state" = lapsed ]; then printf '%s\t%s\t%s\t%s\n' "$state" "$gate" "$check" "$by"; continue; fi
-    verdict="$(sr_gh_source_check "$source" "$by" waiver "$check")"
+    verdict="$(sr_gh_source_check "$source" "$by" waiver "$check" "$head")"
     case "$verdict" in
       verified) printf 'waived\t%s\t%s\t%s\t%s\t%s\n' "$gate" "$check" "$by" "$at" "$source" ;;
       *) printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${verdict%%"$tab"*}" "$gate" "$check" "$by" "$at" "$source" "${verdict#*"$tab"}" ;;

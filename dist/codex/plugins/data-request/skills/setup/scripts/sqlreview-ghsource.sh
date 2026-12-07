@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The source check of the human rule (#570): a gate waiver or an environment acceptance counts only when its source
-# comment exists on GitHub, its author is the login in by, and its body holds the decision. Sourced by sqlreview.sh
+# comment exists on GitHub, its author is the login in by, and its body holds the decision. A waiver body names the
+# check and its head and holds a form of "waive". An acceptance body names the run and holds a form of "accept". The
+# decision words are whole words. Sourced by sqlreview.sh
 # (ledger waivers) and release.sh (environment). Bash 3.2 + jq 1.6.
 #
 # This is the one network read of the data-request helpers. It uses the GitHub REST API through gh api, or through
@@ -18,9 +20,9 @@ sr_gh_api() {
   tmp="$(mktemp)" || { SR_GH_REASON="cannot create a temporary file"; return 1; }
   if command -v gh >/dev/null 2>&1; then
     if command -v timeout >/dev/null 2>&1; then
-      out="$(timeout 30 gh api -H 'Accept: application/vnd.github+json' "$path" </dev/null 2>"$tmp")" || rc=$?
+      out="$(timeout 30 gh api --hostname github.com -H 'Accept: application/vnd.github+json' "$path" </dev/null 2>"$tmp")" || rc=$?
     else
-      out="$(gh api -H 'Accept: application/vnd.github+json' "$path" </dev/null 2>"$tmp")" || rc=$?
+      out="$(gh api --hostname github.com -H 'Accept: application/vnd.github+json' "$path" </dev/null 2>"$tmp")" || rc=$?
     fi
     if [ "$rc" = 0 ]; then rm -f "$tmp"; SR_GH_JSON="$out"; return 0; fi
     if grep -q 'HTTP 404' "$tmp" 2>/dev/null; then rm -f "$tmp"; return 3; fi
@@ -48,16 +50,17 @@ sr_gh_api() {
   esac
 }
 
-# sr_gh_source_check URL BY KIND NAME: one line on stdout, never a comment body.
+# sr_gh_source_check URL BY KIND NAME [HEAD]: one line on stdout, never a comment body.
 #   verified
 #   unverified<TAB><reason>   the comment could not be read (offline, no credentials, API error): hold
 #   refuted<TAB><reason>      the comment was read, or does not exist, and it fails a rule: hold
-# KIND waiver: NAME is the check name, and the body must name it and hold a form of "waive".
-# KIND acceptance: NAME is the full run commit, and the body must hold its first 7 characters or more and a form of
-# "accept". The comment must belong to the PR or issue that the link names, and its author login must equal BY
+# KIND waiver: NAME is the check name and HEAD is the head of the waiver. The body must name the check as a whole
+# token, hold its head (7 characters or more, any case) and hold waive, waived, waives, waiving or waiver as a whole
+# word. KIND acceptance: NAME is the full run commit. The body must hold its first 7 characters or more and accept,
+# accepted, accepts or accepting as a whole word. Any other KIND is unverified. The comment must belong to the PR or issue that the link names, and its author login must equal BY
 # (GitHub logins ignore case).
 sr_gh_source_check() {
-  local url="$1" by="$2" kind="$3" name="$4" re owner repo type num frag id path bind rc=0 verdict
+  local url="$1" by="$2" kind="$3" name="$4" head="${5:-}" re owner repo type num frag id path bind rc=0 verdict
   re='^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(pull|issues)/([1-9][0-9]*)#(issuecomment-|pullrequestreview-|discussion_r)([0-9]+)$'
   if ! [[ "$url" =~ $re ]]; then
     printf 'refuted\tthe source is not a link to a GitHub comment, review or review-line comment\n'; return 0
@@ -75,21 +78,31 @@ sr_gh_source_check() {
   sr_gh_api "$path" || rc=$?
   case "$rc" in
     0) ;;
-    3) printf 'refuted\tthe source comment does not exist\n'; return 0 ;;
+    3) printf 'refuted\tthe source comment does not exist or is not visible to these credentials\n'; return 0 ;;
     *) printf 'unverified\t%s\n' "$SR_GH_REASON"; return 0 ;;
   esac
-  verdict="$(printf '%s' "$SR_GH_JSON" | jq -r --arg by "$by" --arg kind "$kind" --arg name "$name" --arg bind "$bind" \
+  case "$kind" in
+    waiver|acceptance) ;;
+    *) printf 'unverified\tunknown source kind\n'; return 0 ;;
+  esac
+  verdict="$(printf '%s' "$SR_GH_JSON" | jq -r --arg by "$by" --arg kind "$kind" --arg name "$name" --arg head "$head" \
+    --arg bind "$bind" \
     --arg thread "repos/$owner/$repo/$( [ "$bind" = issue ] && printf issues || printf pulls )/$num" '
     def lc: ascii_downcase;
+    def esc: gsub("(?<c>[][\\.^$*+?(){}|/-])"; "\\\(.c)");
+    def word($w): test("(^|[^A-Za-z0-9_])(" + $w + ")($|[^A-Za-z0-9_])"; "i");
+    def token($n): ($n | esc) as $e | test("(^|[^A-Za-z0-9_.-])" + $e + "($|[^A-Za-z0-9_.-])"; "i");
     if type != "object" or (.user.login | type) != "string" then "unverified\tthe GitHub API answer has no author"
     else
       ((if $bind == "issue" then .issue_url else .pull_request_url end) // "") as $u
       | (.body // "") as $body
       | if ($u | lc | endswith("/" + ($thread | lc)) | not) then "refuted\tthe source comment belongs to another pull request or issue"
         elif (.user.login | lc) != ($by | lc) then "refuted\tthe author of the source comment is not the login in by"
-        elif $kind == "waiver" and (($body | lc | contains($name | lc)) and ($body | test("waiv"; "i")) | not)
+        elif $kind == "waiver" and (($body | token($name)) and ($body | word("waive|waived|waives|waiving|waiver")) | not)
         then "refuted\tthe source comment does not waive the named check"
-        elif $kind == "acceptance" and (($body | lc | contains($name | .[0:7] | lc)) and ($body | test("accept"; "i")) | not)
+        elif $kind == "waiver" and (($head | length) < 7 or (($body | lc | contains($head[0:7] | lc)) | not))
+        then "refuted\tthe source comment does not name the head of the waiver"
+        elif $kind == "acceptance" and (($body | lc | contains($name | .[0:7] | lc)) and ($body | word("accept|accepted|accepts|accepting")) | not)
         then "refuted\tthe source comment does not accept the named run commit"
         else "verified" end
     end' 2>/dev/null)" || verdict="$(printf 'unverified\tthe GitHub API answer is not valid JSON')"

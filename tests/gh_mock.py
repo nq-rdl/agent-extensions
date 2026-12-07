@@ -28,7 +28,9 @@ with open(os.environ["FAKE_GH_LOG"], "a") as log:
 if name == "gh":
     if data.get("__gh") == "unauthenticated":
         sys.stderr.write("To get started with GitHub CLI, please run:  gh auth login\n"); sys.exit(4)
-    path = [a for a in sys.argv[1:] if not a.startswith("-") and a not in ("api", "Accept: application/vnd.github+json")][-1]
+    rest = sys.argv[1:]
+    skip = {i + 1 for i, a in enumerate(rest) if a in ("--hostname", "-H")}
+    path = [a for i, a in enumerate(rest) if i not in skip and not a.startswith("-") and a != "api"][-1]
     ans = data.get(path, 404)
     if ans == 404:
         sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)

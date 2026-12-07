@@ -163,7 +163,7 @@ prepares and publishes the release. Never direct the engineer to release.
    the ``environment_sha256`` that the command printed, commit the ledger and run the command again.
    The command reads the source comment through the GitHub REST API. The acceptance counts only when
    the comment exists, its author is the login in ``by``, and its body names the run commit (seven
-   characters or more) and accepts it. Otherwise the status is ``unverified`` and the hold stays
+   characters or more) and holds "accept", "accepted", "accepts" or "accepting" as a whole word. Otherwise the status is ``unverified`` and the hold stays
    (exit 12). ``acceptance_source.state`` is ``unverified`` when the comment could not be read, and
    ``refuted`` when it fails a rule.
    Never write that comment or the acceptance on your own. A CI waiver does not accept a changed
@@ -178,8 +178,8 @@ prepares and publishes the release. Never direct the engineer to release.
    ``bash "$S/sqlreview.sh" ledger waivers "$TICKET" "$PR_HEAD"``, with ``TICKET`` set
    to the ticket of the entry. The command reads each source comment through the GitHub REST API
    (``gh api``, or ``curl`` with ``GH_TOKEN``). A ``waived`` row is a verified waiver: the comment
-   exists, its author is the login in ``by``, and its body names the check and waives it. The row
-   names the check, ``by``, the date and the source comment. Confirm that the comment also names the head.
+   exists, its author is the login in ``by``, and its body names the check and the head, and holds a form of "waive" as a whole word. The row
+   names the check, ``by``, the date and the source comment.
    An ``unverified`` row means that the comment could not be read: offline, without credentials or
    after an API error. A ``refuted`` row means that the comment fails a rule. Its last field names
    the rule. Neither row passes the gate. Run the command again with GitHub access, or ask the
