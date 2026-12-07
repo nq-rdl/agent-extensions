@@ -290,6 +290,22 @@ class Packaged(Base):
         self.assertIsNone(out["runtime"]["version"])
         self.assertEqual(set(self.states(out).values()), {"unknown"})
 
+    def test_a_lock_entry_with_no_revision_withholds_the_guarantees(self):
+        files = packaged_files()
+        files["pixi.lock"] = files["pixi.lock"].replace("&rev=v0.5.11", "")
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertTrue(any("runtime" in p and "revision" in p for p in out["problems"]), out["problems"])
+        self.assertIsNone(out["runtime"]["version"])
+        self.assertEqual(set(self.states(out).values()), {"unknown"})
+
+    def test_a_framework_lock_entry_with_no_revision_withholds_the_framework_guarantees(self):
+        files = packaged_files()
+        files["pixi.lock"] = files["pixi.lock"].replace("?rev=v0.10.0", "")
+        out, _ = self.report(self.child(files), rc=10)
+        self.assertTrue(any("framework" in p and "revision" in p for p in out["problems"]), out["problems"])
+        self.assertIsNone(out["framework"]["version"])
+        self.assertEqual(self.states(out)["supplied_kinds"], "unknown")
+
     def test_two_different_pins_at_the_same_rev_disagree(self):
         files = packaged_files()
         files["pixi.toml"] = (

@@ -1369,15 +1369,16 @@ def agree($ref; $p; $l): ([$ref] + [$p[].rev] + [$l[].rev] | map(select(. != nul
   | ([$p[].git, $l[].url] | map(select(. != null) | repokey) | unique | length > 1) as $rd
   | ([$p[].subdirectory, $l[].subdirectory] | map(select(. != null) | subkey | select(. != null)) | unique | length > 1) as $sd
   | (($v | length) > 1 or ($p | length) > 1 or ($l | length) > 1 or $rd or $sd) as $d
-  # A manifest pin with no rev, tag or branch follows a moving branch, so it cannot agree with any version.
-  | ($p | any(.rev == null)) as $norev
+  # A manifest pin with no rev, tag or branch follows a moving branch. A lock entry with only a commit gives no
+  # version evidence. Neither can agree with any version.
+  | (($p | any(.rev == null)) or ($l | any(.rev == null))) as $norev
   | {values: $v, disagree: $d, srcdiff: ($rd or $sd), norev: $norev,
      value: (if ($d | not) and ($norev | not) and ($v | length) == 1 then $v[0] else null end)};
 # The differing sources, for a disagreement that a single revision does not explain.
 def sources($p; $l): ([$p[] | "manifest pin \(.git // "?")\(if .subdirectory then " (" + .subdirectory + ")" else "" end)"]
   + [$l[] | "lock entry \(.url // "?")\(if .subdirectory then " (" + .subdirectory + ")" else "" end)#\(.commit // "?")"]) | join(", ");
 def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
-  elif $a.norev then "the \($what) manifest pin names no revision"
+  elif $a.norev then "the \($what) manifest pin or lock entry names no revision"
   elif $a.value == null then "the \($what) version is missing"
   else "the \($what) is pinned at a commit, not a release tag: read its source at that commit" end;
 
@@ -1425,8 +1426,10 @@ def verwhy($what; $a): if $a.disagree then "the \($what) pins disagree"
 | ([($a.unparsed[] | "the .copier-answers.yml value of \(.) is in a form this check cannot read"),
     ($pins | to_entries[] | select(.value.unparsed == true)
       | "\(.key) names rdl-extract or query-builder in a form this check cannot read"),
-    (if $ra.norev then "the runtime manifest pin names no revision, so its version is unknown" else empty end),
-    (if $fa.norev then "the framework manifest pin names no revision, so its version is unknown" else empty end),
+    (if $ra.norev then "the runtime manifest pin or lock entry names no revision, so its version is unknown"
+     else empty end),
+    (if $fa.norev then "the framework manifest pin or lock entry names no revision, so its version is unknown"
+     else empty end),
     (if $ra.disagree then "the runtime pins disagree: \($ra.values | join(", ")) (runtime_ref, manifest pin, pixi.lock)"
         + (if ($ra.values | length) <= 1 or $ra.srcdiff then ": the sources differ: \(sources($rp; $rl))" else "" end)
      else empty end),
