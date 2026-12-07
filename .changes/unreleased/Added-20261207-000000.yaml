@@ -1,0 +1,3 @@
+kind: Added
+body: 'data-request: sqlreview.sh public-check flags request provenance in a public draft without printing a value (#527)'
+time: 2026-12-07T00:00:00.000000+00:00
