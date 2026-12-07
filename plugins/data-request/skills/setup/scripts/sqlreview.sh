@@ -306,10 +306,13 @@ cmd_init() {
 _status_amendments() { # <json 0|1>
   local json="$1" arec aname akind aid af ac open findings nxt id lline lfile="$SR_ROOT/$SR_DIR/ledger.json"
   SR_AMEND_ROWS=""
+  local ncg; ncg="$(shopt -p nocaseglob)"
+  shopt -s nocaseglob  # a record named req.JSON still counts (#563)
   for arec in "$SR_ROOT/$SR_DIR"/amendments/*.json; do
     [ -e "$arec" ] || continue
     sr_amend_label "$arec"; aname="$SR_AMEND_NAME"
     open=""; findings=""
+    [ "$SR_AMEND_EXT_BAD" = 0 ] || findings="(file): $SR_AMEND_EXT_RULE"
     if sr_no_symlinks "$arec" 2>/dev/null; then
       while IFS="$SR_TAB" read -r akind aid af ac; do
         case "$akind" in
@@ -320,7 +323,7 @@ _status_amendments() { # <json 0|1>
 $(sr_amend_rows "$arec")
 EOT
     else
-      findings="(file): must not be a symbolic link"
+      findings="${findings:+$findings; }(file): must not be a symbolic link"
     fi
     for id in $open; do
       nxt="the engineer comments done: $id <commit> or the analyst comments withdrawn: $id <reason> on the deliverable PR, then /data-request:amend updates $SR_DIR/amendments/$aname.json before release"
@@ -333,6 +336,7 @@ EOT
       [ "$json" = 1 ] || printf 'amendment %s\tinvalid: %s\tnext=%s\n' "$aname" "$findings" "$nxt"
     fi
   done
+  eval "$ncg"
   # The ledger shows an amendment but its record file is missing. The filter lists each path once.
   if [ -f "$lfile" ] && [ ! -L "$lfile" ]; then
     while IFS= read -r lline; do

@@ -835,6 +835,11 @@ EOF_TIPS
     out="$(field .tool_input.content | bash "$(dirname "$checker")/release.sh" amend-check --stdin --name "$name" 2>/dev/null)" ||
       decide deny "The amendment record (.sqlreview/amendments/<request>.json) was rejected by release.sh amend-check: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//'). Write schemaVersion 1, kind amendment (when present) and parts with a unique id P<n> and a status done (with commit), handed off or withdrawn (with reason)."
     exit 0 ;;
+  amendments/*.[jJ][sS][oO][nN])
+    # The store reads lower-case .json only, and the release hold treats another case as a bad record (#563).
+    # The reason names the rule and never the path.
+    decide deny "An amendment record file must end in lower-case .json: the record file extension must be lower-case .json. Write amendments/<request>.json."
+    ;;
   *) exit 0 ;;
 esac
 

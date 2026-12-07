@@ -976,10 +976,18 @@ SR_AMEND_NAME_RULE='the record name must use lower-case letters, digits and hyph
 sr_amend_name_ok() { # <name>
   case "$1" in ""|-*|*[!a-z0-9-]*) return 1 ;; esac
 }
+# The extension rule (#563): the store reads lower-case .json only, so a file that ends in .json in any
+# other case is held, never ignored. The guard, the release hold and status print this fixed text.
+SR_AMEND_EXT_RULE='the record file extension must be lower-case .json'
 # The name a record file prints under: its name without .json, or "(invalid name)". Sets SR_AMEND_NAME.
+# Sets SR_AMEND_EXT_BAD to 1 when the name ends in .json in a case other than lower case, else 0.
 sr_amend_label() { # <record file path>
-  SR_AMEND_NAME="${1##*/}"; SR_AMEND_NAME="${SR_AMEND_NAME%.json}"
-  sr_amend_name_ok "$SR_AMEND_NAME" || SR_AMEND_NAME="(invalid name)"
+  SR_AMEND_NAME="${1##*/}"; SR_AMEND_EXT_BAD=0
+  case "$SR_AMEND_NAME" in
+    *.json) SR_AMEND_NAME="${SR_AMEND_NAME%.json}" ;;
+    *) SR_AMEND_EXT_BAD=1 ;;
+  esac
+  { [ "$SR_AMEND_EXT_BAD" = 0 ] && sr_amend_name_ok "$SR_AMEND_NAME"; } || SR_AMEND_NAME="(invalid name)"
 }
 # The validator rows (SR_AMEND_JQ) of one record file, or of standard input when no file is given. A
 # document that jq cannot parse is one fixed bad row, so every reader reports the same finding, and

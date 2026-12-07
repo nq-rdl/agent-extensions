@@ -1396,6 +1396,26 @@ class AmendGate(unittest.TestCase):
                       r.stderr)
         self.assertNotIn("ENQ 9177", r.stderr)
 
+    def test_an_upper_case_extension_still_holds_and_is_listed(self):
+        """#563: a record named req.JSON or req.Json with a handed-off part is a hold, with a fixed rule row."""
+        for ext in ("JSON", "Json"):
+            with self.subTest(ext=ext):
+                path = self.p.root / ".sqlreview" / "amendments" / f"{CANARY.lower()}-req.{ext}"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"schemaVersion": 1, "parts": [self.part("P2", "handed off")]}))
+                try:
+                    r = self.p.evidence("v1.0.0")
+                    self.assertEqual(r.returncode, 11, r.stderr)
+                    self.assertIn("release held: amend part handed off and open: P2", r.stderr)
+                    self.assertIn("the record file extension must be lower-case .json", r.stderr)
+                    self.assertNotIn(CANARY.lower(), r.stderr)
+                    rows = self.status_lines()
+                    self.assertTrue(any("handed off: P2" in ln for ln in rows), rows)
+                    self.assertTrue(any("the record file extension must be lower-case .json" in ln for ln in rows), rows)
+                    self.assertNotIn(CANARY.lower(), "".join(rows))
+                finally:
+                    path.unlink()
+
     def ledger(self, stages_done=("intake", "amend"), artifacts=None):
         # The triage ledger's own entry style: the amend stage lists the record as its artifact.
         amend = {"sources": ["pr"], "artifacts": artifacts if artifacts is not None else []}
@@ -1890,6 +1910,12 @@ class AmendRecordGuard(unittest.TestCase):
 
     def test_the_record_name_is_checked(self):
         self.denied(self.doc(), "lower-case letters, digits and hyphens", rel="amendments/ENQ 9177.json")
+
+    def test_an_upper_case_extension_is_denied_by_rule_without_the_path(self):
+        for rel in ("amendments/zztest-req.JSON", "amendments/zztest-req.Json"):
+            with self.subTest(rel=rel):
+                reason = self.denied(self.doc(), "lower-case .json", rel=rel)
+                self.assertNotIn("zztest", reason)
 
     def test_amend_check_cli(self):
         with tempfile.TemporaryDirectory() as tmp:

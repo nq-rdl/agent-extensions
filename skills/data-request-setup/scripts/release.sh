@@ -935,6 +935,8 @@ rl_amend_verify() { # <commit> <release commit>
 rl_amend_hold() { # <ref> <commit> [note]
   local ref="$1" commit="$2" mode="${3:-hold}" f rel kind id field c rows open="" stale="" unver="" bad="" missing="" vrc fc nl='
 '
+  local ncg; ncg="$(shopt -p nocaseglob)"
+  shopt -s nocaseglob  # a record named req.JSON still counts (#563)
   for f in "$SR_ROOT/$SR_DIR"/amendments/*.json; do
     [ -e "$f" ] || continue
     # A record file name prints only in the shape that the guard allows (no-echo), as status does.
@@ -942,6 +944,7 @@ rl_amend_hold() { # <ref> <commit> [note]
     rel="$SR_DIR/amendments/$SR_AMEND_NAME.json"
     sr_no_symlinks "$f" || exit 2
     rows="$(sr_amend_rows "$f")"
+    [ "$SR_AMEND_EXT_BAD" = 0 ] || bad="$bad${nl}release held: $rel: $SR_AMEND_EXT_RULE"
     while IFS="$(printf '\t')" read -r kind id field c; do
       if [ "$kind" = open ]; then open="$open $id"
       elif [ "$kind" = bad ]; then bad="$bad${nl}release held: $rel: field $field is missing or invalid"
@@ -958,6 +961,7 @@ rl_amend_hold() { # <ref> <commit> [note]
 $rows
 EOT
   done
+  eval "$ncg"
   rl_amend_ledger_missing  # sets missing: amended in the ledger, record file named but absent
   [ -n "$open$stale$unver$bad$missing" ] || return 0
   if [ "$mode" = note ]; then
