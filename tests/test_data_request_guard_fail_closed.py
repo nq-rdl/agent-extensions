@@ -378,6 +378,60 @@ class HomePaths(unittest.TestCase):
                          ("allow", ""))
 
 
+# The characters that JavaScript String.prototype.trim removes, apart from control characters (a separate deny).
+TRIMMED = ("\u0020", "\u00a0", "\u1680", *(chr(c) for c in range(0x2000, 0x200B)), "\u2028", "\u2029", "\u202f",
+           "\u205f", "\u3000", "\ufeff")
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class EdgeBlanks(unittest.TestCase):
+    """The client trims a path (JavaScript trim) before it expands ~ and uses it, but the guard checks the raw string. A
+    path with a blank at its start or end is denied, so the two cannot read it differently (#626)."""
+
+    def setUp(self):
+        self.t = Tree(self)  # HOME is the tree's top, so ~/proj/data/00_raw is the project's raw data
+        self.env = self.t.env(HOME=str(self.t.top))
+        (self.t.top / "lnk.csv").symlink_to(self.t.root / "data" / "00_raw" / "sample_cohort.csv")
+
+    def assert_blank_deny(self, tool, path):
+        decision, reason, _ = run_guard(self.t.event(tool, path), self.env)
+        self.assertEqual(decision, "deny", (tool, path))
+        self.assertIn("no leading or trailing blank", reason)
+
+    def test_a_blank_at_the_start_of_a_home_path_is_denied(self):
+        for tool, path in (("Grep", " ~"), ("Glob", " ~"), ("Grep", "\ufeff~/"), ("Glob", "\u00a0~/proj"),
+                           ("Read", " ~/lnk.csv"), ("Read", "\u3000~/proj/data/00_raw/sample_cohort.csv")):
+            with self.subTest(tool=tool, path=path):
+                self.assert_blank_deny(tool, path)
+
+    def test_a_blank_at_the_start_or_end_of_an_absolute_root_is_denied(self):
+        root, raw = str(self.t.root), str(self.t.root / "data" / "00_raw")
+        for tool in ("Grep", "Glob"):
+            for path in (" " + root, raw + " ", root + "\u2003", "\u200a" + raw):
+                with self.subTest(tool=tool, path=path):
+                    self.assert_blank_deny(tool, path)
+        for tool in ("Read", "Write", "Edit"):
+            with self.subTest(tool=tool):
+                self.assert_blank_deny(tool, " " + str(self.t.root / "src" / "pkg" / "a.py"))
+                self.assert_blank_deny(tool, str(self.t.root / "src" / "pkg" / "a.py") + " ")
+
+    def test_every_character_that_trim_removes_is_denied_at_either_end(self):
+        for ch in TRIMMED:
+            for path in (ch + "src", "src" + ch):
+                with self.subTest(code=hex(ord(ch)), path=path):
+                    self.assert_blank_deny("Grep", path)
+                    self.assert_blank_deny("Read", str(self.t.root / "src" / "pkg" / "a.py") + ch)
+
+    def test_a_blank_inside_a_path_still_passes(self):
+        (self.t.root / "src" / "my dir").mkdir()
+        (self.t.root / "src" / "my dir" / "b.py").write_text("y = 2\n")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool, "src/my dir"), self.env)[:2], ("allow", ""))
+        self.assertEqual(run_guard(self.t.event("Read", self.t.root / "src" / "my dir" / "b.py"), self.env)[:2],
+                         ("allow", ""))
+
+
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class LinkResolution(unittest.TestCase):
     """Item 5: the budget is checked at each link, and a chain is resolved fully, into the directories it reaches."""

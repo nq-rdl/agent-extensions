@@ -95,6 +95,17 @@ know that expansion, and it would read `~/x` as a name below the project. Thus
 the guard denies a Read, Write or Edit `file_path`, and a Grep or Glob `path`,
 that starts with `~`. Use an absolute path or a path relative to the project.
 
+### Paths with a blank at the start or end
+
+The client trims a path (JavaScript `trim`) before it expands `~` and opens the
+file. The guard checks the string as sent. A blank at either end would let the
+two read different paths, for example ` ~` or `/project/data/00_raw `. Thus the
+guard denies a Read, Write or Edit `file_path`, and a Grep or Glob `path`, whose
+first or last character is one that `trim` removes. These are U+0020, U+00A0,
+U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF. A
+blank inside a path, such as `src/my dir`, is allowed. Give a path with no
+leading or trailing blank.
+
 ### The Grep and Glob walk
 
 For a Grep or Glob, the guard looks beneath the search root. One `find` walk

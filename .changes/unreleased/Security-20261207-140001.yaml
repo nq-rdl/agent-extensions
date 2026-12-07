@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard denies a file path or search root with a blank at its start or end (#626)'
+time: 2026-12-07T14:00:01.000000000Z

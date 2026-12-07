@@ -29,6 +29,7 @@
 # then the canonical skills/ tree; when none is found the guard DENIES — a missing guardrail must
 # not silently pass. JSON in/out via jq, falling back to python3 for the event; neither present → deny. Empty or
 # malformed stdin, or a parser that fails on it → deny (#626).
+# A file path or search root with a blank at its start or end (the characters JavaScript trim removes) → deny (#626).
 # A file path or search root that starts with ~ → deny (#626). A field read that fails, a tool_name that is missing or
 # is not a string, and a Read, Write or Edit whose file_path is missing, empty or not a string → deny. Only a tool other
 # than the file tools passes without a path (#626).
@@ -139,6 +140,7 @@ sys.stdout.write(d)' "$1" 2>/dev/null
   fi
 }
 field_denied="The data-request guard could not read a field of this tool call (its parser failed, or the field is missing or is not a string where one is needed), so it cannot check the path and denies the call. Check that jq (1.6 or later) works, then try again."
+blank_denied="A path or search root with a blank at its start or end cannot be checked safely, because the client trims it before it uses it. Give a path with no leading or trailing blank."
 decide() { # <allow|deny|ask> <reason>
   # A decision that jq and python3 both fail to print would end in silence, which allows the call. Print a fixed deny
   # then (#626).
@@ -176,6 +178,25 @@ v = [d.get("cwd")] + [t.get(k) for k in ("file_path", "path", "glob", "notebook_
 sys.exit(0 if any(isinstance(x, str) and re.search("[\\x00-\\x1f\\x7f]", x) for x in v) else 1)' && ctl=1 || ctl=0
   fi
   [ "$ctl" = 0 ] || decide deny "A path, search root or search filter in this call contains a control character (a newline, tab or similar), so the guard cannot check it safely. Use a path without control characters."
+  # The client trims the path string (JavaScript trim) before it expands ~ and opens the file, but the guard checks the
+  # string as sent. A blank at either end would make the two read different paths, so the guard denies it. The blanks
+  # are those trim removes: U+0020, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF.
+  # The test reads the raw JSON, so the shell never handles these characters (#626).
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$input" | jq -e 'def blank: . == 32 or . == 160 or . == 5760 or (. >= 8192 and . <= 8202) or . == 8232 or . == 8233 or . == 8239 or . == 8287 or . == 12288 or . == 65279;
+      (if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path else null end)
+      | type == "string" and length > 0 and (explode | ((.[0] | blank) or (.[-1] | blank)))' >/dev/null 2>&1 && edge=1 || edge=0
+  else
+    printf '%s' "$input" | python3 -c 'import json,sys
+try: d = json.load(sys.stdin)
+except Exception: sys.exit(1)
+t = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+k = "path" if d.get("tool_name") in ("Grep", "Glob") else "file_path" if d.get("tool_name") in ("Read", "Write", "Edit") else None
+v = t.get(k) if k else None
+blank = "\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+sys.exit(0 if isinstance(v, str) and v and (v[0] in blank or v[-1] in blank) else 1)' && edge=1 || edge=0
+  fi
+  [ "$edge" = 0 ] || decide deny "$blank_denied"
 esac
 case "$tool" in
   Write|Edit|Read)
