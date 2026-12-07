@@ -106,7 +106,7 @@ sr_relpath() {
   sr_no_symlinks "$abs" || return 2
   case "$abs" in
     "$SR_ROOT"/*) printf '%s\n' "${abs#"$SR_ROOT"/}" ;;
-    *) sr_die 2 "$1 is outside the project root $SR_ROOT" ;;
+    *) sr_die 2 "path is outside the project root (rule: paths stay inside the project)" ;;
   esac
 }
 
@@ -115,7 +115,7 @@ sr_relpath() {
 sr_no_symlinks() {
   local p="$1"
   while [ "$p" != / ] && [ "$p" != . ]; do
-    [ ! -L "$p" ] || { printf 'sqlreview: symlink path refused: %s\n' "$p" >&2; return 2; }
+    [ ! -L "$p" ] || { printf 'sqlreview: symlink path refused (rule: no symbolic link in a path)\n' >&2; return 2; }
     # dirname: drop trailing slashes, then the last component ("a" -> ".", "/a" -> "/").
     while :; do case "$p" in ?*/) p="${p%/}" ;; *) break ;; esac; done
     case "$p" in */*) p="${p%/*}" ;; *) p=. ;; esac

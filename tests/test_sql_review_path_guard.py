@@ -230,6 +230,26 @@ class PathGuard(unittest.TestCase):
         self.each_command(str(other / "data/00_raw/x.csv"), rule)
         self.each_command("sql/v1/out.csv", rule)
 
+    def test_refusals_for_a_symlink_and_an_outside_path_name_the_rule_without_the_path(self):
+        # #563: the message names the rule. A path or the root is data the reader did not need to see.
+        os.symlink("q.sql", self.root / "sql/v1/ZZTEST-90210-link.sql")
+        outside = Path(self._tmp.name).parent / "ZZTEST-90210-outside.sql"
+        outside.write_text(SQL_V1)
+        self.addCleanup(lambda: outside.unlink())
+        link, away = "sql/v1/ZZTEST-90210-link.sql", str(outside)
+        cases = (("symlink path refused (rule: no symbolic link in a path)",
+                  (["fingerprint", link], ["slug", link], ["move", "sql/v1/q.sql", link])),
+                 ("path is outside the project root (rule: paths stay inside the project)",
+                  (["move", away, "sql/v1/q.sql"],)))
+        for rule, commands in cases:
+            for args in commands:
+                with self.subTest(args=args):
+                    r = run(args, self.root)
+                    self.assertEqual(r.returncode, 2, (r.stdout, r.stderr))
+                    self.assertIn(rule, r.stderr)
+                    self.assertNotIn("ZZTEST", r.stdout + r.stderr)
+                    self.assertNotIn(str(self.root), r.stdout + r.stderr)
+
     def test_notes_accepts_only_a_helper_marked_render(self):
         import hashlib
         with tempfile.TemporaryDirectory(prefix="sqlreview-notes.") as tmp:

@@ -1793,7 +1793,7 @@ cmd_materialize() (
   # into the repository past a textual check. The file itself must not be a symlink.
   parent="$(cd "$(dirname "$output")" 2>/dev/null && pwd -P)" || sr_die 2 "output directory does not exist"
   output="${parent%/}/$(basename "$output")"
-  [ ! -L "$output" ] || sr_die 2 "symlink path refused: $output"
+  [ ! -L "$output" ] || sr_die 2 "symlink path refused (rule: no symbolic link in a path)"
   sr_no_symlinks "$output" || exit 2
   case "$output" in "$SR_SOURCE_TOP"|"$SR_SOURCE_TOP"/*) sr_die 2 "output must be outside the git tree" ;; esac
   [ ! -e "$output" ] || [ -f "$output" ] || sr_die 2 "output is not a regular file"
