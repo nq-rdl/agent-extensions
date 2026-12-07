@@ -138,6 +138,18 @@ class GuardHook(unittest.TestCase):
         d = decision(run_hook(GUARD, write_event(self.reviews / "s" / "review.json", "{oops", self.root), self.env))
         self.assertEqual(d["permissionDecision"], "deny")
 
+    def test_empty_blank_or_non_json_record_names_the_content_not_the_tools(self):
+        # The guard must blame the content, not jq or python3, when a record is not one JSON value (#626).
+        paths = (self.reviews / "s" / "review.json", self.root / ".sqlreview" / "releases" / "v1" / "release.json")
+        for path in paths:
+            for content in ("", "   ", "notjson"):
+                with self.subTest(path=path.name, content=content):
+                    d = decision(run_hook(GUARD, write_event(path, content, self.root), self.env))
+                    reason = d["permissionDecisionReason"]
+                    self.assertEqual(d["permissionDecision"], "deny")
+                    self.assertNotIn("could not run its check", reason)
+                    self.assertTrue(path.name in reason or "not valid JSON" in reason, reason)
+
     def test_edit_of_authoritative_json_is_denied(self):
         for name in ("review.json", "scope.json"):
             with self.subTest(name):
