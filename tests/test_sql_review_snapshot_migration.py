@@ -11,7 +11,9 @@ from test_sql_review_scripts import review_doc, scope_doc
 REPO = Path(__file__).resolve().parent.parent
 UTILITY = REPO / "scripts/migrate_sqlreview_snapshots.sh"
 AUDIT = "docs/maintenance/sqlreview-snapshot-hashes.json"
-RULES = ("/reviews/**/source.sql", "/reviews/**/scope.source.sql", "/reviews/**/history/*.sql")
+# The list that `sqlreview.sh init` writes (#563).
+RULES = ("/reviews/**/source.sql", "/reviews/**/scope.source.sql", "/reviews/**/history/*.sql",
+         "/reviews/**/*.draft.json", "*.sql", "*.csv", "*.tsv", "*.parquet", "*.xlsx", "*.xls", "!templates/**")
 
 
 class SnapshotMigration(unittest.TestCase):
@@ -85,6 +87,20 @@ class SnapshotMigration(unittest.TestCase):
             self.assertIn(name, result.stdout)
         self.assertEqual(self.bytes_tree(), self.original)
         self.assert_preserved()
+
+    def test_a_new_ignore_file_has_the_rule_list_that_init_writes_in_the_same_order(self):
+        """#563: init and the migration share one ignore rule list, so a migrated store ignores the same files."""
+        from test_sql_review_scripts import Project, run as sr_run
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Project(tmp)
+            self.assertEqual(sr_run(["init"], p.root).returncode, 0)
+            expected = (p.root / ".sqlreview/.gitignore").read_text()
+        (self.store / ".gitignore").unlink()
+        self.git("add", ".")
+        self.git("commit", "-qm", "drop the ignore file")
+        result = self.run_cleanup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.store / ".gitignore").read_text(), expected)
 
     def test_apply_preserves_records_orphan_hashes_custom_ignores_and_is_idempotent(self):
         result = self.run_cleanup()
