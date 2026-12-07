@@ -33,12 +33,28 @@ ledger_sql_key() {
 }
 
 # One row per waiver: waived for the head given, lapsed for any other head. Fields only, never the reason.
+# A waiver for the head is "waived" only when its source comment is verified (sr_gh_source_check, #570). Otherwise
+# the row is "unverified" (the comment could not be read) or "refuted" (it fails a rule), with a fixed reason as the
+# last field. Neither passes the gate. Exit 0 means only that the ledger was read. Only a waived row passes the gate.
 ledger_waivers() {
-  local saved="$1" head="$2"
-  printf '%s' "$saved" | jq -r --arg head "$head" '
+  local saved="$1" head="$2" rows state gate check by at source verdict tab
+  tab="$(printf '\t')"
+  rows="$(printf '%s' "$saved" | jq -r --arg head "$head" '
     (.gate_waivers // [])[] |
-    if .head_sha == $head then ["waived", .gate, .check, .by, .at, .source]
-    else ["lapsed", .gate, .check, "head \(.head_sha[0:12])"] end | join("\t")'
+    if .head_sha == $head then ["head", .gate, .check, .by, .at, .source]
+    else ["lapsed", .gate, .check, "head \(.head_sha[0:12])"] end | join("\t")')" || sr_die 2 "cannot read the ledger waivers"
+  . "$SR_SCRIPT_DIR/sqlreview-ghsource.sh"
+  while IFS="$tab" read -r state gate check by at source; do
+    [ -n "$state" ] || continue
+    if [ "$state" = lapsed ]; then printf '%s\t%s\t%s\t%s\n' "$state" "$gate" "$check" "$by"; continue; fi
+    verdict="$(sr_gh_source_check "$source" "$by" waiver "$check" "$head")"
+    case "$verdict" in
+      verified) printf 'waived\t%s\t%s\t%s\t%s\t%s\n' "$gate" "$check" "$by" "$at" "$source" ;;
+      *) printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${verdict%%"$tab"*}" "$gate" "$check" "$by" "$at" "$source" "${verdict#*"$tab"}" ;;
+    esac
+  done <<EOF_ROWS
+$rows
+EOF_ROWS
 }
 
 ledger_resume() {

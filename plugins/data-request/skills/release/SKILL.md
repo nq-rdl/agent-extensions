@@ -158,15 +158,19 @@ analyst that the hand-off record is missing. If the entry has `gate_waivers` and
 refuses that entry for an approved record, so the engineer must record the hand-off first. Then run:
 
 ```bash
-bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row per waiver: waived or lapsed
+bash "$S/sqlreview.sh" ledger waivers "$TICKET" "<hand-off head>"   # one row per waiver: waived, lapsed, unverified or refuted
 ```
 
-A `waived` row is a red check that a human accepted at the hand-off head. The row prints the check, `by`, `at` and
-source only. It does not print `issue` or `head_sha`. Take those two from the matching item of `gate_waivers` in the
+Exit code 0 means that the ledger was read. Only a `waived` row passes the gate. A `waived` row is a red check that a human accepted at the hand-off head. The command verified its source comment
+through the GitHub REST API: the comment exists, its author is `by`, and it names the check and the head, and holds a form of "waive" as a whole word. An `unverified`
+row (offline or no credentials) and a `refuted` row (the comment fails a rule) are not copied. They hold the release
+until the waiver is verified. The `waived` row prints the check, `by`, `at` and source only. It does not print `issue` or `head_sha`. Take those two from the matching item of `gate_waivers` in the
 `ledger get` entry. Copy each waiver into the record as `ci_waivers` (check, head_sha, issue, by, at and source).
 A `lapsed` row is for another head, so it is not copied. Name each waiver to the analyst
-with its check, `by`, date and source comment. A waiver does not accept a changed execution environment
-or missing output coverage. Those gates keep their own checks. The researcher-facing body does not show
+with its check, `by`, date and source comment. A waiver covers a red CI check only. It cannot waive missing output
+coverage (`release.sh outputs`, exit 13) or a changed execution environment (`release.sh environment`, exit 12).
+Those gates keep their own checks. The source check proves only that the login in `by` wrote the comment. Agents post
+under a human account, so the check cannot tell an agent from a human. Say this when you name a waiver. The researcher-facing body does not show
 the waivers. When `release.sh check` runs inside the project on an approved record, it compares `ci_waivers` with the
 ledger at the record commit. The project is the one that holds the record path. Each entry must match a waiver of the
 ledger at the hand-off head, and every waiver of the hand-off head must be named. Copy the ledger entry ticket into the
