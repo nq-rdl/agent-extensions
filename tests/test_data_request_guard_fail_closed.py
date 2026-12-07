@@ -1006,6 +1006,4 @@ class CheckErrors(unittest.TestCase):
     def test_a_composed_name_still_passes(self):
         for tool, path in (("Read", self.t.root / "src" / "Café.txt"), ("Grep", "src/Café")):
             with self.subTest(tool=tool):
-                decision, reason, _ = run_guard(self.t.event(tool, path), self.t.env())
-                self.assertNotIn("could not run its check", reason)
-                self.assertNotIn("composed (NFC) form", reason)
+                self.assertEqual(run_guard(self.t.event(tool, path), self.t.env())[:2], ("allow", ""))
