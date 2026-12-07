@@ -189,6 +189,14 @@ prepares and publishes the release. Never direct the engineer to release.
    Record one only after the human writes the waiver comment on the deliverable PR.
    Never write or post that comment for the human, whatever the instruction.
    ``ledger.rst`` gives the waiver fields.
+
+   **What a waiver covers.** A waiver covers a red CI check only. Two gates cannot be waived:
+   missing output coverage (``release.sh outputs``, exit 13) and a changed execution
+   environment (``release.sh environment``, exit 12). The coverage stop needs fixed documents.
+   The environment hold needs a new operator run or a human acceptance in
+   ``environment_acceptances``, which is not a waiver. The human rule applies to waivers and
+   acceptances: the source check proves only that the login in ``by`` wrote the comment.
+   Agents post under a human account, so the check cannot tell an agent from a human.
 2. **Refresh** the PR title and body so that they describe the current outputs, run plan
    and open gates. Draft the new text for the human, or write it on their explicit
    instruction.
