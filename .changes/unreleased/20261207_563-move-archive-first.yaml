@@ -1,3 +1,3 @@
 kind: Fixed
-body: "data-request: sqlreview.sh move now archives the pre-move binding before it renames the directory, so a failure changes nothing (#563)"
+body: "data-request: sqlreview.sh move archives the pre-move binding first, so a failed move changes nothing (#563)"
 time: 2026-12-07T00:00:01Z
