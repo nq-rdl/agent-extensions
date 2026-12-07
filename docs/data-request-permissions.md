@@ -58,8 +58,9 @@ The [Claude Code hooks reference](https://code.claude.com/docs/en/hooks) says:
 
 Both PreToolUse entries in `hooks/data-request/hooks.json` set
 `"onFailure": "block"` and `"timeout": 10`. Use Claude Code v2.1.295 or later.
-An older client ignores the field. For that client, the guard has two more
-layers.
+Claude Code reads `onFailure` from v2.1.295. This repository did not test how
+an older client treats the unknown field. The watchdog and the error trap still
+apply wherever the hook runs.
 
 ### The watchdog and the error trap
 
@@ -104,17 +105,26 @@ when `find` reports an error, such as a directory that it cannot read.
 
 - **Links.** The guard resolves each link to the end of its chain. It checks
   the budget before each link in the chain. A link that leads to a directory
-  queues that directory for its own walk. Thus a chain of links through
+  queues that directory for its own walk. The guard skips only a directory
+  that it already walked or queued. A walk reaches only 6 levels, so a link into
+  a directory below a walked one is still walked. Thus a chain of links through
   directories is followed to its end. More than 200 links or 20 walks gives a
   deny.
-- **Prune.** A walk that starts above `.git` or `node_modules` skips them,
-  because they are large and would use the budget. A `data/00_raw` inside one
-  of them is therefore not seen.
+- **Prune.** A walk that starts above `.git` or `node_modules` skips each real
+  directory of that name, because it is large and would use the budget. A
+  `data/00_raw` inside one of them is therefore not seen. A symbolic link with
+  one of those names is not skipped. The walk resolves it like any other link.
+- **Links named `data`.** A link found by the walk whose own name is `data`, in
+  any case, gets a check of its target. The guard denies when the target holds
+  `00_raw`, whatever the target is called.
 - **Roots at or inside `.git` or `node_modules`.** A walk from such a root
   would skip its own start and pass. Thus the guard denies a Grep or Glob root
   that has a `.git` or `node_modules` component, as written or after links are
-  resolved. A link found by the walk that leads into one of them also gives a
-  deny. Use a narrower path, such as `src/`, `sql/` or `skills/`.
+  resolved. A root below a directory with such a name is also denied, for
+  example a checkout inside `node_modules`. The depth-7 check skips every path
+  that has such a component, so it cannot cover that root. A link found by the
+  walk that leads into one of them also gives a deny, with its own text. Use a
+  narrower path, such as `src/`, `sql/` or `skills/`.
 - **Depth.** The walk stops at depth 6. A filter that is only wildcards, such as
   `**/*` or `**`, can reach any depth. For such a filter, the guard denies when
   anything exists at depth 7. Thus no deeper path is allowed without a read.

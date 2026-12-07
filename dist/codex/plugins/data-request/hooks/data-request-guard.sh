@@ -210,11 +210,15 @@ NL='
 #                                   symbolic link whose resolved target is at, under or above a RAW_PHYS, holds
 #                                   data/00_raw, or is one.
 #   Grep or Glob root               also denied when it has a .git or node_modules component, as written or after links
-#                                   are resolved, because the walk prunes those directories (#626).
+#                                   are resolved, because the walk prunes those directories (#626). The walk prunes only
+#                                   a real directory of that name. A link of that name is resolved, and a link that
+#                                   leads into such a directory is denied with its own text (pruned_link_denied).
+#                                   A walk link named data (any case) is denied when its target holds 00_raw (#626).
 #   Grep glob, Glob pattern         denied when a path segment of it could be 00_raw (GLOB_RAW_AWK below). A segment of
 #                                   only wildcards after **/ (as in **/*), or a final **, is denied only when a walk
 #                                   was cut short or found an entry at depth 7.
 # Any check that fails or runs out of time denies: the supervisor at the top holds the deadline and the error trap.
+# A path that starts with ~ is denied before any of this, because it cannot be resolved without the tool's own expansion (#626).
 # A governing project is any directory, from the target's lexical and physical path and from the cwd up, that
 # holds a data/00_raw entry of any type (a dangling link counts).
 # A glob is checked as text because it can reach the directory from a root above it. It is expanded (braces),
@@ -558,7 +562,8 @@ EOF
     # the root. A root higher than that is not searched deeper, which is the stated limit. One walk lists every
     # data/00_raw entry of any type (a directory, a file, a link) and every symbolic link, and a link is
     # resolved. A link that leads to a directory queues that directory for a walk of its own, to the same depth,
-    # unless a walk already covers it, so a chain of links is followed to its end (#626). More than 200 links or 20
+    # unless that exact directory was already walked or queued, so a chain of links is followed to its end. A link into
+    # a directory below one already walked is still walked, because a walk reaches only 6 levels (#626). More than 200 links or 20
     # walks is refused, because the guard cannot check them all quickly. The walks and the link resolution share the
     # time budget set at the top. When it runs out the guard denies, because a hook that runs past the Claude Code
     # timeout can let the tool call through.
