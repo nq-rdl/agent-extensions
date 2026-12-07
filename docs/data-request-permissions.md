@@ -79,6 +79,9 @@ hook output, so the hook can print one decision only.
   one JSON line. A crash, a kill, another exit status or extra output gives a
   deny. If the supervisor itself stops before it decides, an `EXIT` trap
   prints a deny.
+- **Failed checks.** Each pre-check of a path has three results: a problem,
+  clean, or an error. A crash, a broken `jq` or `python3`, or a parse failure
+  is an error and gives a deny. It is never read as clean.
 - **Unreadable events.** An event that is empty or is not a JSON object gives a
   deny. A decision that `jq` and `python3` cannot print gives a fixed deny.
 - **Failed field reads.** The guard denies when the read of `tool_name`,

@@ -163,6 +163,19 @@ else
 sys.exit(0 if isinstance(json.load(sys.stdin), dict) else 1)' >/dev/null 2>&1 || decide deny "$event_denied"
 fi
 
+check_error_denied="The data-request guard could not run its check on this path (a parser or interpreter failed), so it cannot check the path and denies the call. Check that jq (1.6 or later) and python3 work, then try again."
+# <status> <clean status> <reason>: the result of a pre-check. Status 0 means the check found a problem, so the call is
+# denied with the check's reason. The clean status means no problem. Any other status is an error (a crash, a broken
+# interpreter, a parse failure), which is never read as clean (#626). The jq checks use 1 as clean. The python3 checks
+# use 10, because a python3 that fails to start exits with 1.
+verdict() {
+  case "$1" in
+    0) decide deny "$3" ;;
+    "$2") return 0 ;;
+    *) decide deny "$check_error_denied" ;;
+  esac
+}
+
 tool="$(field .tool_name)" || decide deny "$field_denied"
 [ -n "$tool" ] || decide deny "$field_denied"
 # A shell command substitution trims trailing newlines and a later step can split on blanks, so a control
@@ -171,52 +184,62 @@ tool="$(field .tool_name)" || decide deny "$field_denied"
 # The content fields are not tested.
 case "$tool" in Write|Edit|Read|Grep|Glob|NotebookEdit)
   if command -v jq >/dev/null 2>&1; then
-    printf '%s' "$input" | jq -e '[.cwd, .tool_input.file_path, .tool_input.path, .tool_input.glob, (if .tool_name == "Glob" then .tool_input.pattern else null end), .tool_input.notebook_path] | any(.[]; type == "string" and any(explode[]; . < 32 or . == 127))' >/dev/null 2>&1 && ctl=1 || ctl=0
+    rc=0
+    printf '%s' "$input" | jq -e '(if (.tool_input | type) == "object" then . else .tool_input = {} end) | [.cwd, .tool_input.file_path, .tool_input.path, .tool_input.glob, (if .tool_name == "Glob" then .tool_input.pattern else null end), .tool_input.notebook_path] | any(.[]; type == "string" and any(explode[]; . < 32 or . == 127))' >/dev/null 2>&1 || rc=$?
+    clean=1
   else
+    rc=0
     printf '%s' "$input" | python3 -c 'import json,re,sys
 try: d = json.load(sys.stdin)
-except Exception: sys.exit(1)
+except Exception: sys.exit(2)
 t = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
 v = [d.get("cwd")] + [t.get(k) for k in ("file_path", "path", "glob", "notebook_path")] + ([t.get("pattern")] if d.get("tool_name") == "Glob" else [])
-sys.exit(0 if any(isinstance(x, str) and re.search("[\\x00-\\x1f\\x7f]", x) for x in v) else 1)' && ctl=1 || ctl=0
+sys.exit(0 if any(isinstance(x, str) and re.search("[\\x00-\\x1f\\x7f]", x) for x in v) else 10)' >/dev/null 2>&1 || rc=$?
+    clean=10
   fi
-  [ "$ctl" = 0 ] || decide deny "A path, search root or search filter in this call contains a control character (a newline, tab or similar), so the guard cannot check it safely. Use a path without control characters."
+  verdict "$rc" "$clean" "A path, search root or search filter in this call contains a control character (a newline, tab or similar), so the guard cannot check it safely. Use a path without control characters."
   # The client trims the path string (JavaScript trim) before it expands ~ and opens the file, but the guard checks the
   # string as sent. A blank at either end would make the two read different paths, so the guard denies it. The blanks
   # are those trim removes: U+0020, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF.
   # The test reads the raw JSON, so the shell never handles these characters (#626).
+  rc=0
   if command -v jq >/dev/null 2>&1; then
     printf '%s' "$input" | jq -e 'def blank: . == 32 or . == 160 or . == 5760 or (. >= 8192 and . <= 8202) or . == 8232 or . == 8233 or . == 8239 or . == 8287 or . == 12288 or . == 65279;
-      (if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path else null end)
-      | type == "string" and length > 0 and (explode | ((.[0] | blank) or (.[-1] | blank)))' >/dev/null 2>&1 && edge=1 || edge=0
+      (if (.tool_input | type) == "object" then . else .tool_input = {} end) | (if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path else null end)
+      | type == "string" and length > 0 and (explode | ((.[0] | blank) or (.[-1] | blank)))' >/dev/null 2>&1 || rc=$?
+    clean=1
   else
     printf '%s' "$input" | python3 -c 'import json,sys
 try: d = json.load(sys.stdin)
-except Exception: sys.exit(1)
+except Exception: sys.exit(2)
 t = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
 k = "path" if d.get("tool_name") in ("Grep", "Glob") else "file_path" if d.get("tool_name") in ("Read", "Write", "Edit") else None
 v = t.get(k) if k else None
 blank = "\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-sys.exit(0 if isinstance(v, str) and v and (v[0] in blank or v[-1] in blank) else 1)' && edge=1 || edge=0
+sys.exit(0 if isinstance(v, str) and v and (v[0] in blank or v[-1] in blank) else 10)' >/dev/null 2>&1 || rc=$?
+    clean=10
   fi
-  [ "$edge" = 0 ] || decide deny "$blank_denied"
+  verdict "$rc" "$clean" "$blank_denied"
   # The client NFC-normalizes a path, and the guard compares bytes. A decomposed name can open a directory whose name is
   # composed: a letter and a combining mark, Hangul jamo, or a singleton such as U+212B. So the guard denies a path that
   # NFC would change. Without python3 it cannot check, so it denies any code point above 127. The cwd is not tested: the
   # guard reads it from the event as given.
+  rc=0
   if command -v python3 >/dev/null 2>&1; then
     printf '%s' "$input" | python3 -c 'import json,sys,unicodedata
 try: d = json.load(sys.stdin)
-except Exception: sys.exit(1)
+except Exception: sys.exit(2)
 t = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
 k = "path" if d.get("tool_name") in ("Grep", "Glob") else "file_path" if d.get("tool_name") in ("Read", "Write", "Edit") else None
 v = t.get(k) if k else None
-sys.exit(0 if isinstance(v, str) and unicodedata.normalize("NFC", v) != v else 1)' && mark=1 || mark=0
+sys.exit(0 if isinstance(v, str) and unicodedata.normalize("NFC", v) != v else 10)' >/dev/null 2>&1 || rc=$?
+    clean=10
   else
-    printf '%s' "$input" | jq -e '(if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path else null end)
-      | type == "string" and any(explode[]; . > 127)' >/dev/null 2>&1 && mark=1 || mark=0
+    printf '%s' "$input" | jq -e '(if (.tool_input | type) == "object" then . else .tool_input = {} end) | (if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path else null end)
+      | type == "string" and any(explode[]; . > 127)' >/dev/null 2>&1 || rc=$?
+    clean=1
   fi
-  [ "$mark" = 0 ] || decide deny "$mark_denied"
+  verdict "$rc" "$clean" "$mark_denied"
 esac
 case "$tool" in
   Write|Edit|Read)
@@ -757,7 +780,11 @@ case "$rel" in
     # write leaves its commit and claims unchanged, so a published record stays valid after later review revisions. A
     # write that changes either one is a new approval and takes the candidate rule.
     head_rule=0
-    if printf '%s' "$content" | jq -e 'type == "object" and .status == "approved"' >/dev/null 2>&1; then
+    # Status 0 means approved, 1 means not approved, and any other status is an error, which denies (#626).
+    rc=0
+    printf '%s' "$content" | jq -e 'type == "object" and .status == "approved"' >/dev/null 2>&1 || rc=$?
+    case "$rc" in 0|1) ;; *) decide deny "$check_error_denied" ;; esac
+    if [ "$rc" = 0 ]; then
       if [ -f "$abs" ] && jq -e 'type == "object" and .status == "approved"' "$abs" >/dev/null 2>&1; then
         new_id="$(printf '%s' "$content" | jq -S -c '[.commit, .claims]' 2>/dev/null)"
         old_id="$(jq -S -c '[.commit, .claims]' "$abs" 2>/dev/null)"
@@ -816,15 +843,17 @@ fi
 command -v jq >/dev/null 2>&1 || decide deny "SQL Review documents are validated with jq, which is not installed. Install jq (>= 1.6) before writing $rel."
 
 content="$(field .tool_input.content)"
-if printf '%s' "$content" | jq -e '.kind == "review" and any(.limitations[]; has("lift_id"))' >/dev/null 2>&1; then
-  decide deny "Review limitations linked to lifts require ledger consistency checks. Write review.draft.json, then run sqlreview.sh publish <slug> review <draft>."
-fi
+# These two jq tests yield true or false for any JSON content, so status 0 is a problem, 1 is clean and any other status
+# is an error, which denies (#626).
+rc=0
+printf '%s' "$content" | jq -e 'type == "object" and .kind == "review" and any((.limitations | arrays | .[]); type == "object" and has("lift_id"))' >/dev/null 2>&1 || rc=$?
+verdict "$rc" 1 "Review limitations linked to lifts require ledger consistency checks. Write review.draft.json, then run sqlreview.sh publish <slug> review <draft>."
 # A criteria_status row that claims a carry (carried_from_revision or carried_basis) is proven the same way. The shape
 # check below cannot see the previous revision or the analyst's sidecar, which publish reads, so a direct Write is denied.
-if printf '%s' "$content" | jq -e 'any((.assumptions, .limitations | arrays | .[]); type == "object" and .carried_from_revision != null)
-    or any(.criteria_status | arrays | .[]; type == "object" and (.carried_from_revision != null or .carried_basis != null))' >/dev/null 2>&1; then
-  decide deny "Carried confirmations (carried_from_revision or carried_basis on an assumption, a limitation or a criteria_status row) must be proven against the previous revision and the analyst intake. Write $(basename "${rel%.json}").draft.json, then run sqlreview.sh publish <slug> $(basename "${rel%.json}") <draft>."
-fi
+rc=0
+printf '%s' "$content" | jq -e 'type == "object" and (any((.assumptions, .limitations | arrays | .[]); type == "object" and .carried_from_revision != null)
+    or any(.criteria_status | arrays | .[]; type == "object" and (.carried_from_revision != null or .carried_basis != null)))' >/dev/null 2>&1 || rc=$?
+verdict "$rc" 1 "Carried confirmations (carried_from_revision or carried_basis on an assumption, a limitation or a criteria_status row) must be proven against the previous revision and the analyst intake. Write $(basename "${rel%.json}").draft.json, then run sqlreview.sh publish <slug> $(basename "${rel%.json}") <draft>."
 out="$(printf '%s' "$content" | bash "$checker" check --stdin 2>&1)"; rc=$?
 if [ "$rc" -eq 0 ]; then
   expected_slug="${rel#reviews/}"; expected_slug="${expected_slug%/*}"
