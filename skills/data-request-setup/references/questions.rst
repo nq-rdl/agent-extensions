@@ -44,6 +44,17 @@ check the source, do not infer approval from a timestamp or status. Optional
 convention, not an engineer confirmation. Unknown origin stays omitted. Closure
 must not turn an engineer technical choice into an analyst research answer.
 
+Analyst questions go on the deliverable PR, so a reply may already answer one. Before you open a new
+analyst question or keep one open, run ``bash "$S/sqlreview.sh" pr-replies "$SLUG"``. It is read-only and
+lists each PR comment newer than the recorded scope or review as a tab-separated row: time, author login,
+whether the author owns an open question, and the comment link. It never prints a comment body. Open each
+link and ask the engineer whether the reply answers an open question. Close an answered question only with the
+analyst's answer, ``closed.by`` (the author login), ``closed.at`` (the comment time) and ``closed.source``
+(the comment link). Exit 5 means the PR could not be read, and the command prints no rows. Tell the engineer
+and ask for confirmation that there is no reply before you open or keep a question. Exit 0 with no rows means
+the PR was read and has nothing newer. Pass ``--pr OWNER/REPO#N`` when the ledger has no single entry with a
+``handoff.pr``, and ``--since`` to change the start time.
+
 Commands (``S`` is the installed setup scripts directory)::
 
   bash "$S/sqlreview.sh" questions "$SLUG" scope    # read-only, scope questions

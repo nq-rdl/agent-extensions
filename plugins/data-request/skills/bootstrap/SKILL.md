@@ -140,6 +140,15 @@ closed rows; stage any new questions. For a fresh scope, publish the scope first
 `publish-questions` its open question draft before rendering; failed question publication
 leaves the handoff incomplete.
 
+### Replies on the deliverable PR (#599)
+
+Before you open a new analyst question or keep one open, run `bash "$S/sqlreview.sh" pr-replies "$SLUG"`.
+Run it on every resume and on `--update`. It lists the comments on the deliverable PR that are newer than
+the recorded scope or review. Open each listed link. Ask the engineer whether a reply answers an open question
+(AskUserQuestion). Close an answered question only with the analyst's answer, `closed.by` (the author login),
+`closed.at` (the comment time) and `closed.source` (the comment link). On exit 5 the PR could not be read.
+Tell the engineer, and ask the engineer to confirm that there is no reply before you open or keep a question.
+
 ## Population limits
 
 Before either interview path, check **age, sex and facility** against the request wording,
