@@ -359,7 +359,7 @@ SQLREVIEW_INPUTS = {
     "criteria": [[D]],
     "public-check": [[D]],
 }
-RELEASE_INPUTS = {"check": [[D]], "render": [[D]], "amend-check": [[D], ["--name", "r", D]],
+RELEASE_INPUTS = {"check": [[D]], "candidate": [[D]], "render": [[D]], "amend-check": [[D], ["--name", "r", D]],
                   "outputs": [["--runbook", D, "--dictionary", "r.md", "--uat", "r.md"],
                               ["--runbook", "r.md", "--dictionary", D, "--uat", "r.md"],
                               ["--runbook", "r.md", "--dictionary", "r.md", "--uat", D]]}
