@@ -873,8 +873,6 @@ gsub("\r"; "") as $txt | ($txt | split("\n")) as $L
 # $S is $L without block and line comments, so the structural tests read statements only. Line numbers hold.
 | ($txt | gsub("(?<c>/\\*[\\s\\S]*?\\*/)"; (.c | gsub("[^\n]"; ""))) | split("\n") | map(sub("--.*$"; ""))) as $S
 | def isgo: test("^[[:space:]]*GO[[:space:]]*$"; "i");
-  def blockend($from): ([range($from + 1; $L | length) | select(($L[.] | isgo) or ($L[.] | startswith("-- @")))][0]
-                        // ($L | length));
 # $sid holds the first line of the statement that each line belongs to. A statement ends at a semicolon, a GO line or a
 # marker. It also ends before a line that starts a new statement keyword, so T-SQL without semicolons still splits.
 def hardkw: ["INSERT", "UPDATE", "DELETE", "DECLARE", "DROP", "CREATE", "EXEC", "EXECUTE", "SET", "IF", "MERGE", "TRUNCATE"];
@@ -892,8 +890,8 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
                    and (($first == "IF" and .kw == "DROP") | not))
                   or ($first == "WITH" and ($c | test("^[[:space:]]*WITH[[:space:]]+[A-Za-z_\\[]"; "i")))
                   or ($first == "SELECT"
-                      and ((((.kw | IN("INSERT", "CREATE", "MERGE", "WITH")) and (.sel0 | not))
-                            or (.prev | test("(\\(|,|[[:space:]]UNION|[[:space:]]ALL|[[:space:]]INTERSECT|[[:space:]]EXCEPT|[[:space:]]AS|[=<>+*/-])$"; "i"))) | not))))) as $split
+                      and ((((.kw | IN("INSERT", "MERGE", "WITH")) and (.sel0 | not))
+                            or (.prev | test("(\\(|,|[[:space:]]UNION|[[:space:]]ALL|[[:space:]]INTERSECT|[[:space:]]EXCEPT|(^|[[:space:]])AS|[=<>+*/-])$"; "i"))) | not))))) as $split
         | (if $split then .start = $i | .kw = $first | .depth = 0 | .sel0 = false else . end)
         | .sid[$i] = .start
         | (if .depth == 0 and (($first == "SELECT") or (.kw | IN("INSERT", "CREATE", "MERGE")) and ($c | test("\\bSELECT\\b"; "i")))
@@ -901,38 +899,61 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
         | .depth += pcount($c) | .prev = $c | .fresh = ($c | test(";$"))
       end) | .sid) as $sid
 | ($sid | . as $a | reduce range(0; length) as $i ({}; .[$a[$i] | tostring] = $i)) as $lastof
-| [range(0; $L | length) as $i | select($L[$i] | startswith("-- @supplied: "))
+# Everything below is computed once. Each declaration then only looks its table up.
+# Table names are normalised: no quotes or brackets and lower case. A schema prefix is skipped.
+| def norm: gsub("[\"\\[\\]]"; "") | ascii_downcase;
+  ("(?:(?:\\[[^\\]]*\\]|\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)[[:space:]]*\\.[[:space:]]*)*"
+   + "(?<t>\"#[A-Za-z0-9_]+\"|\\[#[A-Za-z0-9_]+\\]|#[A-Za-z0-9_]+)") as $tref
+| ("\\bINSERT([[:space:]]+INTO)?[[:space:]]+" + $tref) as $insre
+| ("\\bCREATE[[:space:]]+TABLE[[:space:]]+" + $tref) as $crere
+| ("(FROM|JOIN|,)[[:space:]]*" + $tref) as $refre
+# An insert whose source is VALUES, or a SELECT with no FROM that holds a quoted string or a number, is a literal load.
+| def literal_source:
+    test("\\bVALUES\\b"; "i")
+    or (test("\\bSELECT\\b"; "i") and (test("\\bFROM\\b"; "i") | not)
+        and (capture("\\bSELECT\\b(?<r>.*)"; "i").r | test("\u0027\u0027|(^|[^A-Za-z0-9_@#\\[\\].\"])[0-9]")));
+  ([range(0; $L | length)] | group_by($sid[.]) | map(. as $ls
+     | ($ls | map($C[.]) | join(" ")) as $ct | ($ls | map($S[.]) | join(" ")) as $st
+     | {start: $ls[0], end: $ls[-1],
+        ins: [$ct | split(";")[] | . as $p | capture($insre; "i") | {t: (.t | norm), inline: ($p | literal_source)}],
+        crt: [$ct | split(";")[] | capture($crere; "i") | .t | norm],
+        refs: [$st | gsub("DELETE[[:space:]]+FROM[[:space:]]+"; "DELETE "; "i") | split(";")[]
+               | select(test("^[[:space:]]*(DROP|CREATE)[[:space:]]"; "i") | not)
+               | capture($refre; "gi") | .t | norm]})) as $stmts
+| ([$stmts[] | .crt[] | {key: ., value: true}] | from_entries) as $created
+| (reduce ($stmts[] | . as $g | .ins[] | select(.inline) | {t, start: $g.start, end: $g.end}) as $x ({};
+     .[$x.t] += [{start: $x.start, end: $x.end}])) as $inlineat
+| ([$stmts[] | select(.refs | length > 0)]) as $readers
+| ([range(0; $L | length) | $S[.] | test("\\bVALUES\\b"; "i")]) as $hasvalues
+| ([range(0; $L | length) | select(($L[.] | isgo) or ($L[.] | startswith("-- @")))]) as $stops
+| def firstat($pre): reduce range(0; $L | length) as $i ({};
+    if ($L[$i] | rtrimstr(" ") | startswith($pre)) then ($L[$i] | rtrimstr(" ") | .[($pre | length):]) as $k
+      | (if has($k) then . else .[$k] = $i end) else . end);
+  firstat("-- @supplied-load: ") as $loadat | firstat("-- @supplied-unmatched: ") as $unmatchedat
+| def blockend($from): ([$stops[] | select(. > $from)][0] // ($L | length));
+  [range(0; $L | length) as $i | select($L[$i] | startswith("-- @supplied: "))
    | {line: ($i + 1), doc: (try ($L[$i][14:] | fromjson) catch null)}] as $heads
 | ([$heads[] | .line]) as $headlines
 | [$heads[] | select(.doc | type == "object") | .doc as $d | .line as $hl
    | if ($d.name | safe_id) and ($d.table | type == "string" and startswith("#") and (.[1:] | safe_id))
         and (($d.file // "x.csv") | safe_file)
-     then ($d.table[1:] | esc) as $b | ("(\"#" + $b + "\"|\\[#" + $b + "\\]|#" + $b + "\\b)") as $t
-       | ([range(0; $L | length) | select($L[.] | rtrimstr(" ") == "-- @supplied-load: " + $d.name)][0]) as $lp
+     then ($loadat[$d.name]) as $lp
        | (if $lp == null then null else blockend($lp) end) as $le
-       | ([range(0; $L | length) | select($L[.] | rtrimstr(" ") == "-- @supplied-unmatched: " + $d.name)][0]) as $up
+       | ($unmatchedat[$d.name]) as $up
        | (if $up == null then null else blockend($up) end) as $ue
-       | def inload($i): $lp != null and $i >= $lp and $i < $le;
-       def inunmatched($i): $up != null and $i >= $up and $i < $ue;
-       def stmtend($i): $lastof[$sid[$i] | tostring];
-       def inserts: [range(0; $L | length) | select($S[.] | test("INSERT[[:space:]]+INTO[[:space:]]+" + $t; "i"))
-                     | {start: ., end: stmtend(.)}];
-       ($d.kind // "cohort") as $k
+       | ($d.table | ascii_downcase) as $tl
+       | ($inlineat[$tl] // []) as $ins
+       | ([range($lp // 0; $le // 0) | select($hasvalues[.])]) as $loadvalues
+       | ($d.kind // "cohort") as $k
        | {line: $hl, name: $d.name, kind: $k, format: $d.format, table: $d.table, key: $d.key, file: ($d.file // null),
-          created: any($S[]; test("^[[:space:]]*CREATE[[:space:]]+TABLE[[:space:]]+" + $t; "i")),
+          created: ($created | has($tl)),
           loaded: ($lp != null),
-          joined: any([range(0; $L | length) | . as $i | select(($headlines | index($i + 1)) == null and (inload($i) | not)
-                                                         and (inunmatched($i) | not))] | group_by($sid[.])[];
-                      map($S[.]) | join(" ") | select(test("^[[:space:]]*(DROP|CREATE)[[:space:]]"; "i") | not)
-                      | gsub("DELETE[[:space:]]+FROM[[:space:]]+"; "DELETE "; "i")
-                      | test("(FROM|JOIN|,)[[:space:]]*" + $t; "i")),
-          unmatched_batch: any($L[]; rtrimstr(" ") == "-- @supplied-unmatched: " + $d.name),
+          joined: any($readers[]; (.start as $s0 | (($lp != null and $s0 >= $lp and $s0 < $le) or ($up != null and $s0 >= $up and $s0 < $ue)) | not)
+                                  and any(.refs[]; . == $tl)),
+          unmatched_batch: ($up != null),
           kind_ok: (($k == "cohort" and $d.format == 1) or (($k == "reference" or $k == "handoff") and $d.format == 2)),
-          inline: ([inserts[] | select(any(range(.start; .end + 1); $S[.] | test("\\bVALUES\\b"; "i"))) | .start + 1]
-                   + [range(0; $L | length) | select(inload(.) and ($S[.] | test("\\bVALUES\\b"; "i"))) | . + 1] | unique),
-          inline_all: ([inserts[] | select(any(range(.start; .end + 1); $S[.] | test("\\bVALUES\\b"; "i")))
-                        | range(.start + 1; .end + 2)]
-                       + [range(0; $L | length) | select(inload(.) and ($S[.] | test("\\bVALUES\\b"; "i"))) | . + 1] | unique),
+          inline: ([$ins[] | .start + 1] + [$loadvalues[] | . + 1] | unique),
+          inline_all: ([$ins[] | range(.start + 1; .end + 2)] + [$loadvalues[] | . + 1] | unique),
           columns: ([($d.columns // [])[] | select(.name? | safe_id)
                        | select((.sensitivity // "" | type == "string") and (.sensitivity | ascii_downcase
                                 | . == "personal" or . == "sensitive" or . == "health")) | .name]

@@ -268,7 +268,7 @@ class Statements(Base):
 
     def test_a_statement_ended_by_a_semicolon_does_not_reach_a_later_values(self):
         sql = COHORT_SQL.replace("-- @extract: cohort",
-                                 "-- @extract: cohort\nINSERT INTO \"#SampleCohort\" SELECT 1;\n"
+                                 "-- @extract: cohort\nINSERT INTO \"#SampleCohort\" SELECT s.id FROM src s;\n"
                                  "INSERT INTO \"#Other\" VALUES ('A');")
         out, _ = self.check(self.project(sql=sql))
         self.assertNotIn("inline-load", self.rules(out))
@@ -319,6 +319,94 @@ class WholeStatements(Base):
                                   '-- @extract: cohort\nDELETE FROM "#SampleCohort" WHERE "study_id" IS NULL;')
         out, _ = self.check(self.project(sql=sql), rc=10)
         self.assertIn("not-joined", self.rules(out))
+
+
+class SpellingsAndSplits(Base):
+    """Inline loads, CREATE before SELECT and one-line DROP then CREATE are read whatever the spelling (#516)."""
+
+    EXT = "-- @extract: events\n"
+
+    def codes(self, sql, rc=None):
+        project = self.project(sql=sql, pointer=False, template=False)
+        r = project.sqlreview("supplied", SQL_PATH)
+        if rc is not None:
+            self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        self.assertNotIn(LEAK, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        (d,) = out["declarations"]
+        return out, d
+
+    def test_every_spelling_of_an_inline_load_outside_the_load_block_is_found(self):
+        spellings = {
+            "no INTO": "INSERT \"#SampleCodes\" (code) VALUES ('ZZTEST-1');",
+            "table on the next line": "INSERT INTO\n \"#SampleCodes\" (code) VALUES ('ZZTEST-1');",
+            "dbo prefix": "INSERT INTO dbo.\"#SampleCodes\" (code) VALUES ('ZZTEST-1');",
+            "bracket prefix": "INSERT INTO [dbo].[#SampleCodes] (code) VALUES ('ZZTEST-1');",
+            "bare name": "INSERT INTO #SampleCodes (code) VALUES ('ZZTEST-1');",
+            "constant select": "INSERT INTO \"#SampleCodes\" (code) SELECT 'ZZTEST-1' UNION ALL SELECT 'ZZTEST-2';",
+            "number select": 'INSERT INTO "#SampleCodes" (code) SELECT 1;',
+            "no semicolon": "INSERT INTO \"#SampleCodes\" (code)\nSELECT 'ZZTEST-1'\nUNION ALL\nSELECT 'ZZTEST-2'",
+        }
+        for name, stmt in spellings.items():
+            with self.subTest(name):
+                out, _ = self.codes(reference_sql().replace(self.EXT, self.EXT + stmt + "\n"))
+                self.assertIn("inline-load", self.rules(out))
+
+    def test_an_insert_from_a_table_or_into_another_table_is_not_an_inline_load(self):
+        for stmt in ('INSERT INTO "#SampleCodes" (code) SELECT s.code FROM "omop"."src" s;',
+                     "INSERT INTO \"#Other\" (code) VALUES ('ZZTEST-1');",
+                     'INSERT INTO "#SampleCodes2" (code) VALUES (1);'):
+            with self.subTest(stmt):
+                out, _ = self.codes(reference_sql().replace(self.EXT, self.EXT + stmt + "\n"))
+                self.assertNotIn("inline-load", self.rules(out))
+
+    def test_a_select_after_a_create_table_column_list_is_a_new_statement(self):
+        sql = reference_sql().replace(self.EXT, self.EXT + "CREATE TABLE #R (a int)\n")
+        sql = sql.replace('SELECT "e"."event_id" FROM "omop"."events" "e" JOIN "#SampleCodes" "c" ON "c"."code" = "e"."code";',
+                          'SELECT * FROM omop.p JOIN "#SampleCodes" ON 1=1')
+        out, d = self.codes(sql)
+        self.assertNotIn("not-joined", self.rules(out))
+        self.assertIs(d["joined"], True)
+
+    def test_a_create_table_as_select_stays_one_statement(self):
+        sql = reference_sql().replace(self.EXT, self.EXT + 'CREATE TABLE #R AS\nSELECT * FROM "#SampleCodes";\n')
+        out, d = self.codes(sql)
+        self.assertIs(d["created"], True)
+
+    def test_a_one_line_drop_then_create_is_a_create(self):
+        sql = reference_sql().replace('CREATE TABLE "#SampleCodes"',
+                                      'DROP TABLE IF EXISTS "#SampleCodes"; CREATE TABLE "#SampleCodes"')
+        out, d = self.codes(sql)
+        self.assertNotIn("not-created", self.rules(out))
+        self.assertIs(d["created"], True)
+
+    def test_a_quoted_create_is_not_a_create(self):
+        sql = reference_sql().replace('CREATE TABLE "#SampleCodes"', "SELECT 'CREATE TABLE \"#SampleCodes\"' AS x; --")
+        out, d = self.codes(sql)
+        self.assertIs(d["created"], False)
+
+    def test_a_large_script_with_many_declarations_is_checked_quickly(self):
+        import time
+        heads, bodies = [], []
+        for n in range(20):
+            heads.append(CODES_HEADER.replace("sample_codes", f"codes_{n}").replace("#SampleCodes", f"#Codes{n}"))
+            bodies += [f'CREATE TABLE "#Codes{n}" ("code" VARCHAR(20) NOT NULL);', "GO",
+                       f"-- @supplied-load: codes_{n}", f'DECLARE @g{n} INT = (SELECT COUNT(*) FROM "#Codes{n}");', "GO"]
+        bodies.append("-- @extract: events")
+        for i in range(1000):
+            bodies += [f'SELECT "e"."id" FROM "omop"."t{i}" "e"', f'JOIN "#Codes{i % 20}" "c"',
+                       '  ON "c"."code" = "e"."code"', f"WHERE e.n = {i}", f"AND e.m > {i};"]
+        sql = "\n".join(heads + bodies) + "\n"
+        self.assertGreater(sql.count("\n"), 5000)
+        project = self.project(sql=sql, pointer=False, template=False)
+        start = time.monotonic()
+        r = project.sqlreview("supplied", SQL_PATH)
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 20)
+        self.assertNotIn(LEAK, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(len(out["declarations"]), 20)
+        self.assertTrue(all(d["created"] and d["joined"] and d["loaded"] for d in out["declarations"]))
 
 
 class UnmatchedBatch(Base):
