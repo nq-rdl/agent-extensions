@@ -199,9 +199,10 @@ that the waiver applies to. ``issue`` is the known-failure issue as ``owner/repo
 has at most one waiver for each head. A new head needs a new waiver.
 ``ledger waivers`` checks the source through the GitHub REST API. The comment must exist on the
 pull request or issue that the link names. Its author must be the login in ``by``, and its body must
-name the check and the head of the waiver (seven characters or more), and hold "waive", "waived",
-"waives", "waiving" or "waiver" as a whole word. The check name must be a whole token. Offline or without credentials, the row is
-``unverified``, and the gate holds.
+name the check and the head of the waiver, and hold "waive", "waived", "waives", "waiving" or "waiver"
+as a whole word. The check name must be a whole token. The head is a whole commit id of seven characters
+or more, and all of it must be a prefix of the head. A longer id that names another commit does not count.
+Offline or without credentials, the row is ``unverified``, and the gate holds.
 An entry that holds any ``gate_waivers`` needs a ``handoff`` whose ``head_sha`` is the full
 40-character lowercase SHA. The ledger refuses a shorter, uppercase or padded head. An entry without
 waivers keeps any ``head_sha`` that is not empty. The release check refuses an entry that holds

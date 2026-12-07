@@ -72,6 +72,16 @@ class WaiverSource(unittest.TestCase):
                 rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=text)})
                 self.assertEqual(rows[0][0], "waived")
 
+    def test_a_longer_commit_id_must_be_a_prefix_of_the_head(self):
+        other = HEAD[:7] + "f" * 33
+        for text, ok in ((f"I waive unit-tests at {other}", False), (f"I waive unit-tests at {HEAD[:7]}fff", False),
+                         (f"I waive unit-tests at {HEAD}", True), (f"I waive unit-tests at {HEAD[:12].upper()}", True),
+                         (f"I waive unit-tests at {other}, the head is {HEAD[:9]}", True),
+                         (f"I waive unit-tests at x{HEAD[:7]}", False)):
+            with self.subTest(text=text):
+                rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=text)})
+                self.assertEqual(rows[0][0], "waived" if ok else "refuted")
+
     def test_the_check_name_is_a_whole_token(self):
         for text, ok in ((f"waive (unit-tests) {HEAD[:7]}", True), (f"waive unit-tests, {HEAD[:7]}", True),
                          (f"waive my.unit-tests {HEAD[:7]}", False), (f"waive unit_tests-x {HEAD[:7]}", False),
@@ -227,6 +237,14 @@ class AcceptanceSource(envmod.AcceptanceBase):
         doc = json.loads(r.stdout)
         self.assertEqual(doc["status"], "accepted")
         self.assertEqual(doc["acceptance_source"], {"state": "verified", "reason": None})
+
+    def test_a_longer_run_id_must_be_a_prefix_of_the_run_commit(self):
+        run = self.c.run_commit
+        bad = run[:7] + ("0" if run[7] != "0" else "1") + run[8:]
+        r = self.accept({self.PATH: self.body(f"I accept the relock for run {bad}.")})
+        self.assertEqual(json.loads(r.stdout)["acceptance_source"]["state"], "refuted")
+        r = self.accept({self.PATH: self.body(f"I accept the relock for run {run}.")})
+        self.assertEqual(json.loads(r.stdout)["acceptance_source"]["state"], "verified")
 
     def test_a_whole_word_is_needed_for_the_decision(self):
         r = self.accept({self.PATH: self.body(f"unacceptable for run {self.c.run_commit[:12]}")})

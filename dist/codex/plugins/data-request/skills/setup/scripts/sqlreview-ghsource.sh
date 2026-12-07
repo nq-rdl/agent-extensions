@@ -55,8 +55,8 @@ sr_gh_api() {
 #   unverified<TAB><reason>   the comment could not be read (offline, no credentials, API error): hold
 #   refuted<TAB><reason>      the comment was read, or does not exist, and it fails a rule: hold
 # KIND waiver: NAME is the check name and HEAD is the head of the waiver. The body must name the check as a whole
-# token, hold its head (7 characters or more, any case) and hold waive, waived, waives, waiving or waiver as a whole
-# word. KIND acceptance: NAME is the full run commit. The body must hold its first 7 characters or more and accept,
+# token, hold its head as a whole commit-id token (7 characters or more, any case, a prefix of the head) and hold waive, waived, waives, waiving or waiver as a whole
+# word. KIND acceptance: NAME is the full run commit. The body must hold a whole commit-id token of 7 characters or more that is a prefix of it, and accept,
 # accepted, accepts or accepting as a whole word. Any other KIND is unverified. The comment must belong to the PR or issue that the link names, and its author login must equal BY
 # (GitHub logins ignore case).
 sr_gh_source_check() {
@@ -91,6 +91,10 @@ sr_gh_source_check() {
     def lc: ascii_downcase;
     def esc: gsub("(?<c>[][\\\\.^$*+?(){}|/-])"; "\\\(.c)");
     def word($w): test("(^|[^A-Za-z0-9_])(" + $w + ")($|[^A-Za-z0-9_])"; "i");
+    # A commit id in the body is a whole hexadecimal token of 7 to 64 characters. It counts only when the whole
+    # token is a prefix of the expected commit, so a longer id that names another commit never verifies.
+    def names_commit($c): ($c | lc) as $c | [scan("(?<![0-9A-Za-z])[0-9A-Fa-f]{7,64}(?![0-9A-Za-z])")]
+      | any(.[]; lc as $t | $c | startswith($t));
     def token($n): ($n | esc) as $e | test("(^|[^A-Za-z0-9_.-])" + $e + "($|[^A-Za-z0-9_.-]|[.]($|[ \\t\\r\\n)\"\u0027\\]]))"; "i");
     if type != "object" or (.user.login | type) != "string" then "unverified\tthe GitHub API answer has no author"
     else
@@ -100,9 +104,9 @@ sr_gh_source_check() {
         elif (.user.login | lc) != ($by | lc) then "refuted\tthe author of the source comment is not the login in by"
         elif $kind == "waiver" and (($body | token($name)) and ($body | word("waive|waived|waives|waiving|waiver")) | not)
         then "refuted\tthe source comment does not waive the named check"
-        elif $kind == "waiver" and (($head | length) < 7 or (($body | lc | contains($head[0:7] | lc)) | not))
+        elif $kind == "waiver" and (($head | length) < 7 or (($body | names_commit($head)) | not))
         then "refuted\tthe source comment does not name the head of the waiver"
-        elif $kind == "acceptance" and (($body | lc | contains($name | .[0:7] | lc)) and ($body | word("accept|accepted|accepts|accepting")) | not)
+        elif $kind == "acceptance" and (($body | names_commit($name)) and ($body | word("accept|accepted|accepts|accepting")) | not)
         then "refuted\tthe source comment does not accept the named run commit"
         else "verified" end
     end' 2>/dev/null)" || verdict="$(printf 'unverified\tthe GitHub API answer is not valid JSON')"
