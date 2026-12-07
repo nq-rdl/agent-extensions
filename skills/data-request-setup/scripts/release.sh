@@ -2060,6 +2060,8 @@ cmd_candidate() {
     sr_guard_input "$target" outside-ok
     [ -f "$target" ] || sr_die 2 "candidate: the record file does not exist"
     doc="$(cat -- "$target")"
+    # A record file names its own project, as in check: resolve HEAD and the refs there, not in the cwd.
+    rl_root_from_path "$target"
   fi
   # A parse failure is one fixed line: jq error text can quote a value (no-echo).
   commit="$(printf '%s' "$doc" | jq -r 'if type == "object" then (.commit | strings) else error("x") end' 2>/dev/null)" ||

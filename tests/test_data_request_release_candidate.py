@@ -95,7 +95,30 @@ class Candidate(unittest.TestCase):
         for part in parts:
             self.assertIn(part, r.stdout)
 
+    def candidate_from_outside(self, commit, other_root=None):
+        path = self.root / ".sqlreview/releases/v1.0.0/release.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"status": "approved", "tag": "v1.0.0", "commit": commit}))
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        e = env()
+        if other_root is not None:
+            e["SQLREVIEW_ROOT"] = str(other_root)
+        return subprocess.run(["bash", str(RELEASE), "candidate", str(path)], cwd=outside, text=True,
+                              capture_output=True, env=e, timeout=60)
+
     # Accepted forms.
+
+    def test_a_record_file_resolves_its_own_project_from_another_directory(self):
+        self.assert_ok(self.candidate_from_outside(git(self.root, "rev-parse", "HEAD")), "head")
+
+    def test_a_record_file_wins_over_an_unrelated_sqlreview_root(self):
+        other = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other, True)
+        git(other, "init", "-q", "-b", "main")
+        self.commit_file(other, "x.md", "x\n", "x")
+        self.assert_ok(self.candidate_from_outside(git(self.root, "rev-parse", "HEAD"), other_root=other), "head")
+
 
     def test_head_is_accepted(self):
         head = self.commit("c2")
