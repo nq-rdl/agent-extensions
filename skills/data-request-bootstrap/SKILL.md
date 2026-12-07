@@ -116,6 +116,8 @@ Rows from `carryforward` include recorded `upstream` and `decided` fields: prese
 Keep decision origin separate from engineer confirmation. When evidence identifies the
 decider, attach optional `decided: {by, role, at, source}` to the item: a human handle,
 role, decision date or ISO time, and comment/PR URL or dated document reference.
+When a GitHub comment records the decision, put its link in `source` exactly as GitHub gives it.
+Lint accepts a string that is only one comment link in `decided.source`. A link inside other text is flagged.
 Use `unlinked (verbal)` for a reported verbal decision; never invent a source, decider
 or date from rationale wording. If origin is unknown, omit `decided` and surface the
 attribution question. Show the provenance with the item before confirmation.
@@ -130,13 +132,23 @@ Load `bash "$S/sqlreview.sh" questions "$SLUG" scope` on resume. Keep questions 
 `questions.json`, not duplicate scope/review lists; follow
 `${CLAUDE_PLUGIN_ROOT}/skills/setup/references/questions.rst` for IDs, owner and answered
 closure provenance. Migrate legacy strings once with `migrate-questions`; retain historical
-embedded arrays untouched. Closing a question publishes only that store, without a scope
+embedded arrays untouched. Record the closing comment link as `closed.source`, exactly as GitHub gives it, so
+the closure is published once. Closing a question publishes only that store, without a scope
 revision or renewed confirmations. If its answer changes SQL meaning, use the update path.
 Prepare `questions.draft.json` alongside the scope draft before the pre-publish header check,
 including an empty question list when none remain. On resume, retain all existing IDs and
 closed rows; stage any new questions. For a fresh scope, publish the scope first, then
 `publish-questions` its open question draft before rendering; failed question publication
 leaves the handoff incomplete.
+
+### Replies on the deliverable PR (#599)
+
+Before you open a new analyst question or keep one open, run `bash "$S/sqlreview.sh" pr-replies "$SLUG"`.
+Run it on every resume and on `--update`. It lists the comments on the deliverable PR that are newer than
+the recorded scope or review. Open each listed link. Ask the engineer whether a reply answers an open question
+(AskUserQuestion). Close an answered question only with the analyst's answer, `closed.by` (the author login),
+`closed.at` (the comment time) and `closed.source` (the comment link). On exit 5 the PR could not be read.
+Tell the engineer, and ask the engineer to confirm that there is no reply before you open or keep a question.
 
 ## Population limits
 

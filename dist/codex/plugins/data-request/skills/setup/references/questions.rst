@@ -33,11 +33,33 @@ Closed rows cannot be deleted, reopened or edited; retain their audit history.
 
 Closure requires a human answer and provenance: ``closed.by`` records who supplied
 or recorded the closure, ``at`` preserves the actual date/time precision, and
-``source`` points to the answer. Use ``unlinked (verbal)`` honestly where necessary;
+``source`` points to the answer. When a GitHub comment gives the answer or the decision, record its link as ``closed.source`` or
+``decided.source``, exactly as GitHub gives it. Put nothing else in the field. Lint accepts a string that is
+only one comment link in these two fields. The same link in ``text`` or ``answer`` is still flagged.
+Record the link when you close the question, so that the closure is published once in its final form.
+A published closure cannot change later, so a closure with a wrong or missing link stays as it is.
+Use ``unlinked (verbal)`` honestly where necessary;
 check the source, do not infer approval from a timestamp or status. Optional
 ``decided`` is independent decision origin, following #434's ``by,role,at,source``
 convention, not an engineer confirmation. Unknown origin stays omitted. Closure
 must not turn an engineer technical choice into an analyst research answer.
+
+Analyst questions go on the deliverable PR, so a reply may already answer one. Before you open a new
+analyst question or keep one open, run ``bash "$S/sqlreview.sh" pr-replies "$SLUG"``. It is read-only and
+lists each PR comment newer than the recorded scope or review as a tab-separated row: time, author login,
+whether the author owns an open question, and the comment link. It never prints a comment body. Open each
+link and ask the engineer whether the reply answers an open question. Close an answered question only with the
+analyst's answer, ``closed.by`` (the author login), ``closed.at`` (the comment time) and ``closed.source``
+(the comment link). Exit 5 means the PR could not be read, and the command prints no rows. Tell the engineer
+and ask for confirmation that there is no reply before you open or keep a question. Exit 0 with no rows means
+the PR was read and has nothing newer. Pass ``--pr OWNER/REPO#N`` when the ledger has no single entry with a
+``handoff.pr``, or when the ``handoff.reviews`` of that entry does not list the slug. Pass ``--since`` to change
+the start time. The time in a row is the later of the creation time and the edit time, so an edited answer is
+listed. A comment at the start time is listed too. The default start time is the earlier of the
+``recorded_at`` of the scope and of the review, so a reply posted between them is listed. A review has no update
+time, so an edit to the body of an earlier review is not detected. Read the earlier reviews again when you
+suspect an edit. The gh calls use github.com only. Without the ``timeout`` command the gh call has no time
+limit.
 
 Commands (``S`` is the installed setup scripts directory)::
 

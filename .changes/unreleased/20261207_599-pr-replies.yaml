@@ -1,0 +1,3 @@
+kind: Added
+body: 'data-request: sqlreview.sh pr-replies lists new and edited PR comments, and exits 5 when gh cannot read the PR (#599)'
+time: 2026-12-07T18:10:01.000000000Z

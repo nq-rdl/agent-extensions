@@ -102,6 +102,8 @@ Rows from `carryover` omit `upstream`: copy it from the scope item when you re-d
 Keep decision origin separate from engineer confirmation. When evidence identifies the
 decider, attach optional `decided: {by, role, at, source}` to the item: a human handle,
 role, decision date or ISO time, and comment/PR URL or dated document reference.
+When a GitHub comment records the decision, put its link in `source` exactly as GitHub gives it.
+Lint accepts a string that is only one comment link in `decided.source`. A link inside other text is flagged.
 Use `unlinked (verbal)` for a reported verbal decision; never invent a source, decider
 or date from rationale wording. If origin is unknown, omit `decided` and surface the
 attribution question. Show the provenance with the item before confirmation.
@@ -314,8 +316,15 @@ Read the SQL. Draft into `reviews/$SLUG/review.draft.json` (guard-exempt) as you
   list from scope. Follow `${CLAUDE_PLUGIN_ROOT}/skills/setup/references/questions.rst`;
   migrate legacy strings once, retain stable IDs, owner and closure provenance. Add SQL-specific
   open rows with `applies: review`; close only from an evidenced answer with `publish-questions`.
+  Record a closing comment link as `closed.source`, exactly as GitHub gives it: a published closure cannot change.
   Closure alone changes no scope/review revision or confirmation. Publish the question draft
   after the first review publication and before render; failures leave the handoff incomplete.
+- **PR replies (#599)** — Before you open a new analyst question or keep one open, run `bash "$S/sqlreview.sh" pr-replies "$SLUG"`.
+  Run it on every resume and on `--update`. It lists the comments on the deliverable PR that are newer than
+  the recorded scope or review. Open each listed link. Ask the engineer whether a reply answers an open question
+  (AskUserQuestion). Close an answered question only with the analyst's answer, `closed.by` (the author login),
+  `closed.at` (the comment time) and `closed.source` (the comment link). On exit 5 the PR could not be read.
+  Tell the engineer, and ask the engineer to confirm that there is no reply before you open or keep a question.
 
 ### Rendered header (#355)
 

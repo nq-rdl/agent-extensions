@@ -60,6 +60,16 @@
 #                                              withdrawn, researcher-applies basis, one owning scope (a DRAFT path stands
 #                                              in for its slug's scope). "<id>\t<field>\t<rule>" per finding, no values;
 #                                              exit 10 when any, 2 operational. No sidecar or schema 1: no-itemised-criteria
+#   pr-replies SLUG [--pr OWNER/REPO#N] [--since ISO8601]
+#                                              read-only: the comments, reviews and review-line comments on the
+#                                              deliverable PR that are newer than --since, one row each, oldest first:
+#                                              "<time>\t<author login>\t<yes|no>\t<link>". yes: the author owns an open
+#                                              question of SLUG. It never prints a comment body: open each link. PR:
+#                                              --pr, else handoff.pr of the only ledger entry (exit 6 when there are
+#                                              several entries or none, or when its handoff.reviews does not list
+#                                              SLUG). Since: the earlier recorded_at of the published scope and review. Uses gh GETs only. Exit 5, nothing on stdout and one
+#                                              "pr-replies: unverified: <reason>" line on stderr, when gh cannot read the
+#                                              PR: unverified, never "no replies". Exit 0 with no rows: read, none newer
 #   publish SLUG scope|review|lifts DRAFT             validate a staged copy, then atomically replace the final JSON
 #                                              (a scope carrying criteria_status must pass criteria first). A scope
 #                                              or review also runs lint and lint --ste: a new hit exits 4 with one
@@ -186,6 +196,7 @@ SR_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 . "$SR_SCRIPT_DIR/sqlreview-lib.sh"
 . "$SR_SCRIPT_DIR/sqlreview-lifts.sh"
 . "$SR_SCRIPT_DIR/sqlreview-questions.sh"
+. "$SR_SCRIPT_DIR/sqlreview-pr-replies.sh"
 SR_ASSETS="$SR_SCRIPT_DIR/../assets/sqlreview"
 
 usage() {
@@ -2990,6 +3001,7 @@ _sr_guard_command_inputs() { # COMMAND ARGS...
     move) ;;               # input: in-command
     now) ;;                # input: none
     publish) ;;            # input: in-command
+    pr-replies) ;;         # input: none
     questions) ;;          # input: none
     render) ;;             # input: none
     roles) ;;              # input: none
@@ -3043,6 +3055,7 @@ case "$cmd" in
   questions) cmd_questions "$@" ;;
   migrate-questions) cmd_migrate_questions "$@" ;;
   publish-questions) cmd_publish_questions "$@" ;;
+  pr-replies) cmd_pr_replies "$@" ;;
   render) cmd_render "$@" ;;
   -h|--help|help) usage ;;
   *) printf 'sqlreview: unknown command: %s\n' "$cmd" >&2; usage ;;
