@@ -887,7 +887,8 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
         (.fresh
          or (.depth == 0
              and ((($first | IN(hardkw[])) and .kw != "MERGE" and (($first == "SET" and .kw == "UPDATE") | not)
-                   and (($first == "IF" and .kw == "DROP") | not))
+                   and (($first == "IF" and .kw == "DROP") | not)
+                   and (($first == "INSERT" and .kw == "WITH" and (.sel0 | not)) | not))
                   or ($first == "WITH" and ($c | test("^[[:space:]]*WITH[[:space:]]+[A-Za-z_\\[]"; "i")))
                   or ($first == "SELECT"
                       and ((((.kw | IN("INSERT", "MERGE", "WITH")) and (.sel0 | not))
@@ -906,17 +907,22 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
    + "(?<t>\"#[A-Za-z0-9_]+\"|\\[#[A-Za-z0-9_]+\\]|#[A-Za-z0-9_]+)") as $tref
 | ("\\bINSERT([[:space:]]+INTO)?[[:space:]]+" + $tref) as $insre
 | ("\\bCREATE[[:space:]]+TABLE[[:space:]]+" + $tref) as $crere
+| ("\\bSELECT\\b[^;]*?\\bINTO[[:space:]]+" + $tref) as $selre
 | ("(FROM|JOIN|,)[[:space:]]*" + $tref) as $refre
 # An insert whose source is VALUES, or a SELECT with no FROM that holds a quoted string or a number, is a literal load.
+# A parenthesised SELECT with no FROM and a quoted string also counts, so a CTE or a derived table cannot hide a literal.
+# The statement text already has each string reduced to two quotes.
 | def literal_source:
     test("\\bVALUES\\b"; "i")
+    or any(match("\\([[:space:]]*SELECT\\b([^()]|\\([^()]*\\))*\\)"; "gi") | .string;
+           (test("\\bFROM\\b"; "i") | not) and test("\u0027\u0027"))
     or (test("\\bSELECT\\b"; "i") and (test("\\bFROM\\b"; "i") | not)
         and (capture("\\bSELECT\\b(?<r>.*)"; "i").r | test("\u0027\u0027|(^|[^A-Za-z0-9_@#\\[\\].\"])[0-9]")));
   ([range(0; $L | length)] | group_by($sid[.]) | map(. as $ls
      | ($ls | map($C[.]) | join(" ")) as $ct | ($ls | map($S[.]) | join(" ")) as $st
      | {start: $ls[0], end: $ls[-1],
         ins: [$ct | split(";")[] | . as $p | capture($insre; "i") | {t: (.t | norm), inline: ($p | literal_source)}],
-        crt: [$ct | split(";")[] | capture($crere; "i") | .t | norm],
+        crt: [$ct | split(";")[] | (capture($crere; "i"), capture($selre; "i")) | .t | norm],
         refs: [$st | gsub("DELETE[[:space:]]+FROM[[:space:]]+"; "DELETE "; "i") | split(";")[]
                | select(test("^[[:space:]]*(DROP|CREATE)[[:space:]]"; "i") | not)
                | capture($refre; "gi") | .t | norm]})) as $stmts
@@ -937,13 +943,14 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
 | [$heads[] | select(.doc | type == "object") | .doc as $d | .line as $hl
    | if ($d.name | safe_id) and ($d.table | type == "string" and startswith("#") and (.[1:] | safe_id))
         and (($d.file // "x.csv") | safe_file)
+        and (($d.key // []) | type == "array") and (($d.columns // []) | type == "array")
      then ($loadat[$d.name]) as $lp
        | (if $lp == null then null else blockend($lp) end) as $le
        | ($unmatchedat[$d.name]) as $up
        | (if $up == null then null else blockend($up) end) as $ue
        | ($d.table | ascii_downcase) as $tl
        | ($inlineat[$tl] // []) as $ins
-       | ([range($lp // 0; $le // 0) | select($hasvalues[.])]) as $loadvalues
+       | ([range($lp // 0; $le // 0) | select($hasvalues[.]) | . as $v | select(any($ins[]; $v >= .start and $v <= .end) | not)]) as $loadvalues
        | ($d.kind // "cohort") as $k
        | {line: $hl, name: $d.name, kind: $k, format: $d.format, table: $d.table, key: $d.key, file: ($d.file // null),
           created: ($created | has($tl)),

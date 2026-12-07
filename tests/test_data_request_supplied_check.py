@@ -13,6 +13,7 @@ declared table and holds no literal identifier. All identifiers are synthetic.
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -473,6 +474,60 @@ GUIDANCE = {
     "intake/SKILL.md": ("pixi run uat-supplied", "runbook"),
     "triage/SKILL.md": ("pixi run uat-supplied",),
 }
+
+
+class ReviewFixes(Base):
+    """A scalar key, a literal hidden in a CTE, a double report and SELECT INTO are read correctly (#516)."""
+
+    EXT = "-- @extract: events\n"
+
+    def codes(self, sql):
+        project = self.project(sql=sql, pointer=False, template=False)
+        r = project.sqlreview("supplied", SQL_PATH)
+        self.assertNotIn(LEAK, r.stdout + r.stderr)
+        return r, json.loads(r.stdout)
+
+    def test_a_scalar_key_is_an_unsafe_declaration_not_an_abort(self):
+        sql = re.sub(r'"key": *\["study_id"\]', '"key": "study_id"', COHORT_SQL, count=1)
+        self.assertNotEqual(sql, COHORT_SQL)
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertIn("unsafe-declaration", self.rules(out))
+
+    def test_a_scalar_columns_is_an_unsafe_declaration_not_an_abort(self):
+        sql = re.sub(r'"columns": *\[', '"columns": [', CODES_HEADER, count=1)
+        sql = re.sub(r'"columns": *\[.*\]', '"columns": "code"', sql, count=1, flags=re.S)
+        self.assertIn('"columns": "code"', sql)
+        out, _ = self.check(self.project(sql=reference_sql(sql)), rc=10)
+        self.assertIn("unsafe-declaration", self.rules(out))
+
+    def test_a_literal_inside_a_cte_or_derived_table_is_an_inline_load(self):
+        loads = {
+            "cte": "WITH x AS (SELECT 'ZZTEST-1' AS a) INSERT INTO \"#SampleCodes\" SELECT a FROM x;",
+            "cte on its own lines": "WITH x AS (\n SELECT 'ZZTEST-1' AS a\n)\nINSERT INTO \"#SampleCodes\" SELECT a FROM x;",
+            "derived": "INSERT INTO \"#SampleCodes\" SELECT a FROM (SELECT 'ZZTEST-1' AS a) d;",
+        }
+        for name, stmt in loads.items():
+            with self.subTest(name):
+                _, out = self.codes(reference_sql().replace(self.EXT, self.EXT + stmt + "\n"))
+                self.assertIn("inline-load", self.rules(out))
+
+    def test_a_select_from_a_table_and_an_exec_are_not_inline_loads(self):
+        for stmt in ('INSERT INTO "#SampleCodes" SELECT 1 AS a, id FROM src;', 'INSERT INTO "#SampleCodes" EXEC proc 5;'):
+            with self.subTest(stmt):
+                _, out = self.codes(reference_sql().replace(self.EXT, self.EXT + stmt + "\n"))
+                self.assertNotIn("inline-load", self.rules(out))
+
+    def test_an_inline_insert_in_the_load_block_is_reported_once(self):
+        stmt = "INSERT INTO \"#SampleCodes\" (code)\nVALUES ('ZZTEST-1');\n"
+        sql = reference_sql().replace("DECLARE @g", stmt + "DECLARE @g")
+        _, out = self.codes(sql)
+        self.assertEqual([f["rule"] for f in out["findings"]].count("inline-load"), 1)
+
+    def test_select_into_the_declared_table_creates_it(self):
+        sql = reference_sql().replace('CREATE TABLE "#SampleCodes" ("code" VARCHAR(20) NOT NULL);',
+                                      'SELECT 1 AS code INTO "#SampleCodes" FROM "omop"."src";')
+        _, out = self.codes(sql)
+        self.assertNotIn("not-created", self.rules(out))
 
 
 class Guidance(unittest.TestCase):
