@@ -91,6 +91,9 @@ prepares and publishes the release. Never direct the engineer to release.
    green on the checked head commit (read the run for that SHA, not an older one), and its
    SQL review status is ``current``. Match the review to the SQL that actually ran,
    using the recorded run commit and SQL fingerprint, not just the current SQL in the PR.
+   Run ``bash "$S/release.sh" runtime "<run commit>"`` and name, in the hand-off, the runtime
+   that ran and each guarantee you rely on. A run is bound to the recorded SQL only when that
+   commit reports that ``guarantees.recorded_sql_binding.state`` is ``yes``. Report missing facts. Do not assume them.
    ``release.sh evidence`` reads review records from the working tree, not the PR, and
    the reviewed SQL from git at the ``git_commit`` of each record. Fetch the checked PR head SHA from GitHub and its commit locally; never
    substitute local ``HEAD``. For every review used in the evidence, set ``SLUG`` to

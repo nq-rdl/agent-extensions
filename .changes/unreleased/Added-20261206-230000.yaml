@@ -1,0 +1,3 @@
+kind: Added
+body: 'data-request: release.sh runtime reports the extract runtime, pins and run guarantees that a child selects (#541)'
+time: 2026-12-06T23:00:00.000000000Z

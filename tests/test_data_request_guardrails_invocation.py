@@ -52,7 +52,7 @@ class GuardrailsInvocation(unittest.TestCase):
 
 
 HANDOVER_TOKENS = ("branch", "fast-forward", "pull request head", "HEAD", "exact path", "git add -A",
-                   "commit, and only then push", "scaffold version", "extract runner", "verdict")
+                   "commit, and only then push", "Check the selected runtime first", "extract runner", "verdict")
 CITING_LEAVES = ("map", "validate")
 
 
