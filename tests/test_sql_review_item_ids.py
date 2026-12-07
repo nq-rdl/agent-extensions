@@ -142,6 +142,80 @@ class ItemIds(unittest.TestCase):
         self.assertNotIn("A12\t", r.stdout)
         self.assertEqual(self.ids("review"), ["A12"])
 
+    # unreadable records and oversized ids
+    def assert_next_id_fails(self, kind="assumption"):
+        r = run(["next-id", SLUG, kind], self.p.root)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertNotIn(str(self.p.root), r.stderr)
+        self.assertNotIn("A3", r.stderr)
+        return r
+
+    def test_next_id_fails_on_corrupt_review(self):
+        self.write("scope.json", self.doc("scope", assumptions=[item("A3", "s3")]))
+        (self.dir / "review.json").write_text("{not json")
+        self.assert_next_id_fails()
+
+    def test_next_id_fails_on_corrupt_history_file(self):
+        self.write("scope.json", self.doc("scope", assumptions=[item("A3", "s3")]))
+        bad = self.dir / "history" / "review" / "1.json"
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("[[")
+        self.assert_next_id_fails()
+
+    def test_next_id_fails_on_corrupt_draft_and_scope(self):
+        self.write("review.json", self.doc("review", assumptions=[item("A3", "r3")]))
+        (self.dir / "scope.draft.json").write_text("nope")
+        self.assert_next_id_fails()
+        (self.dir / "scope.draft.json").unlink()
+        (self.dir / "scope.json").write_text("nope")
+        self.assert_next_id_fails()
+
+    def test_next_id_fails_on_a_ten_digit_id(self):
+        self.write("scope.json", self.doc("scope", assumptions=[item("A99999999999999999999", "big")]))
+        r = self.assert_next_id_fails()
+        self.assertNotIn("99999", r.stderr)
+
+    def test_next_id_counts_a_nine_digit_id(self):
+        self.write("scope.json", self.doc("scope", assumptions=[item("A999999999", "big")]))
+        self.assertEqual(self.next_id("assumption"), "A1000000000")
+
+    def test_next_id_ten_digit_id_of_other_list_is_ignored(self):
+        self.write("scope.json", self.doc("scope", limitations=[item("L99999999999", "big")],
+                                          assumptions=[item("A2", "s")]))
+        self.assertEqual(self.next_id("assumption"), "A3")
+
+    def test_next_id_counts_an_id_found_only_in_history(self):
+        self.write("history/scope/1.json", self.doc("scope", assumptions=[item("A8", "old")]))
+        self.assertEqual(self.next_id("assumption"), "A9")
+        self.assertEqual(self.next_id("limitation"), "L1")
+
+    # ids of another shape are not rejected by check: the clash test matches ids exactly
+    def test_check_accepts_ids_that_differ_only_in_shape(self):
+        for odd in ("A03", " A3", "a3", "A3 "):
+            with self.subTest(id=odd):
+                path = self.write("odd.json", self.doc("scope", assumptions=[item(odd, "s")]))
+                r = run(["check", str(path)], self.p.root)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_shared_id_stays_grandfathered_after_a_move(self):
+        self.old_project()
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-qm", "records")
+        git(self.p.root, "mv", SQL, "sql/v1/moved.sql")
+        git(self.p.root, "commit", "-qam", "rename")
+        r = run(["move", SQL, "sql/v1/moved.sql"], self.p.root)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        new_slug = "sql__v1__moved"
+        fp = json.loads(run(["fingerprint", "sql/v1/moved.sql"], self.p.root).stdout)
+        for kind, make, text in (("review", review_doc, "Review meaning"), ("scope", scope_doc, "Scope meaning")):
+            with self.subTest(kind=kind):
+                doc = make(new_slug, revision=2, **dict(fp, assumptions=[item("A12", text, 2)], limitations=[]))
+                draft = self.dir.parent / new_slug / "work.draft.json"
+                draft.write_text(json.dumps(doc))
+                r = run(["publish", new_slug, kind, str(draft)], self.p.root)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

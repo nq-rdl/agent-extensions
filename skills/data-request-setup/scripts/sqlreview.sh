@@ -1440,10 +1440,16 @@ cmd_next_id() (
   done
   max=0
   if [ "${#files[@]}" -gt 0 ]; then
-    max="$(jq -r --arg l "$list" --arg p "$prefix" '
-      [(.[$l] // [])[]? | objects | .id | strings | select(test("^" + $p + "[0-9]+$")) | ltrimstr($p) | tonumber]
-      | (max // 0)' "${files[@]}" 2>/dev/null | sort -n | tail -1)" || sr_die 2 "cannot read records"
-    [ -n "$max" ] || max=0
+    # One id per output line: its number for 1 to 9 digits, or "big" for 10 or more (too large to count
+    # exactly). pipefail makes an unreadable or invalid record fail the whole command (#571).
+    max="$(set -o pipefail
+      jq -r --arg l "$list" --arg p "$prefix" '
+        (.[$l] // [])[]? | objects | .id | strings | select(test("^" + $p + "[0-9]+$")) | ltrimstr($p)
+        | if length > 9 then "big" else . end' "${files[@]}" 2>/dev/null \
+      | awk '$0 == "big" { print "big"; next } { if ($0 + 0 > m) m = $0 + 0 } END { if (m == "") m = 0; printf "%d\n", m }' \
+      | sort | tail -1)" || sr_die 2 "cannot read records"
+    [ "$max" != "big" ] || sr_die 2 "an id is too large to count"
+    case "$max" in ''|*[!0-9]*) sr_die 2 "cannot read records" ;; esac
   fi
   printf '%s%s\n' "$prefix" "$((max + 1))"
 )

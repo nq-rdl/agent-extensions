@@ -428,7 +428,7 @@ Write the complete confirmed document to
 }
 ```
 
-Allocate the `id` of each new assumption or limitation with `bash "$S/sqlreview.sh" next-id "$SLUG" assumption` or `limitation`. Never count the items of one record. The scope and the review share one id space, so a counted id can name two different items. An item whose `text` changes takes a new id from `next-id`. A carried or unchanged item keeps its id. Publish refuses a new id that the other record uses for other text.
+Allocate the `id` of each new assumption or limitation with `bash "$S/sqlreview.sh" next-id "$SLUG" assumption` or `limitation`. Never count the items of one record. The scope and the review share one id space, so a counted id can name two different items. An item whose `text` changes takes a new id from `next-id`. A carried or unchanged item keeps its id. Publish refuses a new id that the other record uses for other text. The clash check matches ids exactly, so write each id as `next-id` prints it. Do not change its case, padding or spaces.
 
 ### Check the SQL header before publish (#433)
 
