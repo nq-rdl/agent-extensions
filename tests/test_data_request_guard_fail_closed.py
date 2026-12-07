@@ -472,11 +472,14 @@ class PrunedRoots(unittest.TestCase):
         (root / "node_modules" / "pkg").mkdir(parents=True)
         (root / "node_modules" / "pkg" / "index.js").write_text("module.exports = 1\n")
 
-    def assert_pruned_deny(self, tool, path, flt=None):
+    def assert_pruned_deny(self, tool, path, flt=None, link=False):
         decision, reason, _ = run_guard(self.t.event(tool, path, flt))
         self.assertEqual(decision, "deny", (tool, path))
         self.assertIn(".git or node_modules", reason)
         self.assertIn("src/, sql/ or skills/", reason)
+        # A root at or inside such a directory and a link below the root that leads into one have different texts.
+        self.assertEqual("A link below this" in reason, link, reason)
+        self.assertEqual("rooted at or inside" in reason, not link, reason)
 
     def test_a_root_equal_to_dot_git_is_denied(self):
         for tool in ("Grep", "Glob"):
@@ -521,7 +524,7 @@ class PrunedRoots(unittest.TestCase):
         (self.t.root / "src" / "nm").symlink_to(self.t.root / "node_modules")
         for tool in ("Grep", "Glob"):
             with self.subTest(tool=tool):
-                self.assert_pruned_deny(tool, "src")
+                self.assert_pruned_deny(tool, "src", link=True)
 
     def test_a_clean_project_root_with_git_and_node_modules_still_passes(self):
         clean = self.t.top / "clean"

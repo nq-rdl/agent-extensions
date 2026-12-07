@@ -189,6 +189,7 @@ budget_denied="The raw-data check for this Grep or Glob root did not finish insi
 walk_error_denied="The raw-data check for this Grep or Glob root could not read every directory beneath it (find reported an error, such as an unreadable directory), so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project that you can read, such as skills/ or src/."
 newline_denied="A path below this Grep or Glob root contains a newline, so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project, such as skills/ or src/."
 pruned_denied="A Grep or Glob rooted at or inside a .git or node_modules directory is denied: the raw-data check skips those directories, so it cannot rule out data/00_raw/ beneath this root. Pass a narrower path inside the project, such as src/, sql/ or skills/."
+pruned_link_denied="A link below this Grep or Glob root leads into a .git or node_modules directory, which the raw-data check skips, so the guard cannot rule out data/00_raw/ there. Pass a narrower path inside the project that holds no such link, such as src/, sql/ or skills/."
 deep_denied="A Grep glob or Glob pattern made only of wildcards, such as **/*, could reach data/00_raw/ here, because this root is deeper than the guard searches. Pass a narrower path inside the project, or a plain filter such as *.py."
 tilde_denied="A path that starts with ~ cannot be checked safely, because the guard would read it as a name below the project and not as the home directory. Use an absolute path, or a path relative to the project."
 lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
@@ -432,7 +433,7 @@ walk_dir() {
 $raws
 EOF
     if [ -d "$target" ]; then
-      ! pruned_name "$target" || decide deny "$pruned_denied"  # its own walk would prune its start
+      ! pruned_name "$target" || decide deny "$pruned_link_denied"  # its own walk would prune its start
       queue_dir "$target"
     fi
   done < <(bounded_find "$1" -maxdepth 6 \( \( -name .git -o -name node_modules \) ! -type l \) -prune -o \( \( -iname 00_raw -ipath '*/data/00_raw' \) -o -type l \) -print0)
