@@ -19,11 +19,17 @@ RULE = "record file names are lower case"
 BAD = "ZZTEST not json {"
 
 
-def decide(rel, content=BAD, tool="Write", store=".sqlreview"):
+def decide(rel, content=BAD, tool="Write", store=".sqlreview", fake_tr=None):
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / store).mkdir()
         event = {"tool_name": tool, "cwd": tmp, "tool_input": {"file_path": f"{tmp}/{store}/{rel}", "content": content}}
         env = {k: v for k, v in os.environ.items() if not k.startswith("SQLREVIEW_") and k != "CLAUDE_PLUGIN_ROOT"}
+        if fake_tr is not None:
+            shim = Path(tmp) / "shim"
+            shim.mkdir()
+            (shim / "tr").write_text(f"#!/bin/sh\n{fake_tr}\n")
+            (shim / "tr").chmod(0o755)
+            env["PATH"] = f"{shim}{os.pathsep}{env['PATH']}"
         r = subprocess.run(["bash", str(GUARD)], input=json.dumps(event), text=True, cwd=tmp, capture_output=True,
                            env=env, timeout=60)
     if not r.stdout.strip():
@@ -73,6 +79,37 @@ class RecordNameCase(unittest.TestCase):
         self.assertEqual(decide("ledger.json")[0], "deny")
         self.assertEqual(decide("config.json")[0], "ask")
         self.assertEqual(decide("reviews/x/review.md")[0], "deny")
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class FoldFailsClosed(unittest.TestCase):
+    PATHS = ("reviews/Abc/review.json", "ledger.json", "releases/v1/release.json")
+
+    def test_a_failing_or_silent_tr_denies_instead_of_allowing(self):
+        for fake in ("exit 1", "exit 0", "cat >/dev/null"):
+            for rel in self.PATHS:
+                with self.subTest(fake=fake, rel=rel):
+                    decision, reason = decide(rel, fake_tr=fake)
+                    self.assertEqual(decision, "deny", reason)
+                    self.assertIn("fold", reason)
+                    self.assertNotIn(rel, reason)
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class DirectoryAliases(unittest.TestCase):
+    def test_a_directory_with_a_trailing_dot_or_blank_is_denied_by_rule(self):
+        for rel, store in (("reviews./x/review.json", ".sqlreview"), ("reviews/x/review.json", ".sqlreview."),
+                           ("reviews /x/review.json", ".sqlreview"), ("reviews/x/review.json", ".sqlreview ")):
+            with self.subTest(rel=rel, store=store):
+                decision, reason = decide(rel, store=store)
+                self.assertEqual(decision, "deny", reason)
+                self.assertIn("may not end in a dot or blank", reason)
+                self.assertNotIn("review.json", reason)
+
+    def test_a_normal_write_still_reaches_validation(self):
+        decision, reason = decide("reviews/x/review.json")
+        self.assertEqual(decision, "deny", reason)
+        self.assertNotIn("dot or blank", reason)
 
 
 if __name__ == "__main__":

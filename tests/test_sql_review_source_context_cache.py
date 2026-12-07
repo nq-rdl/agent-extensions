@@ -71,6 +71,20 @@ class SourceContextCache(unittest.TestCase):
                         '[ "$SR_SOURCE_PREFIX" = sub ] || exit 3')
         self.assertEqual(self.probes()["rev-parse --show-toplevel"], 2)
 
+    def test_a_failed_probe_for_another_root_does_not_poison_the_cache(self):
+        # A is fine, B has no git repository, then A again: A must read its own top and prefix, not B's.
+        outside = Path(self.tmp.name) / "plain"
+        outside.mkdir()
+        self.run_script(f'sr_source_context || exit 1; top="$SR_SOURCE_TOP"; pre="$SR_SOURCE_PREFIX"; root="$SR_ROOT"; '
+                        f'SR_ROOT="{outside}"; if sr_source_context 2>/dev/null; then exit 4; fi; '
+                        '[ -z "${SR_SOURCE_CTX_ROOT:-}" ] || exit 5; SR_ROOT="$root"; sr_source_context || exit 1; '
+                        '[ "$SR_SOURCE_TOP" = "$top" ] && [ "$SR_SOURCE_PREFIX" = "$pre" ] || exit 3')
+
+    def test_the_cache_key_is_not_inherited_by_a_child_process(self):
+        self.run_script(f'sr_source_context || exit 1; : > "{self.log}"; '
+                        'export SR_SCRIPT_DIR; bash -c \'. "$SR_SCRIPT_DIR/sqlreview-lib.sh"; sr_require_root; sr_source_context\' || exit 1')
+        self.assertEqual(self.probes(), Counter({probe: 1 for probe in PROBES}))
+
 
 if __name__ == "__main__":
     unittest.main()

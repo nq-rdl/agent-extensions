@@ -36,29 +36,33 @@ EOF2
   SR_PARTIAL_OK=1
 }
 
-# The three git probes below are read once for each project root in a run (#563). The answer is exported, so a
-# subshell reuses it. A different SR_ROOT is probed again. A failed probe is never kept.
+# The three git probes below are read once for each project root in a run (#563). A subshell reuses the answer. The
+# key SR_SOURCE_CTX_ROOT is not exported, so a child process (bash sqlreview.sh check) probes again and re-runs the
+# grafts/replace-refs refusal. SR_SOURCE_TOP and SR_SOURCE_PREFIX stay exported for callers, and are assigned together
+# with the key only after every check passed, so a failed probe for one root never leaves its values under another's key.
 sr_source_context() {
   if [ "${SR_SOURCE_CTX_ROOT:-}" = "$SR_ROOT" ] && [ -n "${SR_SOURCE_TOP:-}" ]; then return 0; fi
-  SR_SOURCE_TOP="$(git -C "$SR_ROOT" rev-parse --show-toplevel 2>/dev/null)" || {
+  SR_SOURCE_CTX_ROOT=""
+  local top prefix
+  top="$(git -C "$SR_ROOT" rev-parse --show-toplevel 2>/dev/null)" || {
     sr_source_error "committed source requires a git repository"; return 2;
   }
-  SR_SOURCE_TOP="$(cd "$SR_SOURCE_TOP" && pwd -P)" || return 2
-  sr_partial_gate "$SR_SOURCE_TOP" || return 2
+  top="$(cd "$top" && pwd -P)" || return 2
+  sr_partial_gate "$top" || return 2
   case "$SR_ROOT" in
-    "$SR_SOURCE_TOP") SR_SOURCE_PREFIX="" ;;
-    "$SR_SOURCE_TOP"/*) SR_SOURCE_PREFIX="${SR_ROOT#"$SR_SOURCE_TOP"/}" ;;
+    "$top") prefix="" ;;
+    "$top"/*) prefix="${SR_ROOT#"$top"/}" ;;
     *) sr_source_error "unsafe project-root prefix"; return 2 ;;
   esac
-  [ -z "$SR_SOURCE_PREFIX" ] || sr_safe_path "$SR_SOURCE_PREFIX"
+  [ -z "$prefix" ] || sr_safe_path "$prefix"
   local grafts
-  grafts="$(git -C "$SR_SOURCE_TOP" rev-parse --git-path info/grafts 2>/dev/null)" || return 2
-  case "$grafts" in /*) ;; *) grafts="$SR_SOURCE_TOP/$grafts" ;; esac
-  if [ -s "$grafts" ] || [ -n "$(git -C "$SR_SOURCE_TOP" for-each-ref --format='%(refname)' refs/replace/ 2>/dev/null)" ]; then
+  grafts="$(git -C "$top" rev-parse --git-path info/grafts 2>/dev/null)" || return 2
+  case "$grafts" in /*) ;; *) grafts="$top/$grafts" ;; esac
+  if [ -s "$grafts" ] || [ -n "$(git -C "$top" for-each-ref --format='%(refname)' refs/replace/ 2>/dev/null)" ]; then
     sr_source_error "replacement refs/grafts refused for source evidence"; return 2
   fi
+  SR_SOURCE_TOP="$top"; SR_SOURCE_PREFIX="$prefix"; SR_SOURCE_CTX_ROOT="$SR_ROOT"
   export SR_SOURCE_TOP SR_SOURCE_PREFIX
-  SR_SOURCE_CTX_ROOT="$SR_ROOT"; export SR_SOURCE_CTX_ROOT
 }
 
 # Review records are not source. Everything else, including untracked sources,

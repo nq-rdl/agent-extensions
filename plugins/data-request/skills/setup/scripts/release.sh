@@ -1041,6 +1041,7 @@ cmd_evidence() {
 # sql_body_sha256, each header_revisions body, and the body of the SQL at the scope's own git_commit
 # when its sha256 equals the recorded one (hash-only reviews, #548: no scope.source.sql copy exists).
 # One git show per file. Exit 0 current, 1 stale, 2 operational.
+# It installs process-wide EXIT, HUP, INT and TERM traps, so call it once per run and never from a shell that has its own.
 rl_scope_current() { # <slug> <commit>
   local slug="$1" commit="$2" doc sql full gc at="" body known rc
   doc="$(git -C "$SR_ROOT" show "$commit:./$SR_DIR/reviews/$slug/scope.json" 2>/dev/null)" || return 2

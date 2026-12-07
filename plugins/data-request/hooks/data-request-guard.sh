@@ -663,6 +663,12 @@ EOF
   fi
   exit 0 ;;
 esac
+# ASCII case fold into FOLD. tr is the only tool used, so Bash 3.2 works. A failed or empty tr would leave FOLD empty and
+# every case below would fall to its allow arm, so the result must be non-empty and as long as the input (#563, #632).
+fold() { # <value>
+  FOLD="$(printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z')" && [ "${#FOLD}" -eq "${#1}" ] ||
+    decide deny "SQL Review guard could not fold the destination path case, so it denies this call. Check that tr works, then try again."
+}
 # Resolve existing parents before lexical cleanup: aliases can lead into .sqlreview,
 # and symlink/.. must follow filesystem semantics. Keep absent suffixes for new files.
 lexical_abs="$abs"
@@ -682,12 +688,17 @@ norm "$abs"; abs="$NORM"
 norm "$lexical_abs"; lexical_abs="$NORM"
 # The store directory name is matched with ASCII case folded (#563): on a volume that ignores case, .SQLREVIEW is the
 # store. A record written there is refused below with a rule message, because the store reads lower-case names only.
-abs_l="$(printf '%s' "$abs" | LC_ALL=C tr 'A-Z' 'a-z')"
+fold "$abs"; abs_l="$FOLD"
 case "$abs_l" in
   */.sqlreview/*) ;;
-  *) lexical_l="$(printf '%s' "$lexical_abs" | LC_ALL=C tr 'A-Z' 'a-z')"
+  *) fold "$lexical_abs"; lexical_l="$FOLD"
      case "$lexical_l" in */.sqlreview/*) abs="$lexical_abs"; abs_l="$lexical_l" ;; esac ;;
 esac
+# A store directory name with a trailing dot or blank names the same directory on such a volume, and matches no arm below.
+store_alias_re='/[.]sqlreview[ .]+/'
+if [[ "$abs_l" =~ $store_alias_re ]]; then
+  decide deny "Refused: the store directory name may not end in a dot or blank, which some volumes ignore. Use the plain name."
+fi
 # Resolve once for both ledger coverage and authoritative record validation.
 here="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)"
 checker=""
@@ -728,6 +739,11 @@ case "$abs_l" in
     case "$store_dir" in */.sqlreview/) store_exact=1 ;; *) store_exact=0 ;; esac ;;
   *) exit 0 ;;
 esac
+# Same for the first directory under the store.
+case "$rel" in
+  */*) rel_dir="${rel%%/*}"
+       case "$rel_dir" in *[" ."]) decide deny "Refused: a directory name under the store may not end in a dot or blank, which some volumes ignore. Use the plain name." ;; esac ;;
+esac
 # Some volumes ignore trailing blanks and dots, so review.json. and "review.json " name review.json there. Trim them
 # from the whole name once, so every check below (the SQL and table files, and each authoritative document) sees the
 # same name.
@@ -735,10 +751,11 @@ while :; do case "$rel" in *[" ."]) rel="${rel%?}" ;; *) break ;; esac; done
 
 # The store holds JSON records, never SQL or tabular copies (#505). Fold case, then refuse a SQL or table file
 # anywhere except under templates/.
-rel_name="$(printf '%s' "${rel##*/}" | tr '[:upper:]' '[:lower:]')"
+fold "${rel##*/}"; rel_name="$FOLD"
 case "$rel_name" in
   *.sql|*.csv|*.tsv|*.parquet|*.xlsx|*.xls)
-    case "$(printf '%s' "$rel" | tr '[:upper:]' '[:lower:]')" in
+    fold "$rel"
+    case "$FOLD" in
       templates/*) ;;
       reviews/*/source.sql|reviews/*/scope.source.sql|reviews/*/history/*.sql)
         decide deny "$rel is a legacy SQL snapshot path. Store hashes and committed source provenance in the review JSON; use sqlreview.sh materialize for temporary SQL outside the repository." ;;
@@ -749,14 +766,14 @@ esac
 # messages and slug extraction. A record-shaped name in another case is denied by rule, not validated, because a
 # validated write would be allowed and then ignored by the store. Only the fixed names are folded: a slug, a tag and
 # the stem of an amendment record keep their case (the amendment name rule checks the stem).
-rel_fold="$(printf '%s' "$rel" | LC_ALL=C tr 'A-Z' 'a-z')"
+fold "$rel"; rel_fold="$FOLD"
 rel_first="${rel%%/*}"; rel_base="${rel##*/}"
 canon_miss=0
 [ "$store_exact" = 1 ] || canon_miss=1
-[ "$(printf '%s' "$rel_first" | LC_ALL=C tr 'A-Z' 'a-z')" = "$rel_first" ] || canon_miss=1
+fold "$rel_first"; [ "$FOLD" = "$rel_first" ] || canon_miss=1
 case "$rel_fold" in
   amendments/*) ;;
-  *) [ "$(printf '%s' "$rel_base" | LC_ALL=C tr 'A-Z' 'a-z')" = "$rel_base" ] || canon_miss=1 ;;
+  *) fold "$rel_base"; [ "$FOLD" = "$rel_base" ] || canon_miss=1 ;;
 esac
 if [ "$canon_miss" = 1 ]; then
   # Keep this list in step with the record arms below.
