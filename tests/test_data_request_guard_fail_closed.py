@@ -1,0 +1,492 @@
+"""The data-request raw-data guard fails closed (issue #626).
+
+Claude Code lets a PreToolUse call through when a command hook times out or exits with a status other than 0 or 2,
+unless the hook entry sets "onFailure": "block". These tests pin the layers that stop the guard from failing open:
+
+* both PreToolUse entries carry "onFailure": "block" in every Claude Code copy of hooks.json;
+* a watchdog denies the call before the 10 s hook timeout when a filesystem call (cd -P, [ -e ], readlink) or any
+  other step hangs, and it never prints a second decision;
+* an internal error (a killed check, a decision that could not be printed, an event that cannot be parsed) denies;
+* link resolution checks the time budget at each link and resolves a chain fully, into the directories it reaches;
+* a Grep or Glob rooted at or inside .git or node_modules is denied, because the walk skips those directories;
+* the depth-7 backstop leaves no deeper path allowed without a read.
+
+The stubs stand in for a hung network mount: a cd, [ or readlink that sleeps past the hook timeout. They work the
+same way as root and as a non-root user. No model call is made. The values used are synthetic.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+BASH = shutil.which("bash") or "bash"
+GUARD = REPO / "hooks" / "data-request-guard.sh"
+HOOK_TIMEOUT = 10  # seconds, from hooks/data-request/hooks.json
+NARROWER = "narrower path inside the project"
+
+
+def run_guard(event, extra_env=None):
+    """Runs the guard once. Returns (decision, reason, seconds). Fails when stdout is not empty or one JSON object."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SQLREVIEW_") and k != "BASH_ENV"}
+    env.update(extra_env or {})
+    start = time.monotonic()
+    r = subprocess.run([BASH, str(GUARD)], input=event if isinstance(event, str) else json.dumps(event), text=True,
+                       capture_output=True, env=env, timeout=60)
+    took = time.monotonic() - start
+    out = r.stdout.strip()
+    if not out:
+        return "allow", "", took
+    lines = out.splitlines()
+    if len(lines) != 1:
+        raise AssertionError(f"the guard printed {len(lines)} lines, not one decision: {out!r}")
+    hso = json.loads(lines[0])["hookSpecificOutput"]
+    return hso["permissionDecision"], hso["permissionDecisionReason"], took
+
+
+class Tree:
+    """A synthetic project: proj/{src/pkg,skills,data/00_raw}, with a stub directory first on PATH."""
+
+    def __init__(self, case):
+        tmp = tempfile.TemporaryDirectory()
+        case.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name).resolve()
+        self.root = self.top / "proj"
+        for d in ("data/00_raw", "src/pkg", "skills"):
+            (self.root / d).mkdir(parents=True)
+        (self.root / "data" / "00_raw" / "sample_cohort.csv").write_text("study_id\nZZTEST-001\n")
+        (self.root / "src" / "pkg" / "a.py").write_text("x = 1\n")
+        self.stubs = self.top / "stubs"
+        self.stubs.mkdir()
+
+    def other_raw(self, name="other"):
+        """A second project, outside the cwd chain, that holds data/00_raw. Returns its data/00_raw."""
+        raw = self.top / name / "proj" / "data" / "00_raw"
+        raw.mkdir(parents=True)
+        (raw / "sample_cohort.csv").write_text("study_id\nZZTEST-002\n")
+        return raw
+
+    def script(self, name, body):
+        path = self.stubs / name
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+
+    def bash_env(self, body):
+        """A BASH_ENV file: bash reads it at start, so a function in it can stand in for a builtin such as cd."""
+        path = self.top / "bash_env.sh"
+        path.write_text(body)
+        return str(path)
+
+    def env(self, **extra):
+        env = {"PATH": f"{self.stubs}:{os.environ['PATH']}"}
+        env.update(extra)
+        return env
+
+    def event(self, tool, path=None, flt=None):
+        if tool in ("Read", "Write", "Edit"):
+            tool_input = {"file_path": str(path)}
+            if tool == "Write":
+                tool_input["content"] = "x = 1\n"
+            if tool == "Edit":
+                tool_input.update(old_string="x", new_string="y")
+        elif tool == "Glob":
+            tool_input = {"path": path or "src", "pattern": flt or "*.py"}
+        else:
+            tool_input = {"path": path or "src", "pattern": "x"}
+            if flt:
+                tool_input["glob"] = flt
+        return {"tool_name": tool, "cwd": str(self.root), "tool_input": tool_input}
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class Wiring(unittest.TestCase):
+    """Item 1: Claude Code v2.1.295 and later block the call when the hook fails or times out."""
+
+    def test_both_pretooluse_entries_block_on_failure_in_every_claude_copy(self):
+        for rel in ("hooks/data-request/hooks.json", "plugins/data-request/hooks/hooks.json"):
+            groups = json.loads((REPO / rel).read_text())["hooks"]["PreToolUse"]
+            by_matcher = {g["matcher"]: g["hooks"] for g in groups}
+            for matcher in ("Write|Edit", "Read|Grep|Glob"):
+                with self.subTest(file=rel, matcher=matcher):
+                    hooks = by_matcher[matcher]
+                    self.assertEqual(len(hooks), 1)
+                    self.assertEqual(hooks[0].get("onFailure"), "block")
+                    self.assertEqual(hooks[0].get("timeout"), HOOK_TIMEOUT)
+
+    def test_the_codex_matcher_is_left_to_issue_631(self):
+        for rel in ("hooks/codex/data-request/hooks.json", "dist/codex/plugins/data-request/hooks/hooks.json"):
+            with self.subTest(rel):
+                groups = json.loads((REPO / rel).read_text())["hooks"]["PreToolUse"]
+                self.assertEqual([g["matcher"] for g in groups], ["^(apply_patch|Write|Edit)$"])
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class Watchdog(unittest.TestCase):
+    """Items 2 and 4: a hung filesystem call in the main shell is outside the walk budget. The watchdog denies."""
+
+    def setUp(self):
+        self.t = Tree(self)
+
+    def hung(self, name):
+        # The function sleeps only when an argument names the test tree, so nothing else in the hook is slowed.
+        return self.t.bash_env(
+            f'{name}() {{ case "$*" in *"{self.t.top}"*) sleep 12 ;; esac; builtin {name} "$@"; }}\n')
+
+    def assert_watchdog_deny(self, verdict, limit):
+        decision, reason, took = verdict
+        self.assertEqual(decision, "deny")
+        self.assertIn("did not finish", reason)
+        self.assertIn("src/, sql/ or skills/", reason)
+        self.assertLess(took, limit)
+
+    def test_a_hung_cd_is_denied_before_the_hook_timeout(self):
+        env = self.t.env(BASH_ENV=self.hung("cd"))
+        self.assert_watchdog_deny(run_guard(self.t.event("Grep"), env), HOOK_TIMEOUT - 0.5)
+
+    def test_a_hung_cd_is_denied_for_every_file_tool(self):
+        env = self.t.env(BASH_ENV=self.hung("cd"), SQLREVIEW_GUARD_DEADLINE="2")
+        target = self.t.root / "src" / "pkg" / "a.py"
+        sqlreview = self.t.root / ".sqlreview" / "reviews" / "a" / "review.json"
+        sqlreview.parent.mkdir(parents=True)
+        for tool, path in (("Read", target), ("Grep", "src"), ("Glob", "src"), ("Write", sqlreview),
+                           ("Edit", sqlreview)):
+            with self.subTest(tool=tool):
+                self.assert_watchdog_deny(run_guard(self.t.event(tool, path), env), 4)
+
+    def test_a_hung_file_test_is_denied(self):
+        env = self.t.env(BASH_ENV=self.hung("["), SQLREVIEW_GUARD_DEADLINE="2")
+        for tool in ("Read", "Grep", "Glob"):
+            with self.subTest(tool=tool):
+                path = self.t.root / "src" / "pkg" / "a.py" if tool == "Read" else "src"
+                self.assert_watchdog_deny(run_guard(self.t.event(tool, path), env), 4)
+
+    def test_a_hung_readlink_is_denied(self):
+        (self.t.root / "src" / "link").symlink_to(self.t.root / "skills")
+        real = shutil.which("readlink")
+        self.t.script("readlink", f'sleep 12\nexec "{real}" "$@"\n')
+        env = self.t.env(SQLREVIEW_GUARD_DEADLINE="2")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_watchdog_deny(run_guard(self.t.event(tool), env), 4)
+
+    def test_a_hung_readlink_on_a_read_target_is_denied(self):
+        (self.t.root / "src" / "alias.py").symlink_to(self.t.root / "src" / "pkg" / "a.py")
+        real = shutil.which("readlink")
+        self.t.script("readlink", f'sleep 12\nexec "{real}" "$@"\n')
+        verdict = run_guard(self.t.event("Read", self.t.root / "src" / "alias.py"),
+                            self.t.env(SQLREVIEW_GUARD_DEADLINE="2"))
+        self.assert_watchdog_deny(verdict, 4)
+
+    def test_a_hung_find_that_ignores_its_timeout_is_denied_inside_the_budget(self):
+        # find and timeout both sleep. The reader stops at the budget, so the walk budget denies before the watchdog.
+        self.t.script("find", "sleep 30\n")
+        self.t.script("timeout", 'if [ "$2" = true ]; then exit 0; fi\nsleep 30\n')
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                decision, reason, took = run_guard(self.t.event(tool), self.t.env(SQLREVIEW_GUARD_BUDGET="1"))
+                self.assertEqual(decision, "deny")
+                self.assertIn(NARROWER, reason)
+                self.assertLess(took, 4)
+
+    def test_a_decision_near_the_deadline_is_printed_once(self):
+        # The check decides at about the same moment as the watchdog fires. The output is always one decision.
+        (self.t.root / "src" / "link").symlink_to(self.t.root / "data" / "00_raw")
+        real = shutil.which("readlink")
+        self.t.script("readlink", f'sleep 0.95\nexec "{real}" "$@"\n')
+        for i in range(4):
+            with self.subTest(run=i):
+                decision, reason, _ = run_guard(self.t.event("Grep"), self.t.env(SQLREVIEW_GUARD_DEADLINE="1"))
+                self.assertEqual(decision, "deny")
+                self.assertIn("data/00_raw", reason)
+
+    def test_the_deadline_setting_only_lowers_the_watchdog(self):
+        env = self.t.env(BASH_ENV=self.hung("cd"), SQLREVIEW_GUARD_DEADLINE="60")
+        self.assert_watchdog_deny(run_guard(self.t.event("Grep"), env), HOOK_TIMEOUT - 0.5)
+
+    def test_a_normal_check_is_not_slowed(self):
+        for tool in ("Read", "Grep", "Glob"):
+            with self.subTest(tool=tool):
+                path = self.t.root / "src" / "pkg" / "a.py" if tool == "Read" else "src"
+                decision, reason, took = run_guard(self.t.event(tool, path))
+                self.assertEqual((decision, reason), ("allow", ""))
+                self.assertLess(took, 2)
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class InternalErrors(unittest.TestCase):
+    """Item 3: an unexpected internal error denies the call. It never ends in silence, which would allow it."""
+
+    def setUp(self):
+        self.t = Tree(self)
+        self.raw_file = self.t.root / "data" / "00_raw" / "sample_cohort.csv"
+
+    def assert_error_deny(self, verdict):
+        decision, reason, _ = verdict
+        self.assertEqual(decision, "deny")
+        self.assertNotIn("ZZTEST", reason)
+
+    def test_a_check_that_is_killed_is_denied(self):
+        # awk runs in the main check. The function kills the check's own shell with no output.
+        env = self.t.env(BASH_ENV=self.t.bash_env('awk() { kill -KILL $$; }\n'))
+        for tool, path in (("Read", self.t.root / "src" / "pkg" / "a.py"), ("Grep", "src"), ("Glob", "src")):
+            with self.subTest(tool=tool):
+                verdict = run_guard(self.t.event(tool, path), env)
+                self.assert_error_deny(verdict)
+                self.assertIn("internal error", verdict[1])
+
+    def test_a_check_that_exits_with_an_error_status_is_denied(self):
+        # decide runs jq in the check's own shell, so this function ends the check with status 3 and no output.
+        env = self.t.env(BASH_ENV=self.t.bash_env('jq() { exit 3; }\n'))
+        for tool, path in (("Read", self.raw_file), ("Grep", "src")):
+            with self.subTest(tool=tool):
+                verdict = run_guard(self.t.event(tool, path), env)
+                self.assert_error_deny(verdict)
+                self.assertIn("internal error", verdict[1])
+
+    def test_a_tool_that_fails_inside_a_path_step_is_denied(self):
+        # awk fails inside a command substitution, which leaves an empty path. A check of an empty path would pass.
+        env = self.t.env(BASH_ENV=self.t.bash_env('awk() { exit 3; }\n'))
+        for tool, path in (("Read", self.raw_file), ("Grep", "data"), ("Glob", "src")):
+            with self.subTest(tool=tool):
+                verdict = run_guard(self.t.event(tool, path), env)
+                self.assert_error_deny(verdict)
+                if tool != "Glob":  # the Glob pattern check also runs awk, and its own deny comes first
+                    self.assertIn("could not run one of its own steps", verdict[1])
+
+    def test_a_deny_that_jq_cannot_print_is_still_a_deny(self):
+        real = shutil.which("jq")
+        self.t.script("jq", f'case "$1" in -nc) exit 1 ;; esac\nexec "{real}" "$@"\n')
+        for tool, path in (("Read", self.raw_file), ("Grep", "data"), ("Glob", "data")):
+            with self.subTest(tool=tool):
+                self.assert_error_deny(run_guard(self.t.event(tool, path), self.t.env()))
+
+    def test_an_event_the_parser_cannot_read_is_denied(self):
+        self.t.script("jq", "exit 2\n")
+        for tool, path in (("Read", self.raw_file), ("Grep", "data"), ("Glob", "src")):
+            with self.subTest(tool=tool):
+                self.assert_error_deny(run_guard(self.t.event(tool, path), self.t.env()))
+
+    def test_an_event_that_is_not_a_json_object_is_denied(self):
+        two = json.dumps({"tool_name": "Read", "tool_input": {"file_path": str(self.raw_file)}})
+        for raw in ("not json", "", "[]", '"Read"', two + two):
+            with self.subTest(event=raw):
+                self.assert_error_deny(run_guard(raw))
+
+    def test_a_tool_the_guard_does_not_check_still_passes(self):
+        event = {"tool_name": "Bash", "cwd": str(self.t.root), "tool_input": {"command": "true"}}
+        self.assertEqual(run_guard(event)[:2], ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class LinkResolution(unittest.TestCase):
+    """Item 5: the budget is checked at each link, and a chain is resolved fully, into the directories it reaches."""
+
+    def setUp(self):
+        self.t = Tree(self)
+        self.hop = self.t.top / "hop"
+        self.hop.mkdir()
+
+    def assert_raw_deny(self, tool="Grep", path="src", flt=None):
+        decision, reason, _ = run_guard(self.t.event(tool, path, flt))
+        self.assertEqual(decision, "deny")
+        self.assertIn("data/00_raw", reason)
+
+    def test_a_chain_of_several_links_that_ends_at_raw_data_is_denied(self):
+        raw = self.t.other_raw()
+        (self.hop / "l4").symlink_to(raw)
+        (self.hop / "l3").symlink_to(self.hop / "l4")
+        (self.hop / "l2").symlink_to("l3")
+        (self.t.root / "src" / "l1").symlink_to(self.hop / "l2")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_raw_deny(tool)
+
+    def test_a_link_to_a_directory_that_holds_a_link_to_raw_data_is_denied(self):
+        raw = self.t.other_raw()
+        (self.hop / "dir").mkdir()
+        (self.hop / "dir" / "inner").symlink_to(raw)
+        (self.t.root / "src" / "l1").symlink_to(self.hop / "dir")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_raw_deny(tool)
+
+    def test_a_link_to_a_directory_with_raw_data_deeper_inside_is_denied(self):
+        self.t.other_raw("deep/a/b")  # top/deep/a/b/proj/data/00_raw
+        (self.t.root / "src" / "l1").symlink_to(self.t.top / "deep")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_raw_deny(tool)
+
+    def test_a_chain_through_two_linked_directories_is_denied(self):
+        raw = self.t.other_raw()
+        (self.hop / "d1").mkdir()
+        (self.hop / "d2").mkdir()
+        (self.hop / "d2" / "inner").symlink_to(raw)
+        (self.hop / "d1" / "next").symlink_to(self.hop / "d2")
+        (self.t.root / "src" / "l1").symlink_to(self.hop / "d1")
+        self.assert_raw_deny("Glob")
+
+    def test_links_that_loop_between_directories_end(self):
+        (self.hop / "d1").mkdir()
+        (self.hop / "d1" / "back").symlink_to(self.hop)
+        (self.t.root / "src" / "l1").symlink_to(self.hop / "d1")
+        (self.t.root / "src" / "up").symlink_to(self.t.root / "src")
+        decision, reason, took = run_guard(self.t.event("Grep", "src"))
+        self.assertEqual((decision, reason), ("allow", ""))
+        self.assertLess(took, 3)
+
+    def test_a_slow_chain_that_runs_past_the_budget_is_denied(self):
+        for i in range(1, 5):
+            (self.hop / f"l{i}").symlink_to(self.hop / f"l{i + 1}" if i < 4 else self.t.root / "skills")
+        (self.t.root / "src" / "l0").symlink_to(self.hop / "l1")
+        real = shutil.which("readlink")
+        self.t.script("readlink", f'sleep 1\nexec "{real}" "$@"\n')
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                decision, reason, took = run_guard(self.t.event(tool), self.t.env(SQLREVIEW_GUARD_BUDGET="2"))
+                self.assertEqual(decision, "deny")
+                self.assertIn("time budget", reason)
+                self.assertIn(NARROWER, reason)
+                self.assertLess(took, 4.5)
+
+    def test_a_link_to_a_clean_directory_still_passes(self):
+        (self.hop / "dir" / "sub").mkdir(parents=True)
+        (self.hop / "dir" / "sub" / "b.py").write_text("y = 2\n")
+        (self.t.root / "src" / "l1").symlink_to(self.hop / "dir")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool))[:2], ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class PrunedRoots(unittest.TestCase):
+    """Item 6: the walk prunes .git and node_modules. A root at or inside one would prune its own start or hide every
+    path from the depth-7 backstop, so it is denied with a message that names a narrower path."""
+
+    def setUp(self):
+        self.t = Tree(self)
+        root = self.t.root
+        (root / ".git" / "objects").mkdir(parents=True)
+        (root / ".git" / "config").write_text("[core]\n")
+        (root / "node_modules" / "pkg").mkdir(parents=True)
+        (root / "node_modules" / "pkg" / "index.js").write_text("module.exports = 1\n")
+
+    def assert_pruned_deny(self, tool, path, flt=None):
+        decision, reason, _ = run_guard(self.t.event(tool, path, flt))
+        self.assertEqual(decision, "deny", (tool, path))
+        self.assertIn(".git or node_modules", reason)
+        self.assertIn("src/, sql/ or skills/", reason)
+
+    def test_a_root_equal_to_dot_git_is_denied(self):
+        for tool in ("Grep", "Glob"):
+            for path in (".git", str(self.t.root / ".git"), ".git/", "src/../.git", ".GIT"):
+                with self.subTest(tool=tool, path=path):
+                    self.assert_pruned_deny(tool, path)
+
+    def test_a_root_equal_to_node_modules_is_denied(self):
+        for tool in ("Grep", "Glob"):
+            for path in ("node_modules", str(self.t.root / "node_modules")):
+                with self.subTest(tool=tool, path=path):
+                    self.assert_pruned_deny(tool, path)
+
+    def test_a_root_inside_node_modules_with_raw_data_nested_deep_is_denied(self):
+        deep = self.t.root / "node_modules" / "pkg" / "a" / "b" / "c" / "d" / "e" / "f" / "data" / "00_raw"
+        deep.mkdir(parents=True)
+        (deep / "sample_cohort.csv").write_text("study_id\nZZTEST-003\n")
+        for tool, flt in (("Grep", None), ("Grep", "**/*"), ("Glob", "**/*"), ("Glob", "*.csv")):
+            with self.subTest(tool=tool, filter=flt):
+                self.assert_pruned_deny(tool, "node_modules/pkg", flt)
+
+    def test_a_root_inside_node_modules_with_raw_data_close_by_is_denied(self):
+        raw = self.t.root / "node_modules" / "pkg" / "data" / "00_raw"
+        raw.mkdir(parents=True)
+        (raw / "sample_cohort.csv").write_text("study_id\nZZTEST-003\n")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_pruned_deny(tool, "node_modules/pkg")
+
+    def test_a_root_inside_dot_git_is_denied(self):
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_pruned_deny(tool, ".git/objects")
+
+    def test_a_root_that_links_into_node_modules_is_denied(self):
+        (self.t.root / "src" / "nm").symlink_to(self.t.root / "node_modules" / "pkg")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_pruned_deny(tool, "src/nm")
+
+    def test_a_link_in_the_walk_to_a_node_modules_directory_is_denied(self):
+        (self.t.root / "src" / "nm").symlink_to(self.t.root / "node_modules")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_pruned_deny(tool, "src")
+
+    def test_a_clean_project_root_with_git_and_node_modules_still_passes(self):
+        clean = self.t.top / "clean"
+        for d in (".git/objects", "node_modules/pkg", "src/pkg", "skills"):
+            (clean / d).mkdir(parents=True)
+        (clean / "src" / "pkg" / "a.py").write_text("x = 1\n")
+        for tool in ("Grep", "Glob"):
+            for path in (str(clean), str(clean / "src")):
+                with self.subTest(tool=tool, path=path):
+                    self.assertEqual(run_guard(self.t.event(tool, path))[:2], ("allow", ""))
+
+    def test_a_name_that_only_contains_git_or_node_modules_passes(self):
+        for name in (".github", "my.git", "node_modules_old", "git"):
+            (self.t.root / "src" / name).mkdir()
+            with self.subTest(name=name):
+                self.assertEqual(run_guard(self.t.event("Grep", f"src/{name}"))[:2], ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class DepthBackstop(unittest.TestCase):
+    """Item 7: the walk stops at depth 6. For a wildcard-only filter, which could reach any depth, the depth-7
+    backstop denies when anything lies below the walk, so no deeper path is allowed without a read."""
+
+    def setUp(self):
+        self.t = Tree(self)
+
+    def deep_raw(self, depth):
+        """data/00_raw with 00_raw at the given depth below src/."""
+        parts = [f"d{i}" for i in range(depth - 2)]
+        raw = self.t.root.joinpath("src", *parts, "data", "00_raw")
+        raw.mkdir(parents=True)
+        (raw / "sample_cohort.csv").write_text("study_id\nZZTEST-004\n")
+
+    def test_raw_data_at_or_below_the_backstop_is_denied_for_a_wildcard_only_filter(self):
+        for depth in (7, 8, 9, 12):
+            with self.subTest(depth=depth):
+                self.deep_raw(depth)
+                for tool, flt in (("Grep", "**/*"), ("Glob", "**/*"), ("Glob", "**")):
+                    decision, reason, _ = run_guard(self.t.event(tool, "src", flt))
+                    self.assertEqual(decision, "deny", (depth, tool, flt))
+                    self.assertIn("made only of wildcards", reason)
+                shutil.rmtree(self.t.root / "src" / ("d0" if depth > 2 else "data"))
+
+    def test_raw_data_inside_the_walk_is_denied_for_any_filter(self):
+        for depth in (2, 4, 6):
+            with self.subTest(depth=depth):
+                self.deep_raw(depth)
+                for tool, flt in (("Grep", None), ("Grep", "*.csv"), ("Glob", "*.csv"), ("Glob", "**/*")):
+                    decision, reason, _ = run_guard(self.t.event(tool, "src", flt))
+                    self.assertEqual(decision, "deny", (depth, tool, flt))
+                    self.assertIn("data/00_raw", reason)
+                shutil.rmtree(self.t.root / "src" / ("d0" if depth > 2 else "data"))
+
+    def test_a_link_at_depth_7_is_denied_for_a_wildcard_only_filter(self):
+        deep = self.t.root.joinpath("src", *[f"d{i}" for i in range(6)])
+        deep.mkdir(parents=True)
+        (deep / "link").symlink_to(self.t.root / "skills")
+        decision, reason, _ = run_guard(self.t.event("Glob", "src", "**/*"))
+        self.assertEqual(decision, "deny")
+        self.assertIn("made only of wildcards", reason)
+
+
+if __name__ == "__main__":
+    unittest.main()

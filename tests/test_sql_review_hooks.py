@@ -87,10 +87,17 @@ class GuardHook(unittest.TestCase):
             with self.subTest(ev["tool_input"]["file_path"]):
                 self.assert_passthrough(run_hook(GUARD, ev, self.env))
 
-    def test_other_tools_and_malformed_stdin_are_noops(self):
+    def test_other_tools_are_noops(self):
         self.assert_passthrough(run_hook(GUARD, {"tool_name": "Bash", "tool_input": {"command": "echo x > .sqlreview/reviews/a/review.json"}}, self.env))
-        self.assert_passthrough(run_hook(GUARD, "not json", self.env))
-        self.assert_passthrough(run_hook(GUARD, "", self.env))
+
+    def test_malformed_or_empty_stdin_is_denied(self):
+        # The hook runs only for the file tools. An event it cannot parse names no path to check, so it fails closed
+        # (#626): a broken parser must not allow every call.
+        for stdin in ("not json", ""):
+            with self.subTest(stdin=stdin):
+                r = run_hook(GUARD, stdin, self.env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(decision(r)["permissionDecision"], "deny")
 
     def test_confirmed_review_write_is_allowed(self):
         f = self.reviews / "reports__monthly" / "review.json"
