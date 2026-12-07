@@ -34,7 +34,8 @@ library issue that would retire it. Treat the epic and every library issue as pu
   term of every group as a whole word or phrase (case-insensitive). ``match`` checks only the
   list of the same kind (assumptions or limitations); ``--any-kind`` checks both.
 * ``evidence``: links to the library issue rows or a recorded house-default ruling.
-  This repository is public, so the list never names an enquiry. Per-enquiry evidence
+  The list never names an enquiry, whatever the visibility of the repository that holds it: its
+  wording is copied into public library issues. Per-enquiry evidence
   stays in the private request record; a library issue is not private merely because it is
   a library issue. A ``house_default`` also records the original ``confirmed_by`` /
   ``confirmed_at`` and an independent ``decided`` object with ``by``, ``role``, ``at`` and ``source``. Only ``tuh-facility``
@@ -232,6 +233,9 @@ an enquiry or approval number (or a form derived from one), a link to a request 
 or the service desk, a request file path (for example ``sql/v<N>/…`` or ``…_request.sql``), a ledger id, a source
 revision of the request, or a confirmation. Follow *Public by default* and the anonymous
 reproduction in the lift skill's ``references/evidence.rst``, and read the draft cold before posting.
+Run ``bash "$S/sqlreview.sh" public-check <draft>`` on each
+comment, issue and epic row in the request project, and clear every hit before you show it. This
+rule holds whatever the visibility of the repository that holds these skills.
 
 Anonymous evidence says that the decision recurred and what the reusable need is. It is not
 a confirmation: the engineer's confirmation and the analyst's research choice stay in the private
