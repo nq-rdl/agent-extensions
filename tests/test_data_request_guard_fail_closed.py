@@ -819,3 +819,36 @@ class DepthBackstop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class BraceDotDot(unittest.TestCase):
+    """A brace in a Grep glob or Glob pattern can build a .. segment that the text check never sees, such as
+    .{.,x}/00_raw/*. The guard expands braces and denies a segment that is exactly .. (#626)."""
+
+    PATTERNS = (".{.,x}/00_raw/*", "{..,x}/00_raw/*", "{.,x}{.,y}/00_raw/*", "x/{../00_raw,y}/*",
+                ".{.,{.,x}}/00_raw/*")
+
+    def setUp(self):
+        self.t = Tree(self)
+        (self.t.root / "data" / "sub").mkdir()
+        self.env = self.t.env()
+
+    def test_a_brace_that_builds_a_dotdot_segment_is_denied(self):
+        for tool in ("Glob", "Grep"):
+            for pattern in self.PATTERNS:
+                with self.subTest(tool=tool, pattern=pattern):
+                    decision, reason, _ = run_guard(self.t.event(tool, "data/sub", pattern), self.env)
+                    self.assertEqual(decision, "deny")
+                    self.assertIn("with ..", reason)
+
+    def test_the_literal_dotdot_is_still_denied(self):
+        for tool in ("Glob", "Grep"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool, "data/sub", "../00_raw/*"), self.env)[0], "deny")
+
+    def test_a_normal_brace_pattern_still_passes(self):
+        for tool in ("Glob", "Grep"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool, "src", "{pkg,skills}/*.py"), self.env)[:2],
+                                 ("allow", ""))
