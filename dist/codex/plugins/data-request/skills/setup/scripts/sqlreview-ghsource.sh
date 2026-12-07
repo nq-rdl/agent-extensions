@@ -91,7 +91,7 @@ sr_gh_source_check() {
     def lc: ascii_downcase;
     def esc: gsub("(?<c>[][\\\\.^$*+?(){}|/-])"; "\\\(.c)");
     def word($w): test("(^|[^A-Za-z0-9_])(" + $w + ")($|[^A-Za-z0-9_])"; "i");
-    def token($n): ($n | esc) as $e | test("(^|[^A-Za-z0-9_.-])" + $e + "($|[^A-Za-z0-9_.-]|[.]($|[ \\t\\r\\n]))"; "i");
+    def token($n): ($n | esc) as $e | test("(^|[^A-Za-z0-9_.-])" + $e + "($|[^A-Za-z0-9_.-]|[.]($|[ \\t\\r\\n)\"\u0027\\]]))"; "i");
     if type != "object" or (.user.login | type) != "string" then "unverified\tthe GitHub API answer has no author"
     else
       ((if $bind == "issue" then .issue_url else .pull_request_url end) // "") as $u

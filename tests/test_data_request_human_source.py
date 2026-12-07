@@ -83,7 +83,9 @@ class WaiverSource(unittest.TestCase):
     def test_a_sentence_ending_full_stop_may_follow_the_check_name(self):
         for text, check, ok in ((f"I waive lint. {HEAD[:7]}", "lint", True), (f"waive lint-python. {HEAD[:7]}", "lint-python", True),
                                 (f"waive {HEAD[:7]} for lint.", "lint", True), (f"waive lint.extra {HEAD[:7]}", "lint", False),
-                                (f"waive lint-python {HEAD[:7]}", "lint", False), (f"waive lint.x {HEAD[:7]}", "lint", False)):
+                                (f"waive lint-python {HEAD[:7]}", "lint", False), (f"waive lint.x {HEAD[:7]}", "lint", False),
+                                (f"({HEAD[:7]}: waive lint.)", "lint", True), (f'"waive lint." {HEAD[:7]}', "lint", True),
+                                (f"[waive lint.] {HEAD[:7]}", "lint", True), (f"waive lint.)x {HEAD[:7]}", "lint", True)):
             with self.subTest(text=text):
                 rows, _ = self.rows({ISSUE_PATH: good_waiver_comment(body=text)}, waivers=[waiver(check=check)])
                 self.assertEqual(rows[0][0], "waived" if ok else "refuted")
