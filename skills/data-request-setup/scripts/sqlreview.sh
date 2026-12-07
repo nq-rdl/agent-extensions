@@ -904,7 +904,8 @@ _sr_answer_value() { # RAW
   if [ -n "$q" ]; then
     printf '%s' "$q" | sed -E "s/''/'/g"; return
   fi
-  printf '%s' "$v" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//'
+  # The strip above removes the blank before a comment, so a value that starts with # is only a comment.
+  printf '%s' "$v" | sed -E 's/^#.*$//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//'
 }
 
 cmd_public_check() {

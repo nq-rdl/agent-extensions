@@ -414,6 +414,14 @@ class ThirdReview(Base):
         out, _ = self.check(p, p.draft(f"see {SLUG} here\n"), rc=10)
         self.assertIn("project_slug", {h.get("source") for h in out["hits"]})
 
+    def test_a_comment_only_value_is_empty(self):
+        for old in ("project_slug: # fill in later", "project_slug:   # fill in later", "project_slug:\t# fill in later"):
+            with self.subTest(old):
+                text = ANSWERS.replace(f"project_slug: {SLUG}", old)
+                p = self.project(answers_text=text, remote=False, review=False)
+                out, _ = self.check(p, p.draft("# fill in later\n"), rc=0)
+                self.assertNotIn("project_slug", {h.get("source") for h in out["hits"]})
+
 
 class Guidance(unittest.TestCase):
     def test_publication_guidance_runs_the_check(self):
