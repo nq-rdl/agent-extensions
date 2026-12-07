@@ -1042,25 +1042,37 @@ cmd_evidence() {
 # when its sha256 equals the recorded one (hash-only reviews, #548: no scope.source.sql copy exists).
 # One git show per file. Exit 0 current, 1 stale, 2 operational.
 rl_scope_current() { # <slug> <commit>
-  local slug="$1" commit="$2" doc sql full gc at="" body tmp known
+  local slug="$1" commit="$2" doc sql full gc at="" body known rc
   doc="$(git -C "$SR_ROOT" show "$commit:./$SR_DIR/reviews/$slug/scope.json" 2>/dev/null)" || return 2
   sql="$(printf '%s' "$doc" | jq -r '.sql_path // "" | strings' 2>/dev/null)" || return 2
   full="$(printf '%s' "$doc" | jq -r '.sql_sha256 // "" | strings' 2>/dev/null)" || return 2
   [ -z "$sql" ] || sr_safe_path "$sql"
-  tmp="$(mktemp -d)" || return 2
-  if [ -n "$sql" ] && git -C "$SR_ROOT" show "$commit:./$sql" > "$tmp/sql" 2>/dev/null; then at="$(sr_sha256 "$tmp/sql")"; fi
-  if [ "$at" = "$full" ]; then rm -rf "$tmp"; return 0; fi
-  if [ -z "$at" ] || [ -z "$full" ] || ! body="$(sr_body_sha256 "$tmp/sql")"; then rm -rf "$tmp"; return 1; fi
+  # The blobs come from the shared source reader (#563): a symlink or a missing file is unavailable (status 6) and
+  # reads as stale. Only an operational failure (status 2) stops. The workspace has an EXIT trap like cmd_criteria.
+  sc_tmp="$(sr_source_workspace)" || return 2
+  # sc_tmp is deliberately not local: the EXIT trap runs after this function returns and reads it then.
+  trap 'rm -rf "$sc_tmp"' EXIT
+  trap 'exit 2' HUP INT TERM
+  if [ -n "$sql" ]; then
+    rc=0; sr_source_show "$commit" "$sql" "$sc_tmp/sql" 2>/dev/null || rc=$?
+    case "$rc" in 0) at="$(sr_sha256 "$sc_tmp/sql")" || return 2 ;; 6) ;; *) return 2 ;; esac
+  fi
+  [ "$at" != "$full" ] || return 0
+  if [ -z "$at" ] || [ -z "$full" ] || ! body="$(sr_body_sha256 "$sc_tmp/sql")"; then return 1; fi
   known="$(printf '%s' "$doc" | jq -r '(.sql_body_sha256, (.header_revisions // [] | .[]? | .sql_body_sha256)) | strings' 2>/dev/null)"
   gc="$(printf '%s' "$doc" | jq -r '.git_commit // "" | strings' 2>/dev/null)" || gc=""
   case "$gc" in
     ""|*[!0-9a-f]*) ;;
-    *) if git -C "$SR_ROOT" show "$gc:./$sql" > "$tmp/base" 2>/dev/null && [ "$(sr_sha256 "$tmp/base")" = "$full" ]; then
-         known="$known
-$(sr_body_sha256 "$tmp/base" || true)"
-       fi ;;
+    *) rc=0; sr_source_show "$gc" "$sql" "$sc_tmp/base" 2>/dev/null || rc=$?
+       case "$rc" in
+         0) if [ "$(sr_sha256 "$sc_tmp/base")" = "$full" ]; then
+              known="$known
+$(sr_body_sha256 "$sc_tmp/base" || true)"
+            fi ;;
+         6) ;;
+         *) return 2 ;;
+       esac ;;
   esac
-  rm -rf "$tmp"
   printf '%s\n' "$known" | grep -qx "$body"
 }
 

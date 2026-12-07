@@ -13,7 +13,9 @@ The rehearsal case: the age filter moves from 18 to 16, and the table must not s
 """
 import hashlib
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -152,8 +154,8 @@ class Base(unittest.TestCase):
         self.assertEqual(table["status"], "complete", table)
         return {row["id"]: row for row in table["rows"]}
 
-    def release_run(self, tag, sql):
-        """Commit with a review current for `sql`, tag, and run `release.sh criteria`."""
+    def release_run(self, tag, sql, stage=None):
+        """Commit with a review current for `sql`, tag, and run `release.sh criteria`. `stage` edits the index first."""
         self.draft.unlink(missing_ok=True)
         reviewed = self.commit()
         review = {"schemaVersion": 2, "kind": "review", "slug": SLUG, "sql_path": SQL_PATH, "title": "Adults",
@@ -168,6 +170,8 @@ class Base(unittest.TestCase):
         (self.d / "review.json").write_text(json.dumps(review, indent=2))
         self.draft.unlink(missing_ok=True)
         git(self.root, "add", "-A")
+        if stage:
+            stage()
         git(self.root, "commit", "-q", "-m", f"release {tag}")
         git(self.root, "tag", tag)
         return run(RELEASE, ["criteria", tag, "--fingerprints", str(self.fp)], self.root)
@@ -315,6 +319,19 @@ class ScopeStaleRelease(Base):
         table = self.held(self.release_run("0.1.0", SQL_16))
         i1 = next(row for row in table["rows"] if row["id"] == "I1")
         self.assertEqual(i1["state"], "applied", "the stale state is shown, and the hold stops its release")
+
+    def test_a_symlink_at_the_sql_path_reads_as_stale_not_current(self):
+        """#563: the SQL blob comes from the shared source reader, which refuses a symlink. A link blob whose text
+        equals the recorded SQL must not read as current."""
+        def stage_link():
+            blob = subprocess.run(["git", "-C", str(self.root), "hash-object", "-w", "--stdin"], input=SQL_18,
+                                  capture_output=True, text=True, check=True).stdout.strip()
+            git(self.root, "update-index", "--cacheinfo", f"120000,{blob},{SQL_PATH}")
+        r = self.release_run("0.1.0", SQL_18, stage=stage_link)
+        self.assertEqual(git(self.root, "ls-tree", "0.1.0", "--", SQL_PATH).split()[0], "120000")
+        self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+        self.assertIn("scope-stale", json.loads(r.stdout)["held_reasons"])
+        self.assertIn(f"criteria held: scope {SLUG} is stale (scope-stale)", r.stderr)
 
     def test_header_only_change_after_publish_does_not_hold(self):
         self.write_sql(SQL_18_HEADER)
