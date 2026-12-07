@@ -13,7 +13,6 @@ The rehearsal case: the age filter moves from 18 to 16, and the table must not s
 """
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import tempfile
