@@ -2757,10 +2757,10 @@ _header_decisions() ( # SQL DRAFT intended-human-confirmer parsed-notes
 )
 
 # ---------------------------------------------------------------------------------------------
-# Before move rewrites slug and sql_path, archive the current scope/review document unchanged as
+# Before move renames the directory or rewrites slug and sql_path, archive the current scope/review document unchanged as
 # history/<kind>/<revision>.json: its git_commit holds the SQL at the old path. History entries
 # are kept as they were recorded; the directory, not the slug inside, now identifies them.
-_move_archive_history() { # <new slug>
+_move_archive_history() { # <slug of the directory to archive in>
   local d="$SR_REVIEWS/$1" kind doc archive
   for kind in scope review; do
     doc="$d/$kind.json"
@@ -2845,6 +2845,8 @@ cmd_move() {
       [ ! -f "$SR_REVIEWS/$oldslug/$kind.md" ] || renders="$renders $kind"
     done
   fi
+  # Archive first (#563): a failure here leaves the directory, marker and JSON as they were.
+  _move_archive_history "$oldslug" || sr_die 2 "cannot archive the pre-move source binding; nothing was moved"
   [ "$oldslug" = "$newslug" ] || mv "$SR_REVIEWS/$oldslug" "$SR_REVIEWS/$newslug" || sr_die 2 "move failed"
   case "$bytes" in
     changed) printf 'sql-changed\n' > "$SR_REVIEWS/$newslug/rebind-required" || sr_die 2 "cannot mark stale"
@@ -2858,7 +2860,6 @@ cmd_move() {
         printf 'sqlreview: SQL bytes unchanged at the new path. Carried evidence still compares with the recorded commit. Publish a new revision at the new path.\n' >&2
       fi ;;
   esac
-  _move_archive_history "$newslug" || sr_die 2 "cannot archive the pre-move source binding; review needs repair"
   # Renders are rebuilt from the rebound JSON below; only these three fixed names in the slug directory go.
   (
     cd "$SR_REVIEWS/$newslug" || exit 2
