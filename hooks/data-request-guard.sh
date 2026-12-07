@@ -448,7 +448,8 @@ EOF
 }
 # <dir>: queues a linked directory for its own walk, unless that exact directory was already walked or queued. A
 # directory below one that was walked is not skipped, because a walk covers only 6 levels from its own start, so a link
-# into the tree can reach what that walk could not (#626). The cap of 20 walks and this list bound a loop of links.
+# into the tree can reach what that walk could not (#626). The cap of 201 walks (the start and one per link) and this
+# list bound a loop of links.
 queue_dir() {
   local q
   while IFS= read -r q; do
@@ -564,16 +565,17 @@ EOF
     # type (a directory, a file, a link) and every symbolic link, and a link is resolved. A link that leads to a
     # directory queues that directory for a walk of its own, to the same depth, unless that exact directory was already
     # walked or queued, so a chain of links is followed to its end. A link into a directory below one already walked is
-    # still walked, because a walk reaches only 6 levels (#626). More than 200 links or 20 walks is refused, because the
-    # guard cannot check them all quickly. The walks and the link resolution share the time budget set at the top. When
-    # it runs out the guard denies, because a hook that runs past the Claude Code timeout can let the tool call through.
+    # still walked, because a walk reaches only 6 levels (#626). More than 200 links or 201 walks is refused, because
+    # the guard cannot check them all quickly. Each walk after the first comes from a link, so the link cap bounds the
+    # walks. The walks and the link resolution share the time budget set at the top. When it runs out the guard denies,
+    # because a hook that runs past the Claude Code timeout can let the tool call through.
     if [ -d "$raw_physical" ]; then
       links=0; walks=0
       walk_seen="$raw_physical$NL"; walk_queue="$raw_physical$NL"
       while [ -n "$walk_queue" ]; do
         dir="${walk_queue%%"$NL"*}"; walk_queue="${walk_queue#*"$NL"}"
         walks=$((walks + 1))
-        [ "$walks" -le 20 ] || decide deny "$budget_denied"
+        [ "$walks" -le 201 ] || decide deny "$budget_denied"
         walk_dir "$dir"
         # A wildcard-only glob such as **/* passes when the walk found no data/00_raw entry or link and reached every
         # level. An entry 7 levels down means the walk stopped short, so the glob is denied.

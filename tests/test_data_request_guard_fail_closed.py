@@ -611,6 +611,16 @@ class WalkLinks(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.assert_raw_deny(tool, root)
 
+    def test_many_links_to_distinct_clean_directories_inside_the_root_pass(self):
+        # 25 links, each to its own directory below src/real/. Each target is walked once, so the walk count must
+        # not stop a normal search before the link cap of 200 does.
+        for i in range(25):
+            (self.t.root / "src" / "real" / f"d{i}").mkdir(parents=True)
+            (self.t.root / "src" / f"l{i}").symlink_to(self.t.root / "src" / "real" / f"d{i}")
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool, "src"))[:2], ("allow", ""))
+
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class DepthBackstop(unittest.TestCase):

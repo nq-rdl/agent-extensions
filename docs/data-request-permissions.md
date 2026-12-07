@@ -108,8 +108,9 @@ when `find` reports an error, such as a directory that it cannot read.
   queues that directory for its own walk. The guard skips only a directory
   that it already walked or queued. A walk reaches only 6 levels, so a link into
   a directory below a walked one is still walked. Thus a chain of links through
-  directories is followed to its end. More than 200 links or 20 walks gives a
-  deny.
+  directories is followed to its end. More than 200 links or 201 walks gives a
+  deny. Each walk after the first comes from a link, so the link cap bounds the
+  walks.
 - **Prune.** A walk that starts above `.git` or `node_modules` skips each real
   directory of that name, because it is large and would use the budget. A
   `data/00_raw` inside one of them is therefore not seen. A symbolic link with
