@@ -1,0 +1,3 @@
+kind: Fixed
+body: "data-request: next-id fails on an unreadable record or an id of 10 or more digits instead of printing a reused id (#571)"
+time: 2026-12-07T00:00:03Z
