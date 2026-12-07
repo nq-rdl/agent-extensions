@@ -1,0 +1,3 @@
+kind: Added
+body: "data-request: sqlreview.sh next-id gives the next free assumption or limitation id across a slug's records (#571)"
+time: 2026-12-07T00:00:01Z

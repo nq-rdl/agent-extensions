@@ -442,6 +442,8 @@ change before continuing. Write the complete confirmed document to
 }
 ```
 
+Allocate the `id` of each new assumption or limitation with `bash "$S/sqlreview.sh" next-id "$SLUG" assumption` or `limitation`. Never count the items of one record. The scope and the review share one id space, so a counted id can name two different items. An item whose `text` changes takes a new id from `next-id`. A carried or unchanged item keeps its id. Publish refuses a new id that the other record uses for other text.
+
 ```bash
 bash "$S/sqlreview.sh" publish "$SLUG" review ".sqlreview/reviews/$SLUG/review.draft.json" || exit $?
 bash "$S/sqlreview.sh" snapshot "$SLUG" "<sql path>" || exit $?  # verify only AFTER publish succeeds; writes no SQL

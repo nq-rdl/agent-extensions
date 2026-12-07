@@ -62,7 +62,10 @@
 #                                              or review also runs lint and lint --ste: a new hit exits 4 with one
 #                                              "<id>\t<field>\t<rule>" line each; a decision-source hit, a hit the
 #                                              published revision had, or one in verbatim analyst-intake, lift or
-#                                              notes-header text is a "lint-warning" line on stderr
+#                                              notes-header text is a "lint-warning" line on stderr.
+#                                              A scope or review also refuses (exit 4) a NEW assumption or limitation id
+#                                              that the other record uses for other text: "<id>\t<list>\tid clash: ..."
+#                                              (ids already in the published revision are kept, never refused; #571)
 #   publish --reconfirm-all SLUG KIND DRAFT    same, but refuse any carried (carried_from_revision) confirmation
 #   discard-draft [--unpublished] SLUG scope|review|lifts|questions
 #                                              remove only reviews/SLUG/<kind>.draft.json; absent is a no-op. Exit 4
@@ -88,6 +91,9 @@
 #   snapshot SLUG SQL                          verify the final review against the committed SQL; no SQL writes
 #   delta SLUG [scope|review]                  body binding + full hashes; exit 0 full/header-only, 10 body change, 6 no baseline
 #                                              (a scope with no SQL binding names the bootstrap bind step, not the path)
+#   next-id SLUG assumption|limitation         the next id (A<n> or L<n>) above every plain A<n>/L<n> number of that
+#                                              kind in the slug's published scope and review, drafts and history;
+#                                              read-only; ids like A-intake-3 are ignored. Allocate each new id with it
 #   carryover SLUG DRAFT                       review draft items matching confirmed, still-valid scope items (JSON)
 #   intake FILE REVISION [DRAFT]              read analyst answers sidecar; optional collision-safe scope draft merge
 #                                              missing FILE is a legacy no-op (with DRAFT it prints the draft unchanged,
@@ -1401,6 +1407,47 @@ _publish_lint_rows() { # <doc>
     ($2 == "text" || $2 == "rationale") && $3 !~ /^code-value: / { print $1 "\t" $2 "\tprovisional-wording\t" $3 }'
 }
 
+# A new id in <doc> that the other published record uses for other text, as
+# "<id>\t<assumptions|limitations>\tid clash: <other kind> <id> has other text; take sqlreview.sh next-id".
+# An id already in this record's published revision (<old>) is kept. Prints ids and rules only.
+_publish_id_clash() { # <staged doc> <published doc of this kind> <other kind> <other published doc>
+  local doc="$1" old="$2" other_kind="$3" other="$4"
+  [ -f "$other" ] || return 0
+  [ -f "$old" ] || old=/dev/null
+  jq -r --slurpfile old "$old" --slurpfile other "$other" --arg ok "$other_kind" '
+    def items($d; $l): [($d[$l] // [])[]? | objects | select((.id | type) == "string")];
+    ("assumptions", "limitations") as $l
+    | ([items($old[0] // {}; $l)[].id]) as $kept
+    | items(.; $l)[] | select(.id as $i | ($kept | index($i)) == null)
+    | .id as $i | .text as $t
+    | select(items($other[0]; $l) | any(.id == $i and .text != $t))
+    | "\($i)\t\($l)\tid clash: \($ok) \($i) has other text; take sqlreview.sh next-id"' "$doc"
+}
+
+# Allocate the next free assumption or limitation id across a slug's records (#571).
+cmd_next_id() (
+  [ $# -eq 2 ] || usage
+  sr_need_jq
+  sr_require_root
+  local slug="$1" prefix list dir f max
+  sr_safe_slug "$slug"
+  case "$2" in assumption) prefix=A list=assumptions ;; limitation) prefix=L list=limitations ;; *) usage ;; esac
+  dir="$SR_REVIEWS/$slug"
+  local files=()
+  for f in "$dir/scope.json" "$dir/review.json" "$dir/scope.draft.json" "$dir/review.draft.json" \
+      "$dir"/history/scope/*.json "$dir"/history/review/*.json; do
+    [ -f "$f" ] && [ ! -L "$f" ] && files+=("$f")
+  done
+  max=0
+  if [ "${#files[@]}" -gt 0 ]; then
+    max="$(jq -r --arg l "$list" --arg p "$prefix" '
+      [(.[$l] // [])[]? | objects | .id | strings | select(test("^" + $p + "[0-9]+$")) | ltrimstr($p) | tonumber]
+      | (max // 0)' "${files[@]}" 2>/dev/null | sort -n | tail -1)" || sr_die 2 "cannot read records"
+    [ -n "$max" ] || max=0
+  fi
+  printf '%s%s\n' "$prefix" "$((max + 1))"
+)
+
 cmd_publish() (
   local reconfirm_all=false
   if [ "${1:-}" = "--reconfirm-all" ]; then reconfirm_all=true; shift; fi
@@ -1513,6 +1560,12 @@ cmd_publish() (
       *) sr_die 2 "lint failed to run" ;;
     esac
     _verify_header_decisions "$tmp" "${current_sql:-$SR_ROOT/$rel}" "${binding:-0}" "$reconfirm_all" || exit $?
+    # A new id must not reuse the other record's id for other text (#571); published ids are kept.
+    local other_kind clashes
+    if [ "$kind" = review ]; then other_kind=scope; else other_kind=review; fi
+    sr_no_symlinks "$SR_REVIEWS/$slug/$other_kind.json" || exit 2
+    clashes="$(_publish_id_clash "$tmp" "$dest" "$other_kind" "$SR_REVIEWS/$slug/$other_kind.json")" || sr_die 2 "id check failed to run"
+    if [ -n "$clashes" ]; then printf '%s\n' "$clashes"; sr_die 4 "id clash refused: allocate each new id with sqlreview.sh next-id"; fi
   fi
   if [ -f "$dest" ] && cmp -s "$tmp" "$dest"; then
     already=true
@@ -2985,6 +3038,7 @@ _sr_guard_command_inputs() { # COMMAND ARGS...
     rebind) ;;             # input: none
     migrate-questions) ;;  # input: none
     move) ;;               # input: in-command
+    next-id) ;;            # input: none
     now) ;;                # input: none
     publish) ;;            # input: in-command
     questions) ;;          # input: none
@@ -3026,6 +3080,7 @@ case "$cmd" in
   snapshot) cmd_snapshot "$@" ;;
   delta) cmd_delta "$@" ;;
   impact) cmd_impact "$@" ;;
+  next-id) cmd_next_id "$@" ;;
   carryover) cmd_carryover "$@" ;;
   intake) cmd_intake "$@" ;;
   intake-draft) cmd_intake_draft "$@" ;;
