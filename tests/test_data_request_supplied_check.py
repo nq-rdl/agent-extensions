@@ -446,6 +446,40 @@ class ColumnRule(Base):
         self.assertEqual(self.rules(out), {"identifier-literal"})
 
 
+class AcrossLinesAndSensitivity(Base):
+    def test_a_comparison_split_across_lines_is_flagged_once_by_line(self):
+        cases = {
+            "in-list": "SELECT * FROM omop.person p WHERE p.study_id IN (\n  'ZZTEST-1', 'ZZTEST-2');\n",
+            "equals": "SELECT * FROM omop.person p WHERE p.study_id =\n  'ZZTEST-1';\n",
+            "reversed": "SELECT * FROM omop.person p WHERE 'ZZTEST-1' =\n  p.study_id;\n",
+        }
+        for label, tail in cases.items():
+            with self.subTest(label):
+                out, _ = self.check(self.project(sql=COHORT_SQL + "\nGO\n" + tail), rc=10)
+                self.assertEqual(self.rules(out), {"identifier-literal"})
+                lines = [f["line"] for f in out["findings"]]
+                self.assertEqual(len(lines), len(set(lines)))
+                self.assertTrue(lines)
+
+    def test_a_missing_or_odd_sensitivity_does_not_abort(self):
+        variants = {
+            "missing": re.sub(r',\s*"sensitivity":\s*"[^"]*"', "", COHORT_SQL),
+            "null": re.sub(r'"sensitivity":\s*"[^"]*"', '"sensitivity": null', COHORT_SQL),
+            "number": re.sub(r'"sensitivity":\s*"[^"]*"', '"sensitivity": 5', COHORT_SQL),
+        }
+        for label, sql in variants.items():
+            with self.subTest(label):
+                r = self.project(sql=sql).sqlreview("supplied", SQL_PATH)
+                self.assertIn(r.returncode, (0, 10), r.stdout + r.stderr)
+                self.assertIn("declarations", json.loads(r.stdout))
+
+    def test_the_cohort_key_stays_an_identifier_without_sensitivity(self):
+        sql = re.sub(r',\s*"sensitivity":\s*"[^"]*"', "", COHORT_SQL)
+        sql = sql.replace("-- @extract: cohort", "-- @extract: cohort\nSELECT 1 WHERE \"study_id\" = 'A1';")
+        out, _ = self.check(self.project(sql=sql), rc=10)
+        self.assertEqual(self.rules(out), {"identifier-literal"})
+
+
 class ProvenanceRoot(Base):
     def test_a_project_below_the_git_toplevel_finds_its_tracked_files(self):
         p = self.project(sub="proj")

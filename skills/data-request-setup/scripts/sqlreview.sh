@@ -988,8 +988,8 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
           inline: ([$ins[] | .start + 1] + [$loadvalues[] | . + 1] | unique),
           inline_all: ([$ins[] | range(.start + 1; .end + 2)] + [$loadvalues[] | . + 1] | unique),
           columns: ([($d.columns // [])[] | select(.name? | safe_id)
-                       | select((.sensitivity // "" | type == "string") and (.sensitivity | ascii_downcase
-                                | . == "personal" or . == "sensitive" or . == "health")) | .name]
+                       | select((.sensitivity | if type == "string" then ascii_downcase else "" end)
+                                | . == "personal" or . == "sensitive" or . == "health") | .name]
                     + (if $k == "cohort" or $k == "handoff" then [($d.key // [])[] | select(safe_id)] else [] end)),
           needs: (if $k == "cohort" then null else "supplied_kinds" end)}
      else {unsafe: true, line: $hl, name: (if $nok then $d.name else null end), kind: (if $kok then $d.kind else null end),
@@ -1006,9 +1006,17 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
 | ("N?\u0027[^\u0027]*\u0027[[:space:]]*(=|<>|!=|<=|>=|<|>)[[:space:]]*([A-Za-z0-9_\"\\[\\]]+[[:space:]]*\\.[[:space:]]*)*"
    + "[\"\\[]?(" + $cols + ")[\"\\]]?([^A-Za-z0-9_]|$)") as $rev
 | ($lhs + "(" + $oldop + "|" + $newop + ")") as $cmp
+| ("(^|[^A-Za-z0-9_])(" + $cols + ")[\"\\]]?") as $colre
+# Each line is tested alone. Each statement is also tested as one text, joined with single spaces, so a comparison that
+# breaks across lines is found. That match is reported at the first line that names a column, else at the first line.
 | [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null) | $L[$i] as $x
    | select(($x | test($cmp; "i")) or ($x | test($rev; "i")) or ($x | test("\u0027[A-Za-z]{1,8}-?[0-9]{5,}\u0027")))
-   | {line: ($i + 1), rule: "identifier-literal"}] as $idlit
+   | $i] as $linehits
+| ([range(0; $L | length)] | group_by($sid[.]) | map(map(. as $n | select(($headlines | index($n + 1)) == null)) | select(length > 0)
+     | . as $ls | ($ls | map($S[.]) | join(" ")) as $st
+     | select(($st | test($cmp; "i")) or ($st | test($rev; "i")))
+     | ([$ls[] | select($S[.] | test($colre; "i"))][0] // $ls[0]))) as $stmthits
+| ([$linehits[], $stmthits[]] | unique | map({line: (. + 1), rule: "identifier-literal"})) as $idlit
 | {declarations: [$decls[] | del(.kind_ok, .inline, .inline_all, .columns)],
    literals: [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null)
               | select(($inline | index($i + 1)) == null) | select($L[$i] | test("\\bVALUES[[:space:]]*\\("; "i"))
