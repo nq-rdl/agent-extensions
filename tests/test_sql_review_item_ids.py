@@ -156,6 +156,13 @@ class ItemIds(unittest.TestCase):
         (self.dir / "review.json").write_text("{not json")
         self.assert_next_id_fails()
 
+    def test_next_id_fails_on_an_empty_null_or_misshapen_record(self):
+        for body in ("", "null", '{"assumptions": "x"}', '{"assumptions": {"id": "A9"}}'):
+            with self.subTest(body=body):
+                self.write("scope.json", self.doc("scope", assumptions=[item("A3", "s3")]))
+                (self.dir / "review.json").write_text(body)
+                self.assert_next_id_fails()
+
     def test_next_id_fails_on_corrupt_history_file(self):
         self.write("scope.json", self.doc("scope", assumptions=[item("A3", "s3")]))
         bad = self.dir / "history" / "review" / "1.json"
