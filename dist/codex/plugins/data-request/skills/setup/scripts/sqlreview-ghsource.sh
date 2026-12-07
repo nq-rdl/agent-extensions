@@ -5,9 +5,9 @@
 # decision words are whole words. Sourced by sqlreview.sh
 # (ledger waivers) and release.sh (environment). Bash 3.2 + jq 1.6.
 #
-# This is the one network read of the data-request helpers. It uses the GitHub REST API through gh api, or through
-# curl with GH_TOKEN or GITHUB_TOKEN when gh is not installed. Offline, without credentials or on any API error, the
-# result is "unverified", and the gate holds. It is never treated as verified.
+# This is the one network read of the data-request helpers. It uses the GitHub REST API through gh api only. There is
+# no curl fallback, so a token never goes to another command. Without an authenticated gh, offline or on any API error,
+# the result is "unverified", and the gate holds. It is never treated as verified.
 #
 # Residual risk: agents post under a human account, so this check cannot tell an agent from a human. It proves that
 # the login in by wrote a comment that names the decision, nothing more.
@@ -15,44 +15,29 @@
 # sr_gh_api PATH: GET one REST path. Sets SR_GH_JSON on success (status 0). Status 3: the object does not exist
 # (HTTP 404). Status 1: it cannot be read, and SR_GH_REASON says why with a fixed text.
 sr_gh_api() {
-  local path="$1" tmp out code rc=0 token
+  local path="$1" tmp out rc=0
   SR_GH_JSON="" SR_GH_REASON=""
+  if ! command -v gh >/dev/null 2>&1; then SR_GH_REASON="the gh command is not installed"; return 1; fi
   tmp="$(mktemp)" || { SR_GH_REASON="cannot create a temporary file"; return 1; }
-  if command -v gh >/dev/null 2>&1; then
-    if command -v timeout >/dev/null 2>&1; then
-      out="$(timeout 30 gh api --hostname github.com -H 'Accept: application/vnd.github+json' "$path" </dev/null 2>"$tmp")" || rc=$?
-    else
-      out="$(gh api --hostname github.com -H 'Accept: application/vnd.github+json' "$path" </dev/null 2>"$tmp")" || rc=$?
-    fi
-    if [ "$rc" = 0 ]; then rm -f "$tmp"; SR_GH_JSON="$out"; return 0; fi
-    if grep -q 'HTTP 404' "$tmp" 2>/dev/null; then rm -f "$tmp"; return 3; fi
-    rm -f "$tmp"
-    case "$rc" in
-      4) SR_GH_REASON="gh is not authenticated" ;;
-      124) SR_GH_REASON="the GitHub API did not answer in time" ;;
-      *) SR_GH_REASON="the GitHub API request failed" ;;
-    esac
-    return 1
+  if command -v timeout >/dev/null 2>&1; then
+    out="$(timeout 30 gh api --hostname github.com -H 'Accept: application/vnd.github+json' "$path" </dev/null 2>"$tmp")" || rc=$?
+  else
+    out="$(gh api --hostname github.com -H 'Accept: application/vnd.github+json' "$path" </dev/null 2>"$tmp")" || rc=$?
   fi
-  token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-  if [ -z "$token" ] || ! command -v curl >/dev/null 2>&1; then
-    rm -f "$tmp"; SR_GH_REASON="no gh command, and no GH_TOKEN or GITHUB_TOKEN with curl"; return 1
-  fi
-  # The token goes to curl on standard input, never on the command line.
-  code="$(printf 'Authorization: Bearer %s\n' "$token" |
-    curl -sS --max-time 30 -o "$tmp" -w '%{http_code}' -H @- -H 'Accept: application/vnd.github+json' \
-      "https://api.github.com/$path" 2>/dev/null)" || code=000
-  case "$code" in
-    200) SR_GH_JSON="$(cat "$tmp")"; rm -f "$tmp"; return 0 ;;
-    404) rm -f "$tmp"; return 3 ;;
-    401|403) rm -f "$tmp"; SR_GH_REASON="the GitHub token was refused"; return 1 ;;
-    *) rm -f "$tmp"; SR_GH_REASON="the GitHub API request failed"; return 1 ;;
+  if [ "$rc" = 0 ]; then rm -f "$tmp"; SR_GH_JSON="$out"; return 0; fi
+  if grep -q 'HTTP 404' "$tmp" 2>/dev/null; then rm -f "$tmp"; return 3; fi
+  rm -f "$tmp"
+  case "$rc" in
+    4) SR_GH_REASON="gh is not authenticated" ;;
+    124) SR_GH_REASON="the GitHub API did not answer in time" ;;
+    *) SR_GH_REASON="the GitHub API request failed" ;;
   esac
+  return 1
 }
 
 # sr_gh_source_check URL BY KIND NAME [HEAD]: one line on stdout, never a comment body.
 #   verified
-#   unverified<TAB><reason>   the comment could not be read (offline, no credentials, API error): hold
+#   unverified<TAB><reason>   the comment could not be read (no authenticated gh, offline, API error): hold
 #   refuted<TAB><reason>      the comment was read, or does not exist, and it fails a rule: hold
 # KIND waiver: NAME is the check name and HEAD is the head of the waiver. The body must name the check as a whole
 # token, hold its head as a whole commit-id token (7 characters or more, any case, a prefix of the head) and hold waive, waived, waives, waiving or waiver as a whole

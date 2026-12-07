@@ -1731,7 +1731,7 @@ EOV
       printf 'environment hold: %s changed after the operator run, and the acceptance by %s is %s: %s\n' "$kinds" \
         "$(printf '%s' "$doc" | jq -r '.acceptance.by')" "$srcstate" "$srcreason" >&2
       if [ "$srcstate" = unverified ]; then
-        printf 'next: run environment again with GitHub access (gh auth login, or GH_TOKEN), so the source comment can be read\n' >&2
+        printf 'next: run environment again with an authenticated gh (gh auth login, or GH_TOKEN for gh), so the source comment can be read\n' >&2
       else
         printf 'next: the source must be a comment on the deliverable PR by the login in by that names run %s and accepts it\n' \
           "$(printf '%s' "$run" | cut -c1-12)" >&2

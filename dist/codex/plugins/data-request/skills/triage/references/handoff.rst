@@ -177,11 +177,11 @@ prepares and publishes the release. Never direct the engineer to release.
    ``gate_waivers`` of the ledger names it for the checked head. Read the waivers with
    ``bash "$S/sqlreview.sh" ledger waivers "$TICKET" "$PR_HEAD"``, with ``TICKET`` set
    to the ticket of the entry. The command reads each source comment through the GitHub REST API
-   (``gh api``, or ``curl`` with ``GH_TOKEN``). A ``waived`` row is a verified waiver: the comment
+   with ``gh api`` only, so the engineer needs an authenticated ``gh``. A ``waived`` row is a verified waiver: the comment
    exists, its author is the login in ``by``, and its body names the check and the head, and holds a form of "waive" as a whole word. The row
    names the check, ``by``, the date and the source comment.
-   An ``unverified`` row means that the comment could not be read: offline, without credentials or
-   after an API error. A ``refuted`` row means that the comment fails a rule. Its last field names
+   An ``unverified`` row means that the comment could not be read: without an authenticated ``gh``,
+   offline or after an API error. A ``refuted`` row means that the comment fails a rule. Its last field names
    the rule. Neither row passes the gate. Run the command again with GitHub access, or ask the
    human to correct the comment. Never treat an unverified waiver as verified.
    A ``lapsed`` row is a waiver for another head, and it does not pass the gate.

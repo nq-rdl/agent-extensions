@@ -202,7 +202,8 @@ pull request or issue that the link names. Its author must be the login in ``by`
 name the check and the head of the waiver, and hold "waive", "waived", "waives", "waiving" or "waiver"
 as a whole word. The check name must be a whole token. The head is a whole commit id of seven characters
 or more, and all of it must be a prefix of the head. A longer id that names another commit does not count.
-Offline or without credentials, the row is ``unverified``, and the gate holds.
+The check uses ``gh api`` only. Without an authenticated ``gh``, offline or after an API error, the row is
+``unverified``, and the gate holds.
 An entry that holds any ``gate_waivers`` needs a ``handoff`` whose ``head_sha`` is the full
 40-character lowercase SHA. The ledger refuses a shorter, uppercase or padded head. An entry without
 waivers keeps any ``head_sha`` that is not empty. The release check refuses an entry that holds
@@ -225,7 +226,7 @@ only the ledger. It lapses when the runtime, framework, pins or lock change agai
 human login that accepted it, and ``source`` is the link to that person's comment on GitHub. Agent
 and bot logins are refused. ``release.sh environment`` checks the source through the GitHub REST API.
 The comment must exist, its author must be the login in ``by``, and its body must name the run commit
-and hold "accept", "accepted", "accepts" or "accepting" as a whole word. Offline or without credentials, the status is ``unverified``, and the hold
+and hold "accept", "accepted", "accepts" or "accepting" as a whole word. Without an authenticated ``gh``, offline or after an API error, the status is ``unverified``, and the hold
 stays. One run and fingerprint have at most one
 acceptance. A key line that starts with a package name is a pin, also in a dotted
 form such as ``query-builder.rev``. A manifest that names a pinned package in another pin form is compared as

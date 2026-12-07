@@ -1,8 +1,8 @@
 """A fake GitHub REST API for the human-rule source check (#570).
 
 `install(tmp, responses)` writes fake `gh` and `curl` commands into a directory and returns the environment
-changes that put them first on PATH. The product code calls `gh api <path>`, or `curl` with a token when gh is not
-installed. Each response is keyed by the REST path:
+changes that put them first on PATH. The product code calls `gh api <path>` only. The fake `curl` stays so that
+a test can prove that the product never calls it. Each response is keyed by the REST path:
 
 - a dict: the JSON answer (HTTP 200);
 - 404: `gh` exits 1 with "HTTP 404" on stderr, `curl` writes the code 404;
