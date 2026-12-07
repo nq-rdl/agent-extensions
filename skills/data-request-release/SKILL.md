@@ -401,12 +401,28 @@ fetch the commit, then check again. If git is not installed, `check` says that g
 `check` never falls back to the working tree for an approved record. The reviews are read from the
 commit, not the working tree, so commit the reviews before approval.
 
-When you approve a record, the guard also checks `commit`. It must be `HEAD`, the commit of the
-record's own tag when that tag already exists (`refs/tags/<tag>`), or the tip of a remote-tracking
-branch. This lets you approve the ref that evidence read, such as a tag followed by a docs-only
-commit, without a checkout. An older commit that none of these names is refused, because it could
-hide a stale claim. The guard applies the same rule to any write that changes the `commit` or `claims`
-of a record that is already approved. A write that keeps both unchanged keeps only the ancestor rule.
+When you approve a record, the guard also checks `commit` with `release.sh candidate`. The commit
+must be the full id: exactly 40 lowercase hexadecimal characters, or 64 in a SHA-256 repository. A
+short id or a name is refused, because git can resolve it through a tag. The commit must be one of
+these:
+
+- `HEAD`.
+- The commit of the record's own tag when that tag already exists (`refs/tags/<tag>`).
+- The upstream tip of the current branch (`@{upstream}`). The upstream counts only when it is a
+  remote-tracking branch. A local branch that is set as the upstream does not count.
+- The remote default branch tip: `origin/HEAD`, or `origin/main` when `origin/HEAD` is not set. The
+  default branch counts only when `origin/HEAD` points to a remote-tracking branch of `origin`. If
+  `origin/HEAD` points to a local branch, there is no default form, and `origin/main` does not
+  replace it.
+
+Each form must also be an ancestor of `HEAD`, or `HEAD` itself. This lets you approve the ref that
+evidence read, such as a tag followed by a docs-only commit, without a checkout. The tip of any
+other remote-tracking branch is refused, and the message names each such branch. A stale
+feature-branch tip can be an ancestor of `HEAD`, and it could hide a stale claim. An older commit
+that none of these forms names is refused for the same reason.
+
+The guard applies the same rule to any write that changes the `commit` or `claims` of a record that
+is already approved. A write that keeps both unchanged keeps only the ancestor rule.
 A release branch must keep the record commit in the history of the branch where `check` runs. A
 squash merge or a rebase removes that commit from the history, and then `check` fails.
 

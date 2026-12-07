@@ -1,0 +1,3 @@
+kind: Added
+body: 'data-request: release.sh candidate checks the commit of a new release approval against the accepted forms (#608)'
+time: 2026-12-07T18:00:00Z

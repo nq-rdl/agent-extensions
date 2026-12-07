@@ -828,12 +828,13 @@ case "$rel_fold" in
       decide deny "$rel has no project root: $release_root has no .sqlreview directory, so release.sh cannot compare the claims with the reviews. Write the record under the project that holds .sqlreview/reviews/."
     out="$(printf '%s' "$content" | SQLREVIEW_ROOT="$release_root" bash "$(dirname "$checker")/release.sh" check --stdin 2>&1)" ||
       decide deny "$rel rejected by release.sh check: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//'). Put each claim to the analyst via AskUserQuestion and record decided_by and decided_at only from an answered question; keep status draft while any claim is pending or any question is open."
-    # A write that makes the record approved must name the release candidate as its commit. The candidate is HEAD, the
-    # commit of the record's own existing tag, or the tip of a remote-tracking branch, because the release skill reads
-    # the candidate with git show and never checks it out. An arbitrary older commit would compare the claims with older
-    # reviews and hide a stale claim. A record that is already approved on disk keeps the ancestor rule only while the
-    # write leaves its commit and claims unchanged, so a published record stays valid after later review revisions. A
-    # write that changes either one is a new approval and takes the candidate rule.
+    # A write that makes the record approved must name the release candidate as its commit (#608). release.sh candidate
+    # applies the rule: HEAD, the commit of the record's own tag, the upstream tip of the current branch, or the remote
+    # default branch tip, each an ancestor of HEAD. The tip of any other remote-tracking branch is refused, because the
+    # release skill reads the candidate with git show and never checks it out, and an older commit would compare the
+    # claims with older reviews and hide a stale claim. A record that is already approved on disk keeps the ancestor rule
+    # only while the write leaves its commit and claims unchanged, so a published record stays valid after later review
+    # revisions. A write that changes either one is a new approval and takes the candidate rule.
     head_rule=0
     # Status 0 means approved, 1 means not approved, and any other status is an error, which denies (#626).
     rc=0
@@ -849,27 +850,9 @@ case "$rel_fold" in
       fi
     fi
     if [ "$head_rule" = 1 ]; then
-      rec_commit="$(printf '%s' "$content" | jq -r '.commit | strings' 2>/dev/null)"
-      case "$rec_commit" in ""|*[!0-9a-f]*) rec_commit="" ;; esac
-      head_commit="$(git -C "$release_root" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || head_commit=""
-      if [ -n "$rec_commit" ] && [ -n "$head_commit" ]; then
-        rec_full="$(git -C "$release_root" rev-parse --verify --quiet "$rec_commit^{commit}" 2>/dev/null)" || rec_full=""
-        tag_commit=""
-        rec_tag="$(printf '%s' "$content" | jq -r '.tag | strings' 2>/dev/null)"
-        [ -z "$rec_tag" ] ||
-          tag_commit="$(git -C "$release_root" rev-parse --verify --quiet "refs/tags/$rec_tag^{commit}" 2>/dev/null)" || tag_commit=""
-        remote_tip=0
-        if [ -n "$rec_full" ]; then
-          while IFS= read -r tip; do
-            [ "$tip" != "$rec_full" ] || remote_tip=1
-          done <<EOF_TIPS
-$(git -C "$release_root" for-each-ref --format='%(objectname)' refs/remotes 2>/dev/null)
-EOF_TIPS
-        fi
-        if [ -z "$rec_full" ] || { [ "$rec_full" != "$head_commit" ] && [ "$rec_full" != "$tag_commit" ] && [ "$remote_tip" = 0 ]; }; then
-          decide deny "$rel rejected: an approved record must name the release candidate HEAD as its commit (HEAD is $head_commit), the commit of its own existing tag ${rec_tag:-(none)}${tag_commit:+ ($tag_commit)}, or the tip of a remote-tracking branch. Set commit to the candidate commit, or keep status draft."
-        fi
-      fi
+      # Any status other than 0 denies: exit 4 is a refusal, and any other status is an error (#626).
+      out="$(printf '%s' "$content" | SQLREVIEW_ROOT="$release_root" bash "$(dirname "$checker")/release.sh" candidate --stdin 2>&1)" ||
+        decide deny "$rel rejected by release.sh candidate: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//'). Fix the cause it names, or keep status draft."
     fi
     expected_tag="${rel#releases/}"; expected_tag="${expected_tag%/*}"
     printf '%s' "$content" | jq -e --arg t "$expected_tag" '.tag == $t' >/dev/null ||

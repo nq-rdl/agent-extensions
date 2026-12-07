@@ -390,7 +390,7 @@ class StaleClaims(unittest.TestCase):
         self.publish_revision_3()
         decision, reason = self.guard(record(commit=self.base))
         self.assertEqual(decision, "deny")
-        self.assertIn("release candidate HEAD", reason)
+        self.assertIn("rejected by release.sh candidate", reason)
         self.assertIn(self.head, reason)
         # An older record on disk is also a new approval when the file is a draft.
         self.p.write(RECORD, json.dumps(record(status="draft")))
@@ -439,7 +439,7 @@ class StaleClaims(unittest.TestCase):
         self.tag_revision_3_then_commit_docs()
         decision, reason = self.guard(record(commit=self.base))
         self.assertEqual(decision, "deny")
-        self.assertIn("release candidate HEAD", reason)
+        self.assertIn("rejected by release.sh candidate", reason)
 
     def test_the_guard_denies_a_tag_commit_when_the_commit_field_names_another_commit(self):
         self.tag_revision_3_then_commit_docs()
@@ -452,16 +452,39 @@ class StaleClaims(unittest.TestCase):
         self.tag_revision_3_then_commit_docs(tag="v0.9.0")
         decision, reason = self.guard(self.current_record(self.tagged))
         self.assertEqual(decision, "deny")
-        self.assertIn("release candidate HEAD", reason)
+        self.assertIn("rejected by release.sh candidate", reason)
 
-    def test_the_guard_allows_the_tip_of_a_remote_tracking_branch(self):
+    def test_the_guard_refuses_the_tip_of_an_unrelated_remote_tracking_branch(self):
+        # #608: only the upstream tip and the remote default branch tip count, not any remote-tracking tip.
         self.publish_revision_3()
         git(self.p.root, "update-ref", "refs/remotes/origin/release", self.head)
         self.p.write("docs/notes.md", "A docs-only change after the fetch.")
         self.p.commit("docs only")
+        decision, reason = self.guard(self.current_record(self.head))
+        self.assertEqual(decision, "deny")
+        self.assertIn("origin/release", reason)
+        self.assertIn("rejected by release.sh candidate", reason)
+
+    def test_the_guard_allows_the_remote_default_branch_tip(self):
+        self.publish_revision_3()
+        git(self.p.root, "update-ref", "refs/remotes/origin/main", self.head)
+        self.p.write("docs/notes.md", "A docs-only change after the fetch.")
+        self.p.commit("docs only")
         self.assertEqual(self.guard(self.current_record(self.head))[0], "allow")
-        git(self.p.root, "update-ref", "refs/remotes/origin/release", self.base)
-        self.assertEqual(self.guard(self.current_record(self.head))[0], "deny")
+
+    def test_the_guard_refuses_a_stale_feature_tip_that_is_an_ancestor_of_head(self):
+        self.publish_revision_3()
+        git(self.p.root, "update-ref", "refs/remotes/origin/old-feature", self.base)
+        decision, reason = self.guard(record(commit=self.base))
+        self.assertEqual(decision, "deny")
+        self.assertIn("origin/old-feature", reason)
+
+    def test_the_guard_refuses_a_short_commit_id_for_a_new_approval(self):
+        self.publish_revision_3()
+        decision, reason = self.guard(self.current_record(self.head[:12]))
+        self.assertEqual(decision, "deny")
+        self.assertIn("the full commit id (40 hexadecimal characters, or 64 in a SHA-256 repository)", reason)
+        self.assertIn("Fix the cause it names, or keep status draft.", reason)
 
     def test_the_guard_keeps_the_ancestor_rule_for_a_record_already_approved_on_disk(self):
         self.p.write(RECORD, json.dumps(record(commit=self.base)))
@@ -477,7 +500,7 @@ class StaleClaims(unittest.TestCase):
         self.p.write(RECORD, json.dumps(current))  # write 1 is now on disk and approved
         decision, reason = self.guard(record(commit=self.base))  # write 2 cites the older revision 2
         self.assertEqual(decision, "deny")
-        self.assertIn("release candidate HEAD", reason)
+        self.assertIn("rejected by release.sh candidate", reason)
 
     def test_a_same_content_rewrite_after_later_revisions_stays_allowed(self):
         doc = record(commit=self.base)
