@@ -196,7 +196,7 @@ class RenderScopeCriteria(unittest.TestCase):
         self.assertEqual(r.stderr, "")
         self.assertNotIn("Criteria", md)
         self.assertNotIn("| N1 |", md)
-        self.assertIn("Only completed stays are in scope", md)
+        self.assertIn("Discharge date is populated", md)
 
     def test_older_template_only_gets_the_existing_unknown_placeholder_warning(self):
         older = (ASSETS / "templates" / "scope.md").read_text().replace("## Criteria\n\n{{criteria}}\n\n", "")

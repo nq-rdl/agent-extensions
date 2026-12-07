@@ -41,7 +41,7 @@ class Move(unittest.TestCase):
         fp = json.loads(run(["fingerprint", "q.sql"], self.p.root).stdout)
         if scope:
             self.publish("q", "scope", scope_doc("q", **fp, assumptions=[
-                item("A1", "Only completed stays are in scope", location={"lines": [3, 3]})]))
+                item("A1", "Discharge date marks completion", location={"lines": [3, 3]})]))
         self.publish("q", "review", review_doc("q", **fp,
             assumptions=[item("A1", "Discharge date marks completion", location={"lines": [3, 3]})],
             limitations=[item("L1", "Monthly grain", location=None)],

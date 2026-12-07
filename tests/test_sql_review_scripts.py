@@ -69,7 +69,7 @@ def scope_doc(slug="reports__monthly", sql_path="reports/monthly.sql", revision=
         "intent": "Monthly admission counts for the ward dashboard.",
         "inputs": [{"name": "adm.stays", "description": "one row per stay"}],
         "outputs": [{"name": "month", "description": "calendar month"}],
-        "assumptions": [item("A1", "Only completed stays are in scope", revision)],
+        "assumptions": [item("A1", "Discharge date is populated", revision)],
         "limitations": [],
         "open_questions": ["Which wards?"],
     }
@@ -460,7 +460,7 @@ class Render(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("not_a_thing", r.stderr)
             md = (p.root / ".sqlreview" / "reviews" / "reports__monthly" / "scope.md").read_text()
-            self.assertIn("Only completed stays are in scope", md)
+            self.assertIn("Discharge date is populated", md)
             self.assertIn("{{not_a_thing}}", md)
             self.assertIn("Which wards?", md)
 
