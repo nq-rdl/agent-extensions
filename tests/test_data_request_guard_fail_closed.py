@@ -541,6 +541,39 @@ class PrunedRoots(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class WalkLinks(unittest.TestCase):
+    """Links that the walk finds: a link named like a pruned directory, a link named data, and a link to a directory
+    that lies below a directory the walk already covers."""
+
+    def setUp(self):
+        self.t = Tree(self)
+        self.raw_project = self.t.other_raw("ws")  # top/ws/proj/data/00_raw
+        self.project = self.raw_project.parent.parent
+
+    def assert_raw_deny(self, tool, path):
+        decision, reason, _ = run_guard(self.t.event(tool, str(path)))
+        self.assertEqual(decision, "deny", (tool, path))
+        self.assertIn("data/00_raw", reason)
+
+    def test_a_link_named_node_modules_or_dot_git_is_followed(self):
+        for name in ("node_modules", ".git"):
+            root = self.t.top / f"ws2-{name.strip('.').lower()}"
+            root.mkdir()
+            (root / name).symlink_to(self.project)
+            for tool in ("Grep", "Glob"):
+                with self.subTest(name=name, tool=tool):
+                    self.assert_raw_deny(tool, root)
+
+    def test_a_real_node_modules_directory_is_still_pruned(self):
+        root = self.t.top / "ws3"
+        (root / "node_modules" / "pkg").mkdir(parents=True)
+        (root / "src").mkdir()
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool, str(root)))[:2], ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class DepthBackstop(unittest.TestCase):
     """Item 7: the walk stops at depth 6. For a wildcard-only filter, which could reach any depth, the depth-7
     backstop denies when anything lies below the walk, so no deeper path is allowed without a read."""

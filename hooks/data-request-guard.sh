@@ -428,7 +428,7 @@ EOF
       ! pruned_name "$target" || decide deny "$pruned_denied"  # its own walk would prune its start
       queue_dir "$target"
     fi
-  done < <(bounded_find "$1" -maxdepth 6 \( -name .git -o -name node_modules \) -prune -o \( \( -iname 00_raw -ipath '*/data/00_raw' \) -o -type l \) -print0)
+  done < <(bounded_find "$1" -maxdepth 6 \( \( -name .git -o -name node_modules \) ! -type l \) -prune -o \( \( -iname 00_raw -ipath '*/data/00_raw' \) -o -type l \) -print0)
   # The loop also ends on a spent budget or a failed read. Only the :end record counts as a finished walk, so a
   # walk that completed just as the clock ticked over is not denied (SECONDS has whole-second steps).
   [ "$walk_done" = true ] || decide deny "$budget_denied"
