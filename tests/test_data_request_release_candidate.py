@@ -245,10 +245,10 @@ class Candidate(unittest.TestCase):
         self.commit("c3")
         git(self.root, "tag", c2[:7], "HEAD")  # git ref lookup then resolves the short name to HEAD
         r = self.candidate(c2[:7])
-        self.assert_refused(r, "full 40-character id")
+        self.assert_refused(r, "the full commit id (40 hexadecimal characters, or 64 in a SHA-256 repository)")
         head = git(self.root, "rev-parse", "HEAD")
-        self.assert_refused(self.candidate(head[:7]), "full 40-character id")
-        self.assert_refused(self.candidate(head.upper()), "full 40-character id")
+        self.assert_refused(self.candidate(head[:7]), "the full commit id (40 hexadecimal characters, or 64 in a SHA-256 repository)")
+        self.assert_refused(self.candidate(head.upper()), "the full commit id (40 hexadecimal characters, or 64 in a SHA-256 repository)")
 
     def test_an_upstream_that_is_a_local_branch_does_not_count(self):
         old = self.commit("c2")
@@ -295,6 +295,13 @@ class Candidate(unittest.TestCase):
         git(self.root, "fetch", "-q", "origin")
         self.commit("c3")
         self.assert_refused(self.candidate(c2), "origin/alpha, origin/zeta")
+
+    def test_a_real_branch_named_head_under_a_path_is_named(self):
+        c2 = self.commit("c2")
+        git(self.root, "push", "-q", "origin", f"{c2}:refs/heads/team/HEAD")
+        git(self.root, "fetch", "-q", "origin")
+        self.commit("c3")
+        self.assert_refused(self.candidate(c2), "origin/team/HEAD")
 
 
 if __name__ == "__main__":

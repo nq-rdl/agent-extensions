@@ -2070,7 +2070,7 @@ cmd_candidate() {
     ""|*[!0-9a-f]*) commit="" ;;
   esac
   case "${#commit}" in 40|64) ;; *) commit="" ;; esac
-  [ -n "$commit" ] || { printf 'approved: commit must be the full 40-character id of the release candidate commit\n'; return 4; }
+  [ -n "$commit" ] || { printf 'approved: commit must be the full commit id (40 hexadecimal characters, or 64 in a SHA-256 repository) of the release candidate commit\n'; return 4; }
   # The tag is echoed only when it is a valid ref name, so a value with a newline or a control code cannot forge a line.
   tagshow="(none)"
   if [ -n "$tag" ]; then
@@ -2124,7 +2124,7 @@ cmd_candidate() {
       tip="${ref%% *}"; ref="${ref#* }"
       if [ "$tip" = "$full" ] && [ "$ref" != "${defref#refs/remotes/}" ]; then other="${other:+$other, }$ref"; fi
     done <<EOF_REFS
-$(git -C "$root" for-each-ref --format='%(objectname) %(refname)' refs/remotes 2>/dev/null | grep -v '/HEAD$' | sed 's# refs/remotes/# #' | LC_ALL=C sort -k2)
+$(git -C "$root" for-each-ref --format='%(objectname) %(refname) %(symref)' refs/remotes 2>/dev/null | awk 'NF == 2 { print $1, $2 }' | sed 's# refs/remotes/# #' | LC_ALL=C sort -k2)
 EOF_REFS
     if [ -n "$other" ]; then
       printf 'approved: commit %s is the tip of the remote-tracking branch %s, which is neither the upstream of the current branch nor the remote default branch (%s). Set commit to HEAD (%s), the commit of the tag %s, the upstream tip or the remote default branch tip\n' \

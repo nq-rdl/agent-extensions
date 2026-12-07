@@ -800,7 +800,7 @@ case "$rel" in
     if [ "$head_rule" = 1 ]; then
       # Any status other than 0 denies: exit 4 is a refusal, and any other status is an error (#626).
       out="$(printf '%s' "$content" | SQLREVIEW_ROOT="$release_root" bash "$(dirname "$checker")/release.sh" candidate --stdin 2>&1)" ||
-        decide deny "$rel rejected by release.sh candidate: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//'). Set commit to the release candidate commit, or keep status draft."
+        decide deny "$rel rejected by release.sh candidate: $(printf '%s' "$out" | tr '\n' ';' | sed 's/;$//'). Fix the cause it names, or keep status draft."
     fi
     expected_tag="${rel#releases/}"; expected_tag="${expected_tag%/*}"
     printf '%s' "$content" | jq -e --arg t "$expected_tag" '.tag == $t' >/dev/null ||

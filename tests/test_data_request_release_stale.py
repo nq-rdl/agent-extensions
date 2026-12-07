@@ -483,7 +483,8 @@ class StaleClaims(unittest.TestCase):
         self.publish_revision_3()
         decision, reason = self.guard(self.current_record(self.head[:12]))
         self.assertEqual(decision, "deny")
-        self.assertIn("full 40-character id", reason)
+        self.assertIn("the full commit id (40 hexadecimal characters, or 64 in a SHA-256 repository)", reason)
+        self.assertIn("Fix the cause it names, or keep status draft.", reason)
 
     def test_the_guard_keeps_the_ancestor_rule_for_a_record_already_approved_on_disk(self):
         self.p.write(RECORD, json.dumps(record(commit=self.base)))
