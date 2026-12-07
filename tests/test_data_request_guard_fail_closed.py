@@ -956,3 +956,48 @@ class BraceDotDot(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.assertEqual(run_guard(self.t.event(tool, "src", "{pkg,skills}/*.py"), self.env)[:2],
                                  ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("python3"), "the guard needs jq and python3")
+class CheckErrors(unittest.TestCase):
+    """A pre-check that cannot run is an error, not a clean result. The checks exit 0 for a problem and 1 for clean,
+    so any other status (a crash, a broken interpreter, a parse failure) must deny, never allow (#626)."""
+
+    def setUp(self):
+        self.t = Tree(self)
+
+    def assert_check_error(self, verdict):
+        decision, reason, _ = verdict
+        self.assertEqual(decision, "deny")
+        self.assertIn("could not run its check", reason)
+
+    def test_a_python3_that_crashes_denies_the_nfc_check(self):
+        self.t.script("python3", "exit 3\n")
+        for tool, path in (("Read", "/x/é.txt"), ("Grep", "/x/é")):
+            with self.subTest(tool=tool):
+                self.assert_check_error(run_guard(self.t.event(tool, path), self.t.env()))
+
+    def test_a_broken_python_encoding_denies_the_nfc_check(self):
+        env = self.t.env(PYTHONIOENCODING="bogus")
+        for tool, path in (("Read", "/x/é.txt"), ("Grep", "/x/é")):
+            with self.subTest(tool=tool):
+                self.assert_check_error(run_guard(self.t.event(tool, path), env))
+
+    def test_a_jq_that_fails_a_check_denies_the_call(self):
+        real = shutil.which("jq")
+        # Pass every call through, except one whose program holds "explode" (the control and blank checks).
+        self.t.script("jq", f'case "$*" in *explode*) exit 3 ;; esac\nexec "{real}" "$@"\n')
+        for tool, path in (("Read", self.t.root / "src" / "pkg" / "a.py"), ("Grep", "src"), ("Glob", "src")):
+            with self.subTest(tool=tool):
+                self.assert_check_error(run_guard(self.t.event(tool, path), self.t.env()))
+
+    def test_a_clean_ascii_read_still_passes(self):
+        event = self.t.event("Read", self.t.root / "src" / "pkg" / "a.py")
+        self.assertEqual(run_guard(event, self.t.env())[:2], ("allow", ""))
+
+    def test_a_composed_name_still_passes(self):
+        for tool, path in (("Read", self.t.root / "src" / "Café.txt"), ("Grep", "src/Café")):
+            with self.subTest(tool=tool):
+                decision, reason, _ = run_guard(self.t.event(tool, path), self.t.env())
+                self.assertNotIn("could not run its check", reason)
+                self.assertNotIn("composed (NFC) form", reason)
