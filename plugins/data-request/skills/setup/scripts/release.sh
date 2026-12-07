@@ -152,6 +152,15 @@
 #                            revisions cannot be read, an approved record fails. render marks a
 #                            held draft claim [held]. A FILE outside a .sqlreview/releases/<tag>/ path
 #                            is compared with the project of the current directory
+#   candidate FILE | candidate --stdin
+#                            is the record's commit a release candidate for a new approval (#608)? The
+#                            candidate is HEAD, the commit of the record's own tag, the upstream tip of the
+#                            current branch, or the remote default branch tip (origin/HEAD, else origin/main).
+#                            It must also be an ancestor of HEAD or HEAD itself. Any other remote-tracking
+#                            tip is refused, and the message names that branch. "ok head", "ok tag",
+#                            "ok upstream" or "ok default" (exit 0), else one "approved:" line (exit 4).
+#                            The guard runs it for a write that makes a record approved, or that changes
+#                            the commit or claims of an approved record
 #   render FILE              the paste-ready release body (Markdown) from a valid record; a draft
 #                            shows its pending claims and open questions. Before the limitations
 #                            comes "## Criteria in this release" (the criteria table), or one line:
@@ -2020,6 +2029,82 @@ $slug
   return "$rc"
 }
 
+# The release candidate rule for a new approval (#608). The release skill reads the candidate with git show and never
+# checks it out, so the candidate can be HEAD, the commit of the record's own tag, the upstream tip of the current
+# branch, or the remote default branch tip (origin/HEAD, else origin/main). Each form must be an ancestor of HEAD or HEAD
+# itself. The tip of any other remote-tracking branch is refused: a stale feature-branch tip can be an ancestor of HEAD,
+# and the claims would then be compared with older reviews. The guard calls this for a write that makes a record
+# approved or changes the commit or claims of an approved record. Prints "ok <form>" (0) or one "approved:" line (4).
+cmd_candidate() {
+  sr_need_jq
+  command -v git >/dev/null 2>&1 || { printf 'approved: git is needed to check the release candidate commit\n'; return 4; }
+  local target="" doc commit tag root head full tagc up def defref form="" ref tip other="" rc=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --stdin) [ -z "$target" ] || usage; target=--stdin ;;
+      "") usage ;;
+      *) [ -z "$target" ] || usage; target="$1" ;;
+    esac
+    shift
+  done
+  [ -n "$target" ] || usage
+  if [ "$target" = --stdin ]; then doc="$(cat)"
+  else
+    sr_guard_input "$target" outside-ok
+    [ -f "$target" ] || sr_die 2 "candidate: the record file does not exist"
+    doc="$(cat -- "$target")"
+  fi
+  # A parse failure is one fixed line: jq error text can quote a value (no-echo).
+  commit="$(printf '%s' "$doc" | jq -r 'if type == "object" then (.commit | strings) else error("x") end' 2>/dev/null)" ||
+    { printf 'approved: the record is not one JSON object, so its commit cannot be checked\n'; return 4; }
+  tag="$(printf '%s' "$doc" | jq -r '.tag | strings' 2>/dev/null)" || tag=""
+  case "$commit" in
+    ""|*[!0-9a-f]*) printf 'approved: commit must be the hexadecimal id of the release candidate commit\n'; return 4 ;;
+  esac
+  if [ -n "${SQLREVIEW_ROOT:-}" ]; then root="$(sr_abspath "$SQLREVIEW_ROOT")"
+  else root="$(git rev-parse --show-toplevel 2>/dev/null)" || root=""; fi
+  head="$(git -C "${root:-.}" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" ||
+    { printf 'approved: the project has no HEAD commit, so the release candidate cannot be checked\n'; return 4; }
+  full="$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null)" ||
+    { printf 'approved: commit %s is not a commit in this clone; fetch it, or set commit to the release candidate commit\n' "$commit"; return 4; }
+  tagc=""
+  if [ -n "$tag" ] && git check-ref-format "refs/tags/$tag" 2>/dev/null; then
+    tagc="$(git -C "$root" rev-parse --verify --quiet "refs/tags/$tag^{commit}" 2>/dev/null)" || tagc=""
+  fi
+  up="$(git -C "$root" rev-parse --verify --quiet '@{upstream}^{commit}' 2>/dev/null)" || up=""
+  defref="$(git -C "$root" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" || defref=refs/remotes/origin/main
+  def="$(git -C "$root" rev-parse --verify --quiet "$defref^{commit}" 2>/dev/null)" || def=""
+  if [ "$full" = "$head" ]; then form=head
+  elif [ -n "$tagc" ] && [ "$full" = "$tagc" ]; then form=tag
+  elif [ -n "$up" ] && [ "$full" = "$up" ]; then form=upstream
+  elif [ -n "$def" ] && [ "$full" = "$def" ]; then form=default
+  fi
+  if [ -z "$form" ]; then
+    # Name the first other remote-tracking branch whose tip is this commit, so the refusal says why that tip is not enough.
+    while IFS= read -r ref; do
+      [ -n "$ref" ] || continue
+      tip="${ref%% *}"; ref="${ref#* }"
+      if [ "$tip" = "$full" ] && [ "$ref" != "${defref#refs/remotes/}" ]; then other="$ref"; break; fi
+    done <<EOF_REFS
+$(git -C "$root" for-each-ref --format='%(objectname) %(refname:short)' refs/remotes 2>/dev/null | grep -v '/HEAD$')
+EOF_REFS
+    if [ -n "$other" ]; then
+      printf 'approved: commit %s is the tip of the remote-tracking branch %s, which is neither the upstream of the current branch nor the remote default branch (%s). Set commit to HEAD (%s), the commit of the tag %s, the upstream tip or the remote default branch tip\n' \
+        "$full" "$other" "${defref#refs/remotes/}" "$head" "${tag:-(none)}"
+    else
+      printf 'approved: commit %s is not a release candidate. Set commit to HEAD (%s), the commit of the tag %s%s, the upstream tip of the current branch or the remote default branch tip (%s)\n' \
+        "$full" "$head" "${tag:-(none)}" "${tagc:+ ($tagc)}" "${defref#refs/remotes/}"
+    fi
+    return 4
+  fi
+  git -C "$root" merge-base --is-ancestor "$full" "$head" 2>/dev/null || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf 'approved: commit %s (%s) is not an ancestor of HEAD (%s); release from a commit that this branch contains\n' "$full" "$form" "$head"
+    return 4
+  fi
+  printf 'ok %s\n' "$form"
+}
+
 cmd="${1:-}"
 [ -n "$cmd" ] || usage
 shift
@@ -2031,7 +2116,7 @@ for arg in "$@"; do case "$arg" in -h|--help) help_text; exit 0 ;; esac; done
 case "$cmd" in
   # A release record is checked or rendered anywhere (it is not project input), so only data/ and unreviewed
   # sql/ inside an initialised project are refused, as for amend-check.
-  check) [ $# -lt 1 ] || [ "$1" = --stdin ] || sr_guard_input "$1" outside-ok ;;
+  check|candidate) [ $# -lt 1 ] || [ "$1" = --stdin ] || sr_guard_input "$1" outside-ok ;;
   render) [ $# -lt 1 ] || sr_guard_input "$1" outside-ok ;;
 esac
 case "$cmd" in
@@ -2041,6 +2126,7 @@ case "$cmd" in
   amend-check) cmd_amend_check "$@" ;;
   fetch-command) cmd_fetch_command "$@" ;;
   check) cmd_check "$@" ;;
+  candidate) cmd_candidate "$@" ;;
   render) cmd_render "$@" ;;
   criteria) cmd_criteria "$@" ;;
   outputs) cmd_outputs "$@" ;;

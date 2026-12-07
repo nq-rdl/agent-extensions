@@ -1,0 +1,3 @@
+kind: Changed
+body: 'data-request: a new approval at another remote-tracking tip is refused, an approved record on disk keeps its rule (#608)'
+time: 2026-12-07T18:00:10Z
