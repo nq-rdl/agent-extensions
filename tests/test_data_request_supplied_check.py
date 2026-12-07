@@ -530,6 +530,55 @@ class ReviewFixes(Base):
         self.assertNotIn("not-created", self.rules(out))
 
 
+class LeadingSemicolonAndComparisons(Base):
+    """A leading semicolon and every comparison form are read like the plain forms (#516)."""
+
+    def codes(self, sql):
+        project = self.project(sql=sql, pointer=False, template=False)
+        r = project.sqlreview("supplied", SQL_PATH)
+        self.assertNotIn(LEAK, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def test_a_leading_semicolon_with_does_not_hide_an_inline_load(self):
+        for lead in ("", ";", "  ;", ";  "):
+            with self.subTest(lead=lead):
+                stmt = ("DECLARE @x int\n" + lead + "WITH a AS (SELECT (SELECT 'ZZTEST-1') x)\n"
+                        'INSERT INTO "#SampleCodes" SELECT x FROM a\n')
+                out = self.codes(reference_sql().replace("DECLARE @g", stmt + "DECLARE @g"))
+                self.assertIn("inline-load", self.rules(out))
+
+    def test_a_leading_semicolon_before_a_keyword_still_splits_statements(self):
+        stmt = 'SELECT 1 AS n\n;INSERT INTO "#SampleCodes" VALUES (\'ZZTEST-1\')\n'
+        out = self.codes(reference_sql().replace("DECLARE @g", stmt + "DECLARE @g"))
+        self.assertIn("inline-load", self.rules(out))
+
+    def full(self, sql):
+        project = self.project(sql=sql)
+        r = project.sqlreview("supplied", SQL_PATH)
+        self.assertNotIn(LEAK, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def append(self, where):
+        return COHORT_SQL + "\nGO\nSELECT * FROM omop.person p WHERE " + where + ";\n"
+
+    def test_every_comparison_form_of_an_identifier_literal_is_flagged(self):
+        forms = [f"p.study_id {op} 'ZZTEST-1'" for op in ("=", ">=", "<=", "<", ">", "<>", "!=")]
+        forms += ["p.study_id BETWEEN 'ZZTEST-1' AND 'ZZTEST-2'", "p.study_id NOT BETWEEN 'ZZTEST-1' AND 'ZZTEST-2'",
+                  "p.study_id IN ('ZZTEST-1')", "p.study_id NOT IN ('ZZTEST-1')"]
+        forms += [f"'ZZTEST-1' {op} p.study_id" for op in ("=", ">=", "<=", "<", ">", "<>", "!=")]
+        for where in forms:
+            with self.subTest(where=where):
+                out = self.full(self.append(where))
+                self.assertEqual(self.rules(out), {"identifier-literal"})
+
+    def test_a_number_or_a_parameter_comparison_is_not_flagged(self):
+        for where in ("p.study_id >= 5", "p.study_id <> @id", "5 = p.study_id", "@id = p.study_id",
+                      "p.study_id BETWEEN @a AND @b", "p.year_of_birth >= 1990", "'x' = p.gender"):
+            with self.subTest(where=where):
+                out = self.full(self.append(where))
+                self.assertNotIn("identifier-literal", self.rules(out))
+
+
 class Guidance(unittest.TestCase):
     def test_skills_follow_released_supplied_table_behaviour(self):
         for tree, prefix in TREES:

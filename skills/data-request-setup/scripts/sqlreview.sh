@@ -880,7 +880,7 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
 ($S | map(gsub("\u0027[^\u0027]*\u0027"; "\u0027\u0027") | sub("[[:space:]]+$"; ""))) as $C
 | (reduce range(0; $L | length) as $i ({sid: [], start: 0, depth: 0, fresh: true, kw: "", sel0: false, prev: ""};
     ($C[$i]) as $c
-    | ($c | capture("^[[:space:]]*(?<w>[A-Za-z]+)")? // {w: ""} | .w | ascii_upcase) as $first
+    | ($c | capture("^[[:space:]]*;*[[:space:]]*(?<w>[A-Za-z]+)")? // {w: ""} | .w | ascii_upcase) as $first
     | if ($L[$i] | startswith("-- @")) or ($L[$i] | isgo) then .sid[$i] = $i | .fresh = true | .depth = 0 | .prev = ""
       elif $c == "" then .sid[$i] = (if .fresh then $i else .start end)
       else
@@ -889,7 +889,7 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
              and ((($first | IN(hardkw[])) and .kw != "MERGE" and (($first == "SET" and .kw == "UPDATE") | not)
                    and (($first == "IF" and .kw == "DROP") | not)
                    and (($first == "INSERT" and .kw == "WITH" and (.sel0 | not)) | not))
-                  or ($first == "WITH" and ($c | test("^[[:space:]]*WITH[[:space:]]+[A-Za-z_\\[]"; "i")))
+                  or ($first == "WITH" and ($c | test("^[[:space:]]*;*[[:space:]]*WITH[[:space:]]+[A-Za-z_\\[]"; "i")))
                   or ($first == "SELECT"
                       and ((((.kw | IN("INSERT", "MERGE", "WITH")) and (.sel0 | not))
                             or (.prev | test("(\\(|,|[[:space:]]UNION|[[:space:]]ALL|[[:space:]]INTERSECT|[[:space:]]EXCEPT|(^|[[:space:]])AS|[=<>+*/-])$"; "i"))) | not))))) as $split
@@ -970,9 +970,16 @@ def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] 
 | ([$decls[] | .inline_all[]?]) as $inline
 | (["urn", "mrn", "study_?id", "person_?id", "patient_?id", "participant_?id", "alias", "nhi", "ur_?number"]
    + [$decls[] | .columns[]? | esc] | unique | join("|")) as $cols
-| ("(^|[^A-Za-z0-9_])(" + $cols + ")[\"\\]]?[[:space:]]*(=|<>|!=|LIKE[[:space:]]|IN[[:space:]]*\\()[[:space:]]*(N?\u0027|[0-9])") as $cmp
+# A comparison is flagged in both orders. The older operators also flag a number. The new ones flag a quoted value only.
+| ("(^|[^A-Za-z0-9_])(" + $cols + ")[\"\\]]?[[:space:]]*") as $lhs
+| ("(=|<>|!=|(NOT[[:space:]]+)?LIKE[[:space:]]|(NOT[[:space:]]+)?IN[[:space:]]*\\()[[:space:]]*(N?\u0027|[0-9])") as $oldop
+| ("(<=|>=|<|>)[[:space:]]*N?\u0027"
+   + "|(NOT[[:space:]]+)?BETWEEN[[:space:]]+(N?\u0027|[^[:space:]]+[[:space:]]+AND[[:space:]]+N?\u0027)") as $newop
+| ("N?\u0027[^\u0027]*\u0027[[:space:]]*(=|<>|!=|<=|>=|<|>)[[:space:]]*([A-Za-z0-9_\"\\[\\]]+[[:space:]]*\\.[[:space:]]*)*"
+   + "[\"\\[]?(" + $cols + ")[\"\\]]?([^A-Za-z0-9_]|$)") as $rev
+| ($lhs + "(" + $oldop + "|" + $newop + ")") as $cmp
 | [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null) | $L[$i] as $x
-   | select(($x | test($cmp; "i")) or ($x | test("\u0027[A-Za-z]{1,8}-?[0-9]{5,}\u0027")))
+   | select(($x | test($cmp; "i")) or ($x | test($rev; "i")) or ($x | test("\u0027[A-Za-z]{1,8}-?[0-9]{5,}\u0027")))
    | {line: ($i + 1), rule: "identifier-literal"}] as $idlit
 | {declarations: [$decls[] | select(has("unsafe") | not) | del(.kind_ok, .inline, .inline_all, .columns)],
    literals: [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null)
