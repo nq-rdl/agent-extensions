@@ -127,6 +127,24 @@
 #                                              header_walk with git-source evidence; never sets confirmed_*.
 #                                              Needs no .sqlreview/. Exit 4: malformed header or unknown first section,
 #                                              "line N: why" on stderr
+#   supplied SQL                               read-only, value-free check of the supplied tables of one SQL file (#516):
+#                                              each -- @supplied: declaration with its name, kind (cohort, reference or
+#                                              handoff), format, table and key, and whether the script creates, loads
+#                                              (-- @supplied-load:) and joins (FROM, JOIN or a comma join, read across
+#                                              lines and not DELETE FROM) the declared # table, has an
+#                                              unmatched batch, and whether git tracks data/00_raw/<file>.dvc and
+#                                              conf/base/supplied/<name>.template.csv, by existence only, never content. A
+#                                              handoff has neither. needs: supplied_kinds for a reference or handoff
+#                                              (release.sh runtime must report it yes). findings, by line or name and
+#                                              rule, never a value: header-unreadable, unsafe-declaration, kind-format,
+#                                              not-created, not-loaded, not-joined, no-unmatched-batch (a cohort or
+#                                              handoff with no unmatched batch), inline-load, identifier-literal (a
+#                                              literal compared with a personal, sensitive or health column, a key of a
+#                                              cohort or handoff, an identifier-named column, or a quoted
+#                                              prefix-and-digits value), no-dvc-pointer, no-template, provenance-unreadable.
+#                                              literals lists each other VALUES list for review (a recorded code list may
+#                                              use one). It never opens a file under data/. Exit 10 with findings and
+#                                              "supplied finding:" lines on stderr. Passing is not permission.
 #   public-check DRAFT | public-check --stdin  read-only check of a public issue or comment draft before it is filed (#527).
 #                                              Generic forms, matched ignoring case: enquiry-or-approval-number,
 #                                              non-library-link (GitHub with or without a scheme, or git@ form, outside the
@@ -154,11 +172,11 @@
 #   render SLUG scope|review|lifts                   JSON + templates/<kind>.md -> reviews/SLUG/<kind>.md
 #                                              (a missing templates/<kind>.md is first installed from the bundled default)
 #
-# SQL paths (slug, fingerprint, snapshot, move's new path, notes, and the sql_path of drafts and records) and the
+# SQL paths (slug, fingerprint, snapshot, move's new path, notes, supplied, and the sql_path of drafts and records) and the
 # intake sidecar are refused when their canonical path is under data/ or under sql/ outside a reviewed
 # sql/v<N>/ directory (v[0-9]+([.-][0-9]+)*), or outside the project root, or cannot be resolved: exit 2, naming the rule (#516).
 # Exit codes: 0 ok · 1 usage · 2 error · 3 not initialised · 4 invalid document or notes header · 5 slug conflict ·
-# 6 no baseline · 10 differences or findings (init --diff / delta / lint / criteria / public-check).
+# 6 no baseline · 10 differences or findings (init --diff / delta / lint / criteria / supplied / public-check).
 set -u
 SR_SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # shellcheck source=sqlreview-lib.sh
@@ -861,6 +879,212 @@ cmd_criteria() {
 }
 
 # ---------------------------------------------------------------------------------------------
+# Supplied tables (#516). The rules read the SQL text only. A declaration's name and file must have the shape
+# that query-builder's SuppliedCohort enforces before either is used in a git path.
+SR_SUPPLIED_JQ='
+def esc: gsub("(?<c>[.*+?^${}()|\\[\\]\\\\])"; "\\\(.c)");
+def safe_id: type == "string" and test("^[A-Za-z_][A-Za-z0-9_]{0,115}$");
+def safe_file: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_.-]{0,250}\\.csv$");
+gsub("\r"; "") as $txt | ($txt | split("\n")) as $L
+# $S is $L without block and line comments, so the structural tests read statements only. Line numbers hold.
+| ($txt | gsub("(?<c>/\\*[\\s\\S]*?\\*/)"; (.c | gsub("[^\n]"; ""))) | split("\n") | map(sub("--.*$"; ""))) as $S
+| def isgo: test("^[[:space:]]*GO[[:space:]]*$"; "i");
+# $sid holds the first line of the statement that each line belongs to. A statement ends at a semicolon, a GO line or a
+# marker. It also ends before a line that starts a new statement keyword, so T-SQL without semicolons still splits.
+def hardkw: ["INSERT", "UPDATE", "DELETE", "DECLARE", "DROP", "CREATE", "EXEC", "EXECUTE", "SET", "IF", "MERGE", "TRUNCATE"];
+def pcount($c): ($c | [match("\\("; "g")] | length) - ($c | [match("\\)"; "g")] | length);
+($S | map(gsub("\u0027[^\u0027]*\u0027"; "\u0027\u0027") | sub("[[:space:]]+$"; ""))) as $C
+| (reduce range(0; $L | length) as $i ({sid: [], start: 0, depth: 0, fresh: true, kw: "", sel0: false, prev: ""};
+    ($C[$i]) as $c
+    | ($c | capture("^[[:space:]]*;*[[:space:]]*(?<w>[A-Za-z]+)")? // {w: ""} | .w | ascii_upcase) as $first
+    | if ($L[$i] | startswith("-- @")) or ($L[$i] | isgo) then .sid[$i] = $i | .fresh = true | .depth = 0 | .prev = ""
+      elif $c == "" then .sid[$i] = (if .fresh then $i else .start end)
+      else
+        (.fresh
+         or (.depth == 0
+             and ((($first | IN(hardkw[])) and .kw != "MERGE" and (($first == "SET" and .kw == "UPDATE") | not)
+                   and (($first == "IF" and .kw == "DROP") | not)
+                   and (($first == "INSERT" and .kw == "WITH" and (.sel0 | not)) | not))
+                  or ($first == "WITH" and ($c | test("^[[:space:]]*;*[[:space:]]*WITH[[:space:]]+[A-Za-z_\\[]"; "i")))
+                  or ($first == "SELECT"
+                      and ((((.kw | IN("INSERT", "MERGE", "WITH")) and (.sel0 | not))
+                            or (.prev | test("(\\(|,|[[:space:]]UNION|[[:space:]]ALL|[[:space:]]INTERSECT|[[:space:]]EXCEPT|(^|[[:space:]])AS|[=<>+*/-])$"; "i"))) | not))))) as $split
+        | (if $split then .start = $i | .kw = $first | .depth = 0 | .sel0 = false else . end)
+        | .sid[$i] = .start
+        | (if .depth == 0 and (($first == "SELECT") or (.kw | IN("INSERT", "CREATE", "MERGE")) and ($c | test("\\bSELECT\\b"; "i")))
+           then .sel0 = true else . end)
+        | .depth += pcount($c) | .prev = $c | .fresh = ($c | test(";$"))
+      end) | .sid) as $sid
+| ($sid | . as $a | reduce range(0; length) as $i ({}; .[$a[$i] | tostring] = $i)) as $lastof
+# Everything below is computed once. Each declaration then only looks its table up.
+# Table names are normalised: no quotes or brackets and lower case. A schema prefix is skipped.
+| def norm: gsub("[\"\\[\\]]"; "") | ascii_downcase;
+  ("(?:(?:\\[[^\\]]*\\]|\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)[[:space:]]*\\.[[:space:]]*)*"
+   + "(?<t>\"#[A-Za-z0-9_]+\"|\\[#[A-Za-z0-9_]+\\]|#[A-Za-z0-9_]+)") as $tref
+| ("\\bINSERT([[:space:]]+INTO)?[[:space:]]+" + $tref) as $insre
+| ("\\bCREATE[[:space:]]+TABLE[[:space:]]+" + $tref) as $crere
+| ("\\bSELECT\\b[^;]*?\\bINTO[[:space:]]+" + $tref) as $selre
+| ("(FROM|JOIN|,)[[:space:]]*" + $tref) as $refre
+# An insert whose source is VALUES, or a SELECT with no FROM that holds a quoted string or a number, is a literal load.
+# A parenthesised SELECT with no FROM and a quoted string also counts, so a CTE or a derived table cannot hide a literal.
+# The statement text already has each string reduced to two quotes.
+| def literal_source:
+    test("\\bVALUES\\b"; "i")
+    or any(match("\\([[:space:]]*SELECT\\b([^()]|\\([^()]*\\))*\\)"; "gi") | .string;
+           (test("\\bFROM\\b"; "i") | not) and test("\u0027\u0027"))
+    or (test("\\bSELECT\\b"; "i") and (test("\\bFROM\\b"; "i") | not)
+        and (capture("\\bSELECT\\b(?<r>.*)"; "i").r | test("\u0027\u0027|(^|[^A-Za-z0-9_@#\\[\\].\"])[0-9]")));
+  ([range(0; $L | length)] | group_by($sid[.]) | map(. as $ls
+     | ($ls | map($C[.]) | join(" ")) as $ct | ($ls | map($S[.]) | join(" ")) as $st
+     | {start: $ls[0], end: $ls[-1],
+        ins: [$ct | split(";")[] | . as $p | (capture($insre; "i"), capture($selre; "i")) | {t: (.t | norm), inline: ($p | literal_source)}],
+        crt: [$ct | split(";")[] | (capture($crere; "i"), capture($selre; "i")) | .t | norm],
+        refs: [$st | gsub("DELETE[[:space:]]+FROM[[:space:]]+"; "DELETE "; "i") | split(";")[]
+               | select(test("^[[:space:]]*(DROP|CREATE)[[:space:]]"; "i") | not)
+               | capture($refre; "gi") | .t | norm]})) as $stmts
+| ([$stmts[] | .crt[] | {key: ., value: true}] | from_entries) as $created
+| (reduce ($stmts[] | . as $g | .ins[] | select(.inline) | {t, start: $g.start, end: $g.end}) as $x ({};
+     .[$x.t] += [{start: $x.start, end: $x.end}])) as $inlineat
+| ([$stmts[] | select(.refs | length > 0)]) as $readers
+| ([range(0; $L | length) | $S[.] | test("\\bVALUES\\b"; "i")]) as $hasvalues
+# A VALUES keyword that ends its line and has "(" on the next non-blank line of the same statement is a split list.
+| ([range(0; $L | length) as $i | select($S[$i] | test("\\bVALUES[[:space:]]*$"; "i"))
+    | ([range($i + 1; $L | length) | select($S[.] | test("[^[:space:]]"))][0]) as $j
+    | select($j != null and $sid[$j] == $sid[$i] and ($S[$j] | test("^[[:space:]]*\\("))) | $i]) as $splitvalues
+| ([range(0; $L | length) | select(($L[.] | isgo) or ($L[.] | startswith("-- @")))]) as $stops
+| def firstat($pre): reduce range(0; $L | length) as $i ({};
+    if ($L[$i] | rtrimstr(" ") | startswith($pre)) then ($L[$i] | rtrimstr(" ") | .[($pre | length):]) as $k
+      | (if has($k) then . else .[$k] = $i end) else . end);
+  firstat("-- @supplied-load: ") as $loadat | firstat("-- @supplied-unmatched: ") as $unmatchedat
+| def blockend($from): ([$stops[] | select(. > $from)][0] // ($L | length));
+  [range(0; $L | length) as $i | select($L[$i] | startswith("-- @supplied: "))
+   | {line: ($i + 1), doc: (try ($L[$i][14:] | fromjson) catch null)}] as $heads
+| ([$heads[] | .line]) as $headlines
+| [$heads[] | select(.doc | type == "object") | .doc as $d | .line as $hl
+   # Each field is checked before it is echoed. A failing field is reported as null and its value never leaves the script.
+   | ($d.name | safe_id) as $nok
+   | ($d.table | type == "string" and startswith("#") and (.[1:] | safe_id)) as $tok
+   | (($d | has("file") | not) or ($d.file | safe_file)) as $fok
+   | (($d | has("kind") | not) or ($d.kind | type == "string" and IN("cohort", "reference", "handoff"))) as $kok
+   | (($d | has("format") | not) or ($d.format | type == "number" and (. == 1 or . == 2))) as $mok
+   # A present columns value must be an array. A null, a string, a number or an object is unsafe and is never iterated.
+   | (($d | has("columns") | not) or ($d.columns | type == "array")) as $cok
+   # A key member must be a declared column name. Without declared columns it must be a plain identifier.
+   | (if $cok and ($d | has("columns")) then [$d.columns[] | .name? | select(safe_id)] else null end) as $cnames
+   | (($d | has("key") | not)
+      or ($d.key | type == "array"
+          and all(.[]; . as $m | type == "string" and (if $cnames == null then safe_id else any($cnames[]; . == $m) end)))) as $yok
+   | if ($nok and $tok and $fok and $kok and $mok and $cok and $yok)
+     then ($loadat[$d.name]) as $lp
+       | (if $lp == null then null else blockend($lp) end) as $le
+       | ($unmatchedat[$d.name]) as $up
+       | (if $up == null then null else blockend($up) end) as $ue
+       | ($d.table | ascii_downcase) as $tl
+       | ($inlineat[$tl] // []) as $ins
+       | ([range($lp // 0; $le // 0) | select($hasvalues[.]) | . as $v | select(any($ins[]; $v >= .start and $v <= .end) | not)]) as $loadvalues
+       | ($d.kind // "cohort") as $k
+       | {line: $hl, name: $d.name, kind: $k, format: $d.format, table: $d.table, key: $d.key, file: ($d.file // null),
+          created: ($created | has($tl)),
+          loaded: ($lp != null),
+          joined: any($readers[]; (.start as $s0 | (($lp != null and $s0 >= $lp and $s0 < $le) or ($up != null and $s0 >= $up and $s0 < $ue)) | not)
+                                  and any(.refs[]; . == $tl)),
+          unmatched_batch: ($up != null),
+          kind_ok: (($k == "cohort" and $d.format == 1) or (($k == "reference" or $k == "handoff") and $d.format == 2)),
+          inline: ([$ins[] | .start + 1] + [$loadvalues[] | . + 1] | unique),
+          inline_all: ([$ins[] | range(.start + 1; .end + 2)] + [$loadvalues[] | . + 1] | unique),
+          columns: ([($d.columns // [])[] | select(.name? | safe_id)
+                       | select((.sensitivity | if type == "string" then ascii_downcase else "" end)
+                                | . == "personal" or . == "sensitive" or . == "health") | .name]
+                    + (if $k == "cohort" or $k == "handoff" then [($d.key // [])[] | select(safe_id)] else [] end)),
+          needs: (if $k == "cohort" then null else "supplied_kinds" end)}
+     else {unsafe: true, line: $hl, name: (if $nok then $d.name else null end), kind: (if $kok then $d.kind else null end),
+           format: (if $mok then $d.format else null end), table: (if $tok then $d.table else null end),
+           key: (if $yok then $d.key else null end), file: (if $fok then ($d.file // null) else null end)} end] as $decls
+| ([$decls[] | .inline_all[]?]) as $inline
+| (["urn", "mrn", "study_?id", "person_?id", "patient_?id", "participant_?id", "alias", "nhi", "ur_?number"]
+   + [$decls[] | .columns[]? | esc] | unique | join("|")) as $cols
+# A comparison is flagged in both orders. The older operators also flag a number. The new ones flag a quoted value only.
+| ("(^|[^A-Za-z0-9_])(" + $cols + ")[\"\\]]?[[:space:]]*") as $lhs
+| ("(=|<>|!=|(NOT[[:space:]]+)?LIKE[[:space:]]|(NOT[[:space:]]+)?IN[[:space:]]*\\()[[:space:]]*(N?\u0027|[0-9])") as $oldop
+| ("(<=|>=|<|>)[[:space:]]*N?\u0027"
+   + "|(NOT[[:space:]]+)?BETWEEN[[:space:]]+(N?\u0027|[^[:space:]]+[[:space:]]+AND[[:space:]]+N?\u0027)") as $newop
+| ("N?\u0027[^\u0027]*\u0027[[:space:]]*(=|<>|!=|<=|>=|<|>)[[:space:]]*([A-Za-z0-9_\"\\[\\]]+[[:space:]]*\\.[[:space:]]*)*"
+   + "[\"\\[]?(" + $cols + ")[\"\\]]?([^A-Za-z0-9_]|$)") as $rev
+| ($lhs + "(" + $oldop + "|" + $newop + ")") as $cmp
+| ("(^|[^A-Za-z0-9_])(" + $cols + ")[\"\\]]?") as $colre
+# Each line is tested alone. Each statement is also tested as one text, joined with single spaces, so a comparison that
+# breaks across lines is found. That match is reported at the first line that names a column, else at the first line.
+| [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null) | $L[$i] as $x
+   | select(($x | test($cmp; "i")) or ($x | test($rev; "i")) or ($x | test("\u0027[A-Za-z]{1,8}-?[0-9]{5,}\u0027")))
+   | $i] as $linehits
+| ([range(0; $L | length)] | group_by($sid[.]) | map(map(. as $n | select(($headlines | index($n + 1)) == null)) | select(length > 0)
+     | . as $ls | ($ls | map($S[.]) | join(" ")) as $st
+     | select(($st | test($cmp; "i")) or ($st | test($rev; "i")))
+     | ([$ls[] | select($S[.] | test($colre; "i"))][0] // $ls[0]))) as $stmthits
+| ([$linehits[], $stmthits[]] | unique | map({line: (. + 1), rule: "identifier-literal"})) as $idlit
+| {declarations: [$decls[] | del(.kind_ok, .inline, .inline_all, .columns)],
+   literals: [range(0; $L | length) as $i | select(($headlines | index($i + 1)) == null)
+              | select(($inline | index($i + 1)) == null) | select(($L[$i] | test("\\bVALUES[[:space:]]*\\("; "i")) or ($splitvalues | index($i)) != null)
+              | {line: ($i + 1), rule: "values-list"}],
+   findings: ([$heads[] | select(.doc | type != "object") | {line, rule: "header-unreadable"}]
+     + [$decls[] | select(has("unsafe")) | {line: .line, rule: "unsafe-declaration"}]
+     + [$decls[] | select(has("unsafe") | not) | . as $d
+        | (if .kind_ok then empty else {name: $d.name, rule: "kind-format"} end),
+          (if .created then empty else {name: $d.name, rule: "not-created"} end),
+          (if .loaded then empty else {name: $d.name, rule: "not-loaded"} end),
+          (if .joined then empty else {name: $d.name, rule: "not-joined"} end),
+          (if .unmatched_batch or .kind == "reference" then empty else {name: $d.name, rule: "no-unmatched-batch"} end),
+          (.inline[] | {name: $d.name, line: ., rule: "inline-load"})]
+     + $idlit)}'
+
+cmd_supplied() {
+  [ $# -eq 1 ] || usage
+  case "$1" in ""|-*) usage ;; esac
+  sr_need_jq
+  local sql="$1" out top base n name file kind ptr tpl decls i=0
+  # Read as given, like notes: the reviewed-tree rule applies here, so data/ and unreviewed sql/ are refused.
+  sr_guard_input "$sql" helper-render
+  [ -f "$sql" ] && [ -r "$sql" ] || sr_die 2 "no such readable file: $sql"
+  out="$(jq -Rs "$SR_SUPPLIED_JQ" < "$sql")" || sr_die 2 "cannot read $sql"
+  # Paths are relative to the initialised project root (the directory holding .sqlreview/), else the git toplevel.
+  top="$(git -C "$(dirname "$sql")" rev-parse --show-toplevel 2>/dev/null)" || top=""
+  base="$(sr_find_root)" || base=""
+  if [ -n "$base" ] && git -C "$base" rev-parse --show-toplevel >/dev/null 2>&1; then top="$base"; fi
+  decls="$(printf '%s' "$out" | jq -c '.declarations')"
+  n="$(printf '%s' "$decls" | jq 'length')"
+  # Provenance by existence in the git index only. No file under data/ is opened or read.
+  while [ "$i" -lt "$n" ]; do
+    # An unsafe declaration has no checked name or file, so no path is built from it.
+    if [ "$(printf '%s' "$decls" | jq -r --argjson i "$i" '.[$i].unsafe // false')" = true ]; then
+      i=$((i + 1))
+      continue
+    fi
+    name="$(printf '%s' "$decls" | jq -r --argjson i "$i" '.[$i].name')"
+    file="$(printf '%s' "$decls" | jq -r --argjson i "$i" '.[$i].file // ""')"
+    kind="$(printf '%s' "$decls" | jq -r --argjson i "$i" '.[$i].kind')"
+    if [ "$kind" = handoff ]; then ptr=null tpl=null
+    elif [ -z "$top" ]; then ptr=null tpl=null
+      out="$(printf '%s' "$out" | jq -c --arg n "$name" '.findings += [{name: $n, rule: "provenance-unreadable"}]')"
+    else
+      ptr=false tpl=false
+      [ -z "$file" ] || ! git -C "$top" ls-files --error-unmatch -- "data/00_raw/$file.dvc" >/dev/null 2>&1 || ptr=true
+      git -C "$top" ls-files --error-unmatch -- "conf/base/supplied/$name.template.csv" >/dev/null 2>&1 && tpl=true
+      [ "$ptr" = true ] || out="$(printf '%s' "$out" | jq -c --arg n "$name" '.findings += [{name: $n, rule: "no-dvc-pointer"}]')"
+      [ "$tpl" = true ] || out="$(printf '%s' "$out" | jq -c --arg n "$name" '.findings += [{name: $n, rule: "no-template"}]')"
+    fi
+    out="$(printf '%s' "$out" | jq -c --argjson i "$i" --argjson p "$ptr" --argjson t "$tpl" \
+      '.declarations[$i] += {dvc_pointer: $p, template: $t}')"
+    i=$((i + 1))
+  done
+  out="$(printf '%s' "$out" | jq --arg p "$sql" '{sql_path: $p} + . + {status: (if (.findings | length) == 0 then "clean" else "findings" end)}')"
+  printf '%s\n' "$out"
+  if [ "$(printf '%s' "$out" | jq -r .status)" != clean ]; then
+    printf '%s' "$out" | jq -r '.findings[] | "supplied finding: \(.rule) " + (if .name then .name else "" end)
+      + (if .line then " line \(.line)" else "" end)' >&2
+    return 10
+  fi
+}
+
 # Public drafts (#527). The value of a private reference reaches jq only. Output names its source.
 SR_PUBLIC_JQ='
 def esc: gsub("(?<c>[.*+?^${}()|\\[\\]\\\\])"; "\\\(.c)");
@@ -2770,6 +2994,7 @@ _sr_guard_command_inputs() { # COMMAND ARGS...
     snapshot) ;;           # input: in-command
     public-check) [ $# -lt 1 ] || [ "$1" = --stdin ] || sr_guard_input "$1" outside-ok ;;
     status) ;;             # input: none
+    supplied) ;;           # input: in-command
     version) ;;            # input: none
     -h|--help|help) ;;     # input: none
     *) printf 'sqlreview: unknown command: %s\n' "$c" >&2; usage ;;
@@ -2809,6 +3034,7 @@ case "$cmd" in
   carry-list) cmd_carry_list "$@" ;;
   remap) cmd_remap "$@" ;;
   notes) cmd_notes "$@" ;;
+  supplied) cmd_supplied "$@" ;;
   public-check) cmd_public_check "$@" ;;
   move) cmd_move "$@" ;;
   questions) cmd_questions "$@" ;;

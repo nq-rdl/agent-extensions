@@ -46,6 +46,8 @@ change this store during a walkthrough; send reconciliation to the owning engine
 
 **Supplied cohort:** explain the join to the `#` table by its declared shape and the `-- @supplied:` line.
 Never open the file under `data/00_raw/` or quote a value from it to the analyst. See `${CLAUDE_PLUGIN_ROOT}/skills/guardrails/references/supplied-cohorts.rst`.
+Tell the analyst the table's kind (`cohort`, `reference` or `handoff`) and what its row count means. To show
+the declarations, joins and provenance, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/sqlreview.sh" supplied <sql path>`.
 
 ## Staleness first — always
 
