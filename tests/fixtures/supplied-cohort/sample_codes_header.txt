@@ -1,0 +1,1 @@
+-- @supplied: {"format": 2, "name": "sample_codes", "file": "sample_codes.csv", "table": "#SampleCodes", "key": ["code"], "max_rows": 10000, "columns": [{"name": "code", "sql_type": "VARCHAR(20)", "dtype": "string", "sensitivity": "public", "nullable": false}], "kind": "reference"}

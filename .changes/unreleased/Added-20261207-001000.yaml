@@ -1,3 +1,3 @@
 kind: Added
-body: 'data-request: sqlreview.sh lint --notes lints the builder''s recorded assumption and limitation text before a commit (#569)'
+body: 'data-request: sqlreview.sh lint --notes lints recorded assumption and limitation text before a commit (#569)'
 time: 2026-12-07T00:10:00.000000+00:00

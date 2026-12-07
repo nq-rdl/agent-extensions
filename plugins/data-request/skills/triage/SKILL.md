@@ -94,6 +94,7 @@ Recheck affected evidence/artifacts, not every stage. See [references/ledger.rst
 
 A request with a researcher-supplied cohort is routed by shape only (supplier, columns, approximate size): never read `data/00_raw/` or copy a cohort value into a ledger entry,
 comment or chat. See `${CLAUDE_PLUGIN_ROOT}/skills/guardrails/references/supplied-cohorts.rst`.
+At UAT, ask for the verdict lines of `pixi run uat-supplied` from the child's runbook, never a count that the gate does not print.
 
 ## Co-development
 

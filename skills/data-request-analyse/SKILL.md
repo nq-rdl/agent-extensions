@@ -60,6 +60,9 @@ finer outputs. Bare Patient is not an agreed grain or a reason to change release
 `data/00_raw/`, and never put a cohort value in the review, scope, an assumption, a limitation, an issue or chat;
 a run may only report the rounded counts allowed by guardrails. A literal `VALUES`, `IN` or `=` list of identifiers
 in the SQL is a defect: send it back to be a supplied cohort. Follow `${CLAUDE_PLUGIN_ROOT}/skills/guardrails/references/supplied-cohorts.rst`.
+Run `bash "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/sqlreview.sh" supplied <sql path>` and record what it reports
+in the review: each declaration's kind, the `-- @supplied-load:` batch, the join, the `.dvc` pointer and the
+template. Send each finding back to the engineer by its rule and line. The check never shows a value.
 
 ## Before presenting prose (fresh or update)
 

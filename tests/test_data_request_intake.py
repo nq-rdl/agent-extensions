@@ -103,7 +103,7 @@ class IntakeContracts(unittest.TestCase):
                 self.assertNotIn("copier copy --trust", render)  # the command lives in one reference only
                 cohort = body.split("## A cohort supplied by the requester", 1)[1].split("## Write and validate", 1)[0]
                 for token in ("by shape only", "Never ask for, open, read, copy or print the file",
-                              "data/00_raw/", "dvc add", "dvc push", "only the `.dvc` pointer"):
+                              "data/00_raw/", "pixi run save", "pixi run uat-supplied", "only the `.dvc` pointer"):
                     self.assertIn(token, cohort)
 
     def test_one_render_reference_passes_the_answers_that_matter(self):
