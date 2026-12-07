@@ -240,6 +240,89 @@ class GenericForms(Base):
         self.assertEqual(r.stdout, "")
 
 
+class ReviewFindings(Base):
+    """Findings from the review of the first implementation (#527)."""
+
+    def classes_of(self, p, text, rc):
+        return {h["class"] for h in self.check(p, p.draft(text), rc=rc)[0]["hits"]}
+
+    def test_the_owning_library_exemption_ends_at_the_repo_name(self):
+        p = self.project(answers=False, remote=False, review=False)
+        for text in ("https://github.com/nq-rdl/query-builder-requests/issues/4",
+                     "github.com/nq-rdl/agent-extensions-fork", "github.com/nq-rdl/query-builder_x",
+                     "github.com/nq-rdl/query-builder.extra"):
+            with self.subTest(text):
+                self.assertEqual(self.classes_of(p, f"See {text} now\n", 10), {"non-library-link"})
+        for text in ("https://github.com/nq-rdl/query-builder/issues/1", "https://github.com/nq-rdl/query-builder.git",
+                     "github.com/nq-rdl/query-builder#readme", "(github.com/nq-rdl/query-builder)",
+                     "github.com/nq-rdl/query-builder?tab=x", "github.com/nq-rdl/query-builder."):
+            with self.subTest(text):
+                self.assertEqual(self.classes_of(p, f"See {text}\n", 0), set())
+
+    def test_a_fork_remote_does_not_register_the_library_name(self):
+        p = self.project(answers=False, remote=False, review=False)
+        git(p.root, "remote", "add", "origin", "https://github.com/example-org/query-builder.git")
+        self.assertEqual(self.check(p, p.draft("query-builder emits cohorts.\n"))[0]["hits"], [])
+        out, _ = self.check(p, p.draft("See example-org/query-builder for it.\n"), rc=10)
+        self.assertIn("git_remote", {h.get("source") for h in out["hits"]})
+
+    def test_role_words_are_not_confirmers(self):
+        for role in ("engineer", "Data Analyst", "data-engineer", "reviewer", "operator", "DE", "da", "requester",
+                     "house-default", "1234"):
+            with self.subTest(role):
+                p = self.project(answers=False, remote=False, review=False)
+                d = p.root / ".sqlreview" / "reviews" / "x"
+                d.mkdir(parents=True)
+                (d / "review.json").write_text(json.dumps({"assumptions": [{"id": "A-1", "confirmed_by": role}]}))
+                self.assertEqual(self.check(p, p.draft(f"the {role} must confirm\n"))[0]["hits"], [])
+        p = self.project(answers=False, remote=False)
+        self.check(p, p.draft(f"agreed with {CONFIRMER}\n"), rc=10)
+
+    def test_a_bom_does_not_hide_the_first_answers_key(self):
+        p = self.project(answers_text="request_id: THHSRDLENQ-90210\n", remote=False, review=False)
+        (p.root / ".copier-answers.yml").write_bytes(b"\xef\xbb\xbfrequest_id: THHSRDLENQ-90210\n")
+        out, _ = self.check(p, p.draft("Seen in the 90210 extract.\n"), rc=10)
+        self.assertIn("request_number", {h.get("source") for h in out["hits"]})
+
+    def test_answer_values_match_whole_words(self):
+        p = self.project(answers_text="project_slug: cohort\n", remote=False, review=False)
+        self.assertEqual(self.check(p, p.draft("Two cohorts were drafted.\n"))[0]["hits"], [])
+        out, _ = self.check(p, p.draft("the cohort repo\n"), rc=10)
+        self.assertEqual([h.get("source") for h in out["hits"]], ["project_slug"])
+
+    def test_confirmed_by_needs_a_handle_like_token(self):
+        p = self.project(answers=False, remote=False, review=False)
+        self.assertEqual(self.classes_of(p, "It was confirmed by running the reproduction.\n", 0), set())
+        for text in ("Confirmed by jane.smith", "confirmed by @jsmith", "confirmed by j_smith",
+                     "confirmed by jsmith2", "confirmed by jane@example.org"):
+            with self.subTest(text):
+                self.assertEqual(self.classes_of(p, text + " today\n", 10), {"confirmer"})
+
+    def test_a_symlinked_draft_into_data_is_refused(self):
+        p = self.project()
+        (p.root / "data").mkdir()
+        (p.root / "data" / "x.md").write_text("x\n")
+        (p.root / "mid.md").symlink_to("data/x.md")
+        (p.root / "draft.md").symlink_to("mid.md")
+        for name in ("draft.md", "mid.md"):
+            with self.subTest(name):
+                r = p.run(name)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertEqual(r.stdout, "")
+
+    def test_a_symlink_from_outside_the_project_into_data_is_refused(self):
+        p = self.project()
+        (p.root / "data").mkdir()
+        (p.root / "data" / "x.md").write_text("x\n")
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        link = Path(other.name) / "rel.md"
+        link.symlink_to(os.path.relpath(p.root / "data" / "x.md", other.name))
+        r = p.run(str(link))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(r.stdout, "")
+
+
 TREES = (("skills", "data-request-"), ("plugins/data-request/skills", ""),
          ("dist/codex/plugins/data-request/skills", ""))
 GUIDANCE = {

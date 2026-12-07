@@ -131,10 +131,15 @@
 #                                              Generic forms, matched ignoring case: enquiry-or-approval-number,
 #                                              non-library-link (GitHub with or without a scheme, or git@ form, outside the
 #                                              owning libraries, or the service desk), request-file-reference, ledger-id
-#                                              and confirmer. Inside a git project it also reads the private references:
+#                                              and confirmer. A library link must end its repo name at a slash, hash,
+#                                              question mark, .git, space or bracket. Confirmer needs a handle: @name, an
+#                                              email, or a token with a dot, underscore, hyphen or digit. Inside a git project it also reads the private references:
 #                                              request answers (.copier-answers.yml, answers.yaml, read with CRLF, comments
-#                                              and quotes removed; a 3-digit number counts), the git remotes (not an
-#                                              owning library) and each confirmed_by in .sqlreview/. A hit names the line, the
+#                                              and quotes removed, a leading BOM skipped, whole words only; a 3-digit
+#                                              number counts), the git remotes (not an owning library, and a fork
+#                                              does not register a library name) and each confirmed_by in .sqlreview/
+#                                              except role words such as engineer or analyst. A draft that is a link
+#                                              into data/ is refused. A hit names the line, the
 #                                              class and the source name, never the value. JSON {sources, hits, status}.
 #                                              Needs no .sqlreview/. Exit 10 with hits and "public-check hit:" lines on
 #                                              stderr. A clean result is not permission: read the draft cold as well.
@@ -861,10 +866,10 @@ SR_PUBLIC_JQ='
 def esc: gsub("(?<c>[.*+?^${}()|\\[\\]\\\\])"; "\\\(.c)");
 def generic: [
   {class: "enquiry-or-approval-number", re: "\\bTHHS[A-Z]+-[0-9]+\\b|\\bENQ[0-9]{3,}\\b|\\b[0-9]{4,}_request\\b", f: "i"},
-  {class: "non-library-link", re: "(https?://|git@|(?<![A-Za-z0-9.@-]))github\\.com[/:](?!nq-rdl/(query-builder|agent-extensions|data-analysis-scaffold)\\b)[^[:space:]]+|https?://[^[:space:]]*service-desk[^[:space:]]*", f: "i"},
+  {class: "non-library-link", re: "(https?://|git@|(?<![A-Za-z0-9.@-]))github\\.com[/:](?!nq-rdl/(query-builder|agent-extensions|data-analysis-scaffold)(?![A-Za-z0-9_-]|\\.(?!git(?![A-Za-z0-9_-]))[A-Za-z0-9_]))[^[:space:]]+|https?://[^[:space:]]*service-desk[^[:space:]]*", f: "i"},
   {class: "request-file-reference", re: "\\bsql/v[0-9]+([.-][0-9]+)*/|_request\\.sql\\b|\\.sqlreview/|\\banswers\\.yaml\\b|\\bcohort/request\\.json\\b|\\bdata/0[0-9]_|\\bconf/base/", f: "i"},
   {class: "ledger-id", re: "\\bLIFT-[0-9]+\\b", f: "i"},
-  {class: "confirmer", re: "\\bconfirmed by [a-z][A-Za-z0-9_.-]+", f: "i"}];
+  {class: "confirmer", re: "\\bconfirmed by (@[A-Za-z0-9_.-]+|[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+|[A-Za-z]+[._0-9-][A-Za-z0-9_.-]*)", f: "i"}];
 def refpat: if .mode == "digits" then "(?<![0-9])" + (.value | esc) + "(?![0-9])"
             elif .mode == "word" then "(?<![A-Za-z0-9_.-])" + (.value | esc) + "(?![A-Za-z0-9_-])"
             else (.value | esc) end;
@@ -902,12 +907,20 @@ _sr_answer_value() { # RAW
 cmd_public_check() {
   [ $# -eq 1 ] || usage
   sr_need_jq
-  local draft="$1" text top f k v line url path owner repo n refs d tf
+  local draft="$1" text top f k v line url path owner repo n refs d tf first hop dir tgt
   if [ "$draft" = --stdin ]; then text="$(cat; printf x)"; text="${text%x}"
   else
     case "$draft" in ""|-*) usage ;; esac
     [ -f "$draft" ] && [ -r "$draft" ] || sr_die 2 "no such readable draft: $draft"
-    d="$(cd "$(dirname "$draft")" && pwd -P)/$(basename "$draft")"
+    d="$draft"; hop=0
+    while [ -L "$d" ] && [ "$hop" -lt 40 ]; do
+      tgt="$(readlink "$d")" || break
+      case "$tgt" in /*) d="$tgt" ;; *) d="$(dirname "$d")/$tgt" ;; esac
+      hop=$((hop + 1))
+    done
+    [ "$hop" -lt 40 ] || sr_die 2 "too many symbolic links: $draft"
+    dir="$(cd "$(dirname "$d")" 2>/dev/null && pwd -P)" || sr_die 2 "no such readable draft: $draft"
+    d="$dir/$(basename "$d")"
     top="$(git rev-parse --show-toplevel 2>/dev/null)" || top=""
     case "$draft" in data/*|./data/*) sr_die 2 "refused: a draft under data/ ($draft)" ;; esac
     if [ -n "$top" ]; then
@@ -920,7 +933,9 @@ cmd_public_check() {
     [ -n "$top" ] || exit 0
     for f in "$top/.copier-answers.yml" "$top/answers.yaml"; do
       [ -f "$f" ] && [ ! -L "$f" ] || continue
+      first=1
       while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$first" = 1 ]; then first=0; line="${line#$'\xef\xbb\xbf'}"; fi
         k="${line%%:*}"
         case "$k" in
           request_id|approval_number|project_slug|short_title|project_title|requestor_name|requestor_email|\
@@ -929,7 +944,7 @@ cmd_public_check() {
         esac
         v="$(_sr_answer_value "${line#*:}")"
         [ -n "$v" ] || continue
-        _sr_public_ref "$k" text "$v"
+        _sr_public_ref "$k" word "$v"
         case "$k" in request_id|approval_number)
           n="$(printf '%s' "$v" | sed -n 's/^.*[^0-9]\([0-9][0-9][0-9]*\)$/\1/p')"
           [ -z "$n" ] || [ "$k" != request_id ] || _sr_public_ref request_number digits "$n"
@@ -945,12 +960,20 @@ cmd_public_check() {
       case "$(printf '%s/%s' "$owner" "$repo" | tr '[:upper:]' '[:lower:]')" in
         nq-rdl/query-builder|nq-rdl/agent-extensions|nq-rdl/data-analysis-scaffold) continue ;; esac
       _sr_public_ref git_remote text "$owner/$repo"
-      _sr_public_ref git_remote_name word "$repo"
+      case "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" in
+        query-builder|agent-extensions|data-analysis-scaffold) ;;
+        *) _sr_public_ref git_remote_name word "$repo" ;;
+      esac
     done
     if [ -d "$top/.sqlreview" ]; then
       find "$top/.sqlreview" -name '*.json' -type f 2>/dev/null | while IFS= read -r f; do
         jq -r '.. | objects | .confirmed_by? | strings' "$f" 2>/dev/null
-      done | sort -u | while IFS= read -r v; do _sr_public_ref confirmer word "$v"; done
+      done | sort -u | while IFS= read -r v; do
+        case "$v" in *[A-Za-z]*) ;; *) continue ;; esac
+        case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in
+          engineer|analyst|"data engineer"|"data analyst"|data-engineer|data-analyst|reviewer|operator|de|da|requester|house-default) continue ;; esac
+        _sr_public_ref confirmer word "$v"
+      done
     fi
   )" || refs=""
   [ -n "$top" ] || printf 'public-check: no project here, so only the generic forms were checked\n' >&2
