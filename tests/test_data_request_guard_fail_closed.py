@@ -774,6 +774,110 @@ class CombiningMarks(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class NfcChanges(unittest.TestCase):
+    """The client NFC-normalizes a path, and NFC changes more than a combining mark: Hangul jamo, singletons such as
+    the Angstrom sign and CJK compatibility ideographs. The guard denies any path that NFC would change (#626)."""
+
+    def setUp(self):
+        self.t = Tree(self)
+
+    def raw_dir(self, name):
+        d = self.t.top / name
+        (d / "data" / "00_raw").mkdir(parents=True)
+        (d / "data" / "00_raw" / "ids.csv").write_text("study_id\nZZTEST-009\n")
+        return d
+
+    def assert_nfc_deny(self, tool, path, env=None):
+        decision, reason, _ = run_guard(self.t.event(tool, path), env)
+        self.assertEqual(decision, "deny", (tool, path))
+        self.assertIn("composed (NFC) form", reason)
+
+    def test_a_decomposed_hangul_root_is_denied(self):
+        composed = self.raw_dir("\uac00")
+        decomposed = self.t.top / "\u1100\u1161"
+        self.assertFalse(decomposed.exists())
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_nfc_deny(tool, str(decomposed))
+        self.assert_nfc_deny("Read", str(decomposed / "data" / "00_raw" / "ids.csv"))
+        self.assertTrue(composed.exists())
+
+    def test_a_singleton_that_nfc_changes_is_denied(self):
+        self.raw_dir("\u00c5")
+        for char in ("\u212b", "\u2126", "\u212a", "\uf900", "\ufa0d"):
+            decomposed = self.t.top / char
+            for tool in ("Grep", "Glob"):
+                with self.subTest(code=hex(ord(char)), tool=tool):
+                    self.assert_nfc_deny(tool, str(decomposed))
+            with self.subTest(code=hex(ord(char)), tool="Read"):
+                self.assert_nfc_deny("Read", str(decomposed / "data" / "00_raw" / "ids.csv"))
+
+    def test_a_composed_non_ascii_root_still_passes(self):
+        clean = self.t.top / "\u00c5\uac00-clean" / "src"
+        clean.mkdir(parents=True)
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool, str(clean)))[:2], ("allow", ""))
+
+    def no_python_path(self):
+        """A PATH directory that links every tool on the real PATH except python."""
+        bin_dir = self.t.top / "nopy"
+        bin_dir.mkdir()
+        for d in os.environ["PATH"].split(os.pathsep):
+            if not os.path.isdir(d):
+                continue
+            for name in os.listdir(d):
+                if name.startswith("python") or (bin_dir / name).exists():
+                    continue
+                try:
+                    (bin_dir / name).symlink_to(os.path.join(d, name))
+                except OSError:
+                    pass
+        return {"PATH": str(bin_dir)}
+
+    def test_without_python3_any_non_ascii_path_is_denied(self):
+        env = self.no_python_path()
+        self.assertIsNone(shutil.which("python3", path=env["PATH"]))
+        clean = self.t.top / "Caf\u00e9" / "src"
+        clean.mkdir(parents=True)
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assert_nfc_deny(tool, str(clean), env)
+        self.assert_nfc_deny("Read", str(clean / "a.py"), env)
+
+    def test_without_python3_an_ascii_path_still_passes(self):
+        env = self.no_python_path()
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                self.assertEqual(run_guard(self.t.event(tool, "src"), env)[:2], ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class EscapedDots(unittest.TestCase):
+    """A backslash can build .. in a glob (.\\. is .. to bash). The client glob engine is unknown, so the guard reads a
+    filter with its backslashes removed as well (#626)."""
+
+    def setUp(self):
+        self.t = Tree(self)
+        self.sub = self.t.root / "data" / "sub"
+        self.sub.mkdir()
+
+    def run_filter(self, tool, pattern):
+        return run_guard(self.t.event(tool, str(self.sub), pattern))[:2]
+
+    def test_an_escaped_dot_cannot_build_a_parent_segment(self):
+        for pattern in (".\\./00_raw/*", ".{\\.,x}/00_raw/*", ".[\\.]/00_raw/*"):
+            for tool in ("Glob", "Grep"):
+                with self.subTest(tool=tool, pattern=pattern):
+                    self.assertEqual(self.run_filter(tool, pattern)[0], "deny")
+
+    def test_a_harmless_escape_still_passes(self):
+        for tool in ("Glob", "Grep"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.run_filter(tool, "*\\.py"), ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class DepthBackstop(unittest.TestCase):
     """Item 7: the walk stops at depth 6. For a wildcard-only filter, which could reach any depth, the depth-7
     backstop denies when anything lies below the walk, so no deeper path is allowed without a read."""
