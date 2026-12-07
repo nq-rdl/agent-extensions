@@ -28,7 +28,9 @@
 # The checker is resolved via CLAUDE_PLUGIN_ROOT, then relative to this hook's own plugin copy,
 # then the canonical skills/ tree; when none is found the guard DENIES — a missing guardrail must
 # not silently pass. JSON in/out via jq, falling back to python3 for the event; neither present → deny. Empty or
-# malformed stdin, or a parser that fails on it → deny (#626).
+# malformed stdin, or a parser that fails on it → deny (#626). A field read that fails, a tool_name that is missing or is not a
+# string, and a Read, Write or Edit whose file_path is missing, empty or not a string → deny. Only a tool other than the file
+# tools passes without a path (#626).
 set -u
 # Fail closed (#626). Claude Code stops this hook after 10 seconds. Without "onFailure": "block" on the hook entry
 # (Claude Code v2.1.295 or later), a timeout or an exit status other than 0 or 2 lets the tool call run. Three layers
@@ -115,18 +117,26 @@ command -v jq >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || {
 input="$(cat 2>/dev/null)" || input=""
 event_denied="The data-request guard could not read this tool call as a JSON object (or its JSON parser failed), so it cannot check the path and denies the call. Check that jq (1.6 or later) works, then try again."
 
-field() { # <.dotted.path> → string value from $input, or empty
+# <.dotted.path>: the string value from $input. A value that is absent or null gives an empty string and status 0. A parser
+# failure, a step through a value that is not an object, or a value that is not a string gives a non-zero status, so a
+# caller can deny. Without that status, a failed read looked like an absent field and ended in an early allow (#626).
+field() {
   if command -v jq >/dev/null 2>&1; then
-    printf '%s' "$input" | jq -r "$1 // empty" 2>/dev/null
+    printf '%s' "$input" | jq -r "$1 | if . == null then empty elif type == \"string\" then . else error(\"not a string\") end" 2>/dev/null
   else
     printf '%s' "$input" | python3 -c 'import json,sys
 try: d = json.load(sys.stdin)
-except Exception: sys.exit(0)
+except Exception: sys.exit(1)
 for k in sys.argv[1].strip(".").split("."):
-    d = d.get(k) if isinstance(d, dict) else None
-sys.stdout.write(d if isinstance(d, str) else "")' "$1" 2>/dev/null
+    if d is None: break
+    if not isinstance(d, dict): sys.exit(1)
+    d = d.get(k)
+if d is None: sys.exit(0)
+if not isinstance(d, str): sys.exit(1)
+sys.stdout.write(d)' "$1" 2>/dev/null
   fi
 }
+field_denied="The data-request guard could not read a field of this tool call (its parser failed, or the field is missing or is not a string where one is needed), so it cannot check the path and denies the call. Check that jq (1.6 or later) works, then try again."
 decide() { # <allow|deny|ask> <reason>
   # A decision that jq and python3 both fail to print would end in silence, which allows the call. Print a fixed deny
   # then (#626).
@@ -146,7 +156,8 @@ else
 sys.exit(0 if isinstance(json.load(sys.stdin), dict) else 1)' >/dev/null 2>&1 || decide deny "$event_denied"
 fi
 
-tool="$(field .tool_name)"
+tool="$(field .tool_name)" || decide deny "$field_denied"
+[ -n "$tool" ] || decide deny "$field_denied"
 # A shell command substitution trims trailing newlines and a later step can split on blanks, so a control
 # character in a path-like field could change what the checks below see. Test the raw JSON values first,
 # for every field that names a path or a glob (a Grep pattern is a regex and may hold a tab or newline), and fail closed.
@@ -165,8 +176,10 @@ sys.exit(0 if any(isinstance(x, str) and re.search("[\\x00-\\x1f\\x7f]", x) for 
   [ "$ctl" = 0 ] || decide deny "A path, search root or search filter in this call contains a control character (a newline, tab or similar), so the guard cannot check it safely. Use a path without control characters."
 esac
 case "$tool" in
-  Write|Edit|Read) path="$(field .tool_input.file_path)" ;;
-  Grep|Glob) path="$(field .tool_input.path)" ;;  # the search root; no path means the cwd
+  Write|Edit|Read)
+    path="$(field .tool_input.file_path)" || decide deny "$field_denied"
+    [ -n "$path" ] || decide deny "$field_denied" ;;  # a file tool with no file path has nothing the guard can check
+  Grep|Glob) path="$(field .tool_input.path)" || decide deny "$field_denied" ;;  # the search root; no path means the cwd
   *) exit 0 ;;
 esac
 raw_denied="Reading or searching data/00_raw/ is denied: a researcher-supplied cohort file holds identifiers, and the runner loads it into a temp table at run time. Never read or search it, copy a value from it, or print one. For its shape read conf/base/supplied/<name>.template.csv (header only); for a load problem use the reason codes, row numbers and column names the runner reports (no value appears in them). Only a genuine small DVC pointer (*.dvc) or .gitignore file can be Read."
@@ -285,7 +298,11 @@ BEGIN {
   }
   print (soft ? "SOFT" : "OK")
 }'
-case "$tool" in Grep) filter="$(field .tool_input.glob)" ;; Glob) filter="$(field .tool_input.pattern)" ;; *) filter="" ;; esac
+case "$tool" in
+  Grep) filter="$(field .tool_input.glob)" || decide deny "$field_denied" ;;
+  Glob) filter="$(field .tool_input.pattern)" || decide deny "$field_denied" ;;
+  *) filter="" ;;
+esac
 soft_glob=false
 if [ -n "$filter" ]; then
   lower "$filter"; filter_lc="$LOWER"
@@ -300,8 +317,9 @@ if [ -n "$filter" ]; then
   esac
 fi
 case "$tool" in Grep|Glob) [ -n "$path" ] || path="." ;; esac  # no path means the cwd
-[ -n "$path" ] || exit 0
-cwd="$(field .cwd)"; [ -n "$cwd" ] || cwd="$(pwd -P)"
+[ -n "$path" ] || decide deny "$field_denied"
+cwd="$(field .cwd)" || decide deny "$field_denied"
+[ -n "$cwd" ] || cwd="$(pwd -P)"
 case "$path" in /*) abs="$path" ;; *) abs="$cwd/$path" ;; esac
 # Physical directory with every character kept: command substitution trims trailing newlines, so a sentinel
 # protects the name. A newline anywhere in a resolved name is refused, because the line-based cleanup below

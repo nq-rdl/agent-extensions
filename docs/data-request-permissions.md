@@ -80,6 +80,12 @@ hook output, so the hook can print one decision only.
   prints a deny.
 - **Unreadable events.** An event that is empty or is not a JSON object gives a
   deny. A decision that `jq` and `python3` cannot print gives a fixed deny.
+- **Failed field reads.** The guard denies when the read of `tool_name`,
+  `file_path`, `path`, `glob` or `pattern` fails. It also denies when
+  `tool_name` is missing or is not a string. It denies a Read, Write or Edit
+  whose `file_path` is missing, empty or not a string. A Grep or Glob with no
+  `path` still means the working directory. A `path` that is present and is not
+  a string gives a deny.
 
 ### The Grep and Glob walk
 
@@ -114,7 +120,6 @@ These early exits allow the call. Each one is safe:
 
 - A tool other than Read, Grep, Glob, Write or Edit. The guard does not govern
   it.
-- A Read, Write or Edit with no file path. The tool has nothing to open.
 - A Write or Edit outside `.sqlreview/`. The guard governs only that store.
 - A Write or Edit inside `.sqlreview/` that passed its record checks.
 - A Read of a genuine small DVC pointer (`*.dvc`) or `.gitignore` file in

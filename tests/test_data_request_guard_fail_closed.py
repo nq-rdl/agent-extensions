@@ -283,6 +283,70 @@ class InternalErrors(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
+class FieldReads(unittest.TestCase):
+    """A field that cannot be read, or that has the wrong type, denies the call. It never turns into an empty value,
+    because an empty tool or an empty path used to fall into an early allow."""
+
+    def setUp(self):
+        self.t = Tree(self)
+        real = shutil.which("jq")
+        # Runs the real jq, but exits 5 for the one field expression named in JQ_FAIL.
+        self.t.script("jq", f'for a in "$@"; do case "$a" in "$JQ_FAIL "*) exit 5 ;; esac; done\nexec "{real}" "$@"\n')
+
+    def assert_field_deny(self, verdict):
+        decision, reason, _ = verdict
+        self.assertEqual(decision, "deny")
+        self.assertIn("could not read", reason)
+
+    def test_a_failed_read_of_each_field_is_denied(self):
+        cases = (
+            (".tool_name", self.t.event("Read", self.t.root / "src" / "pkg" / "a.py")),
+            (".tool_input.file_path", self.t.event("Read", self.t.root / "src" / "pkg" / "a.py")),
+            (".tool_input.file_path", self.t.event("Write", self.t.root / "notes.txt")),
+            (".tool_input.path", self.t.event("Grep", "src")),
+            (".tool_input.path", self.t.event("Glob", "src")),
+            (".tool_input.glob", self.t.event("Grep", "src", "*.py")),
+            (".tool_input.pattern", self.t.event("Glob", "src", "*.py")),
+        )
+        for field, event in cases:
+            with self.subTest(field=field, tool=event["tool_name"]):
+                self.assert_field_deny(run_guard(event, self.t.env(JQ_FAIL=field)))
+
+    def test_a_tool_input_that_is_not_an_object_is_denied(self):
+        self.assert_field_deny(run_guard({"tool_name": "Read", "tool_input": "x"}, self.t.env()))
+
+    def test_a_file_path_that_is_missing_empty_or_not_a_string_is_denied(self):
+        for tool in ("Read", "Write", "Edit"):
+            for tool_input in ({}, {"file_path": ""}, {"file_path": 5}, {"file_path": None}, {"file_path": ["a"]}):
+                with self.subTest(tool=tool, tool_input=tool_input):
+                    event = {"tool_name": tool, "cwd": str(self.t.root), "tool_input": tool_input}
+                    self.assert_field_deny(run_guard(event, self.t.env()))
+
+    def test_a_path_that_is_not_a_string_is_denied_for_grep_and_glob(self):
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                event = {"tool_name": tool, "cwd": str(self.t.root), "tool_input": {"path": 5, "pattern": "x"}}
+                self.assert_field_deny(run_guard(event, self.t.env()))
+
+    def test_a_tool_name_that_is_missing_or_not_a_string_is_denied(self):
+        raw = str(self.t.root / "data" / "00_raw" / "sample_cohort.csv")
+        for event in ({"tool_input": {"file_path": raw}}, {"tool_name": 5, "tool_input": {"file_path": raw}},
+                      {"tool_name": "", "tool_input": {"file_path": raw}}):
+            with self.subTest(event=event):
+                self.assert_field_deny(run_guard(event, self.t.env()))
+
+    def test_grep_and_glob_with_no_path_still_mean_the_cwd(self):
+        for tool in ("Grep", "Glob"):
+            with self.subTest(tool=tool):
+                event = {"tool_name": tool, "cwd": str(self.t.root / "src"), "tool_input": {"pattern": "x"}}
+                self.assertEqual(run_guard(event, self.t.env())[:2], ("allow", ""))
+
+    def test_another_tool_is_not_affected(self):
+        event = {"tool_name": "Bash", "tool_input": "x"}
+        self.assertEqual(run_guard(event, self.t.env())[:2], ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
 class LinkResolution(unittest.TestCase):
     """Item 5: the budget is checked at each link, and a chain is resolved fully, into the directories it reaches."""
 
