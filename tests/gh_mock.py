@@ -6,6 +6,7 @@ a test can prove that the product never calls it. Each response is keyed by the 
 
 - a dict: the JSON answer (HTTP 200);
 - 404: `gh` exits 1 with "HTTP 404" on stderr, `curl` writes the code 404;
+- "refused": `gh` exits 1 with "HTTP 401" on stderr (a bad token);
 - "offline": `gh` exits 1 with a connection error, `curl` fails.
 
 Every call is appended to the log file as one JSON line with its argv and standard input, so a test can
@@ -35,6 +36,8 @@ if name == "gh":
         sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
     if ans == "offline":
         sys.stderr.write("error connecting to api.github.com\n"); sys.exit(1)
+    if ans == "refused":
+        sys.stderr.write("gh: Bad credentials (HTTP 401)\n"); sys.exit(1)
     print(json.dumps(ans)); sys.exit(0)
 # curl: -o FILE -w '%{http_code}' ... URL
 args = sys.argv[1:]

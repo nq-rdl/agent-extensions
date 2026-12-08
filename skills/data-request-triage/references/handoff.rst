@@ -186,7 +186,7 @@ prepares and publishes the release. Never direct the engineer to release.
    names the check, ``by``, the date and the source comment.
    An ``unverified`` row means that the comment could not be read: without an authenticated ``gh``,
    offline or after an API error. A ``refuted`` row means that the comment fails a rule. Its last field names
-   the rule. Neither row passes the gate. Run the command again with GitHub access, or ask the
+   the rule. Neither row passes the gate. Run the command again with an authenticated gh, or ask the
    human to correct the comment. Never treat an unverified waiver as verified.
    A ``lapsed`` row is a waiver for another head, and it does not pass the gate.
    The command exits 0 when it has read the ledger, whatever the rows say. Only a ``waived`` row passes the gate.

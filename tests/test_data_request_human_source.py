@@ -189,6 +189,7 @@ class WaiverSource(unittest.TestCase):
     def test_offline_or_unauthenticated_is_unverified_never_waived(self):
         for name, responses, reason in (
                 ("offline", {ISSUE_PATH: "offline"}, "the GitHub API request failed"),
+                ("refused", {ISSUE_PATH: "refused"}, "gh credentials were refused"),
                 ("unauthenticated", {"__gh": "unauthenticated"}, "gh is not authenticated")):
             with self.subTest(case=name):
                 rows, _ = self.rows(responses)
@@ -289,7 +290,7 @@ class AcceptanceSource(envmod.AcceptanceBase):
         doc = json.loads(r.stdout)
         self.assertEqual((doc["status"], doc["hold"]), ("unverified", True))
         self.assertEqual(doc["acceptance_source"]["state"], "unverified")
-        self.assertIn("run environment again with an authenticated gh", r.stderr)
+        self.assertIn("run environment again with gh installed and authenticated", r.stderr)
 
     def test_without_gh_a_token_and_curl_do_not_verify_an_acceptance(self):
         # gh only: a token and curl on PATH are not a way round a missing gh.

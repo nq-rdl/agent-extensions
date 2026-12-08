@@ -1663,8 +1663,8 @@ $cands
 EOA
       lapsed="$(printf '%s' "$ledger" | jq -r --arg run "$run" --arg fp "$fp" --arg ticket "$ticket" "$pool"'
         [pool[] | (.environment_acceptances // [])[] | select(.run_commit == $run and .environment_sha256 != $fp)] | length')" || lapsed=0
-      # The human rule (#570): the acceptance counts only when its source comment is verified. Offline, without
-      # credentials or on an API error it is unverified, and the hold stays. Every candidate is tried in order, and
+      # The human rule (#570): the acceptance counts only when its source comment is verified. Without
+      # an authenticated gh, offline or on an API error it is unverified, and the hold stays. Every candidate is tried in order, and
       # the first one that verifies wins. Without one, an unverified candidate outranks a refuted one, else the first reports. An environment with no
       # change never reads the network, because no acceptance can matter.
       if [ -n "$valid" ] && [ "$(printf '%s' "$r" | jq -cS .)" != "$(printf '%s' "$h" | jq -cS .)" ]; then
@@ -1736,7 +1736,7 @@ EOV
       printf 'environment hold: %s changed after the operator run, and the acceptance by %s is %s: %s\n' "$kinds" \
         "$(printf '%s' "$doc" | jq -r '.acceptance.by')" "$srcstate" "$srcreason" >&2
       if [ "$srcstate" = unverified ]; then
-        printf 'next: run environment again with an authenticated gh (gh auth login, or GH_TOKEN for gh), so the source comment can be read\n' >&2
+        printf 'next: run environment again with gh installed and authenticated (gh auth login, or GH_TOKEN for gh), so the source comment can be read\n' >&2
       else
         printf 'next: the source must be a comment on the deliverable PR by the login in by that names run %s and accepts it\n' \
           "$(printf '%s' "$run" | cut -c1-12)" >&2
