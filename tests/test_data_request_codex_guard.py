@@ -281,5 +281,58 @@ class LargeAdd(unittest.TestCase):
         self.assertIn("Authoritative SQL review files", reason)
 
 
+@unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
+class ApplyPatchNeverAsks(unittest.TestCase):
+    """Codex continues a call on `ask`, so an apply_patch must never end in one."""
+
+    def test_an_edit_of_the_config_through_a_directory_symlink_is_denied_not_asked(self):
+        t = Tree(self)
+        (t.root / ".sqlreview" / "config.json").write_text('{"schemaVersion": 2}')
+        (t.root / "src" / "sr").symlink_to("../.sqlreview")
+        text = "*** Begin Patch\n*** Update File: src/sr/config.json\n@@\n-a\n+b\n*** End Patch"
+        decision, _, _, rc = run_adapter(t.raw_patch(text))
+        self.assertEqual((decision, rc), ("deny", 0))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
+class LiftAttribution(unittest.TestCase):
+    """Added lines go to the file Codex adds them to: header trimming differs by hunk state (Codex 0.173.0)."""
+
+    EXEC = '    cur.execute(f"SELECT * FROM t WHERE a = {x}")'
+
+    def setUp(self):
+        self.t = Tree(self)
+        (self.t.root / ".sqlreview" / "config.json").write_text(
+            '{"schemaVersion": 2, "guard": {"require_lift_for_string_sql": true}}')
+
+    def decide(self, body):
+        return run_adapter(self.t.raw_patch("*** Begin Patch\n" + body + "\n*** End Patch"))[0]
+
+    def test_the_baseline_is_denied_by_the_lift_rule(self):
+        self.assertEqual(self.decide(f"*** Update File: src/x.py\n@@\n+{self.EXEC}"), "deny")
+
+    def test_an_indented_header_inside_an_update_hunk_is_a_context_line(self):
+        for indent in (" ", "\t", "\u3000", "\u00a0"):
+            with self.subTest(indent=indent):
+                body = f"*** Update File: src/x.py\n@@\n{indent}*** Update File: notes.txt\n+{self.EXEC}"
+                self.assertEqual(self.decide(body), "deny")
+
+    def test_an_indented_move_to_inside_an_update_hunk_is_a_context_line(self):
+        body = f"*** Update File: src/x.py\n@@\n *** Move to: notes.txt\n+{self.EXEC}"
+        self.assertEqual(self.decide(body), "deny")
+
+    def test_an_indented_add_header_in_the_start_state_still_takes_the_added_lines(self):
+        for indent in (" ", "\u3000"):
+            with self.subTest(indent=indent):
+                self.assertEqual(self.decide(f"{indent}*** Add File: src/x.py\n+{self.EXEC}"), "deny")
+
+    def test_a_trailing_white_space_header_in_an_update_hunk_still_switches_file(self):
+        body = f"*** Update File: notes.txt\n@@\n*** Update File: src/x.py \n+{self.EXEC}"
+        self.assertEqual(self.decide(body), "deny")
+
+    def test_an_added_file_with_a_backslash_in_its_path_is_checked(self):
+        self.assertEqual(self.decide(f"*** Add File: src/a\\b.py\n+{self.EXEC}"), "deny")
+
+
 if __name__ == "__main__":
     unittest.main()

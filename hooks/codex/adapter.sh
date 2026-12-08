@@ -80,13 +80,22 @@ deny() {
 # because a content line must reach the guard as written. The sed runs in the C locale on explicit bytes, since bash
 # 3.2 and awk may not be in UTF-8. The set is Unicode White_Space: U+0009-000D, 0020, 0085, 00A0, 1680, 2000-200A,
 # 2028, 2029, 202F, 205F and 3000.
+ws=$'[\t\v\f\r ]|\xc2\x85|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80'
 trim_headers() {
-  local ws
-  ws=$'[\t\v\f\r ]|\xc2\x85|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80'
   LC_ALL=C sed -E "/^($ws)*\*\*\* (Add File|Update File|Delete File|Move to): /{
     s/^($ws)+//
     s/($ws)+\$//
   }"
+}
+# Codex parses `ask` but continues the call, so a guard decision is rewritten: ask becomes deny. If jq fails, the
+# worker stops and the supervisor denies. Reads the decision on stdin.
+ask_to_deny() {
+  jq '
+    if .hookSpecificOutput.permissionDecision == "ask" then .hookSpecificOutput.permissionDecision="deny" else . end
+    | walk(if type=="string" then
+        gsub("/(?<plugin>redhat|data-request|claude-code|opencode-dev|speckit-dev):"; "$" + .plugin + ":")
+        | gsub("AskUserQuestion"; "the host user-question tool")
+      else . end)'
 }
 case "$tool" in
   exec_command|shell_command|shell)
@@ -126,6 +135,7 @@ case "$mode" in
         exit 0
       fi
       patch="$(jq -r '.tool_input.command // .tool_input.patch // ""' <<<"$input")"
+      raw_patch="$patch"
       patch="$(printf '%s\n' "$patch" | trim_headers)"
       # Only paths in patch headers count: prose/content mentioning .sqlreview is inert.
       paths="$(printf '%s\n' "$patch" | sed -nE 's/^\*\*\* (Add File|Update File|Delete File|Move to): //p')"
@@ -143,17 +153,31 @@ case "$mode" in
         esac
         # Pass only added lines for this patch file to the opt-in direct-call guard.
         # Deletions and context cannot introduce string-built SQL.
-        printf '%s\n' "$patch" | awk -v target="$original_path" '
-          function flush() {if (p==target) printf "%s", lines; lines=""}
-          /^\*\*\* (Add|Update|Delete) File: / {flush(); p=$0; sub(/^\*\*\* (Add|Update|Delete) File: /,"",p); next}
-          /^\*\*\* Move to: / {p=$0; sub(/^\*\*\* Move to: /,"",p); next}
-          /^\*\*\*/ {next}
-          /^\+/ {lines=lines substr($0,2) "\n"}
+        # Codex matches a header on the fully trimmed line in the start state and in Add and Delete hunks, but only on
+        # the right-trimmed line in an Update hunk, where an indented header is a context line. An Add hunk takes
+        # only column-0 "+" lines. The path comes through the environment: awk -v would read backslash escapes.
+        printf '%s\n' "$raw_patch" | AD_TARGET="$original_path" AD_WS="$ws" LC_ALL=C awk '
+          BEGIN {ws = ENVIRON["AD_WS"]; target = ENVIRON["AD_TARGET"]; state = "start"
+                 lead = "^(" ws ")+"; tail = "(" ws ")+$"}
+          function flush() {if (p == target) printf "%s", lines; lines = ""}
+          {
+            c = substr($0, 1, 1)
+            if (c == "+" && (state == "add" || state == "update")) {lines = lines substr($0, 2) "\n"; next}
+            t = $0
+            if (state == "update") sub(tail, "", t); else {sub(lead, "", t); sub(tail, "", t)}
+            if (t ~ /^\*\*\* (Add|Update|Delete) File: /) {
+              flush(); k = t; sub(/^\*\*\* /, "", k); sub(/ .*/, "", k)
+              p = t; sub(/^\*\*\* (Add|Update|Delete) File: /, "", p)
+              state = (k == "Add") ? "add" : (k == "Update") ? "update" : "delete"
+            } else if (state == "update" && t ~ /^\*\*\* Move to: /) {
+              p = t; sub(/^\*\*\* Move to: /, "", p)
+            } else if (t == "*** End Patch") {flush(); p = ""; state = "start"}
+          }
           END {flush()}' >"$addfile"
         result="$(jq -nc --arg cwd "$(jq -r '.cwd // empty' <<<"$input")" --arg path "$original_path" --rawfile content "$addfile" \
           '{tool_name:"Edit",cwd:$cwd,tool_input:{file_path:$path,new_string:$content}}' |
           bash "$root/hooks/data-request-guard.sh")"
-        if [ -n "$result" ]; then printf '%s\n' "$result"; exit 0; fi
+        if [ -n "$result" ]; then printf '%s' "$result" | ask_to_deny; exit 0; fi
       done <<<"$paths"
       exit 0
     fi ;;
@@ -167,12 +191,7 @@ output="$(printf '%s' "$input" | bash "$root/hooks/$mode.sh")"
 # Codex parses `ask` but continues the call on failure. Convert it to a denial
 # with an actionable sanctioned path, never silently to allow.
 if printf '%s' "$output" | jq -e 'type=="object"' >/dev/null 2>&1; then
-  printf '%s' "$output" | jq '
-    if .hookSpecificOutput.permissionDecision == "ask" then .hookSpecificOutput.permissionDecision="deny" else . end
-    | walk(if type=="string" then
-        gsub("/(?<plugin>redhat|data-request|claude-code|opencode-dev|speckit-dev):"; "$" + .plugin + ":")
-        | gsub("AskUserQuestion"; "the host user-question tool")
-      else . end)' 
+  printf '%s' "$output" | ask_to_deny
 else
   context "$output"
 fi
