@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# PreToolUse guard (data-request plugin), matchers Write|Edit and Read|Grep|Glob. Read, Grep and Glob are denied for paths
-# under data/00_raw/ (researcher-supplied cohort files; *.dvc and .gitignore pass), for a Grep or Glob rooted at or above it
-# (no path means the cwd) and for a glob or pattern that could name it. They pass everywhere else. Write|Edit fire
-# only for paths under a .sqlreview/ directory; everything else passes silently. Decisions via
+# PreToolUse guard (data-request plugin), matchers Write|Edit|NotebookEdit and Read|Grep|Glob. Read, Grep and Glob are denied
+# for paths under data/00_raw/ (researcher-supplied cohort files; a Read of *.dvc and .gitignore passes), for a Grep or Glob
+# rooted at or above it (no path means the cwd) and for a glob or pattern that could name it. They pass everywhere else.
+# Write, Edit and NotebookEdit are denied under data/00_raw/ with no exception (#647). NotebookEdit takes its path in
+# notebook_path and is checked as an Edit. Elsewhere the write tools fire only for paths under a .sqlreview/ directory;
+# everything else passes silently. Decisions via
 # permissionDecision JSON:
 #   reviews/*/review.json, scope.json   Write → content run through `sqlreview.sh check`:
 #                                        every assumption/limitation must carry a complete
@@ -10,7 +12,7 @@
 #                                        (the violations and the AskUserQuestion step are named);
 #                                        carried confirmations, on assumptions, limitations or criteria_status rows → deny
 #                                        (only publish can prove them)
-#                                       Edit  → deny (a fragment cannot be validated; Write the whole file)
+#                                       Edit or NotebookEdit → deny (a fragment cannot be validated; Write the whole file)
 #   reviews/*/review.md, scope.md       deny  (rendered from the JSON by `sqlreview.sh render`)
 #   ledger.json                         deny  (triage entries use validated atomic ledger set)
 #   config.json                         ask   (config changes go through /data-request:setup)
@@ -33,7 +35,8 @@
 # A file path or search root that NFC normalization changes (the client NFC-normalizes, the guard compares bytes)
 # → deny. Without python3, any code point above 127 → deny (#626).
 # A file path or search root that starts with ~ → deny (#626). A field read that fails, a tool_name that is missing or
-# is not a string, and a Read, Write or Edit whose file_path is missing, empty or not a string → deny. Only a tool other
+# is not a string, a Read, Write or Edit whose file_path is missing, empty or not a string, and a NotebookEdit whose
+# notebook_path is missing, empty or not a string → deny. Only a tool other
 # than the file tools passes without a path (#626).
 set -u
 # Fail closed (#626). Claude Code stops this hook after 10 seconds. Without "onFailure": "block" on the hook entry
@@ -205,7 +208,7 @@ sys.exit(0 if any(isinstance(x, str) and re.search("[\\x00-\\x1f\\x7f]", x) for 
   rc=0
   if command -v jq >/dev/null 2>&1; then
     printf '%s' "$input" | jq -e 'def blank: . == 32 or . == 160 or . == 5760 or (. >= 8192 and . <= 8202) or . == 8232 or . == 8233 or . == 8239 or . == 8287 or . == 12288 or . == 65279;
-      (if (.tool_input | type) == "object" then . else .tool_input = {} end) | (if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path else null end)
+      (if (.tool_input | type) == "object" then . else .tool_input = {} end) | (if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path elif .tool_name == "NotebookEdit" then .tool_input.notebook_path else null end)
       | type == "string" and length > 0 and (explode | ((.[0] | blank) or (.[-1] | blank)))' >/dev/null 2>&1 || rc=$?
     clean=1
   else
@@ -213,7 +216,7 @@ sys.exit(0 if any(isinstance(x, str) and re.search("[\\x00-\\x1f\\x7f]", x) for 
 try: d = json.load(sys.stdin)
 except Exception: sys.exit(2)
 t = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-k = "path" if d.get("tool_name") in ("Grep", "Glob") else "file_path" if d.get("tool_name") in ("Read", "Write", "Edit") else None
+k = "path" if d.get("tool_name") in ("Grep", "Glob") else "file_path" if d.get("tool_name") in ("Read", "Write", "Edit") else "notebook_path" if d.get("tool_name") == "NotebookEdit" else None
 v = t.get(k) if k else None
 blank = "\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 sys.exit(0 if isinstance(v, str) and v and (v[0] in blank or v[-1] in blank) else 10)' >/dev/null 2>&1 || rc=$?
@@ -230,12 +233,12 @@ sys.exit(0 if isinstance(v, str) and v and (v[0] in blank or v[-1] in blank) els
 try: d = json.load(sys.stdin)
 except Exception: sys.exit(2)
 t = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-k = "path" if d.get("tool_name") in ("Grep", "Glob") else "file_path" if d.get("tool_name") in ("Read", "Write", "Edit") else None
+k = "path" if d.get("tool_name") in ("Grep", "Glob") else "file_path" if d.get("tool_name") in ("Read", "Write", "Edit") else "notebook_path" if d.get("tool_name") == "NotebookEdit" else None
 v = t.get(k) if k else None
 sys.exit(0 if isinstance(v, str) and unicodedata.normalize("NFC", v) != v else 10)' >/dev/null 2>&1 || rc=$?
     clean=10
   else
-    printf '%s' "$input" | jq -e '(if (.tool_input | type) == "object" then . else .tool_input = {} end) | (if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path else null end)
+    printf '%s' "$input" | jq -e '(if (.tool_input | type) == "object" then . else .tool_input = {} end) | (if .tool_name == "Grep" or .tool_name == "Glob" then .tool_input.path elif .tool_name == "Read" or .tool_name == "Write" or .tool_name == "Edit" then .tool_input.file_path elif .tool_name == "NotebookEdit" then .tool_input.notebook_path else null end)
       | type == "string" and any(explode[]; . > 127)' >/dev/null 2>&1 || rc=$?
     clean=1
   fi
@@ -245,9 +248,13 @@ case "$tool" in
   Write|Edit|Read)
     path="$(field .tool_input.file_path)" || decide deny "$field_denied"
     [ -n "$path" ] || decide deny "$field_denied" ;;  # a file tool with no file path has nothing the guard can check
+  NotebookEdit)  # the notebook path is its file path (#647)
+    path="$(field .tool_input.notebook_path)" || decide deny "$field_denied"
+    [ -n "$path" ] || decide deny "$field_denied" ;;
   Grep|Glob) path="$(field .tool_input.path)" || decide deny "$field_denied" ;;  # the search root; no path means the cwd
   *) exit 0 ;;
 esac
+raw_write_denied="Writing or editing data/00_raw/ is denied: a researcher-supplied cohort file holds identifiers, an edit shows lines of the file, and the file must stay as the researcher supplied it. Never write, edit or create a file there, and never copy a value from it. Ask the human to replace a supplied file. For its shape read conf/base/supplied/<name>.template.csv (header only)."
 raw_denied="Reading or searching data/00_raw/ is denied: a researcher-supplied cohort file holds identifiers, and the runner loads it into a temp table at run time. Never read or search it, copy a value from it, or print one. For its shape read conf/base/supplied/<name>.template.csv (header only); for a load problem use the reason codes, row numbers and column names the runner reports (no value appears in them). Only a genuine small DVC pointer (*.dvc) or .gitignore file can be Read."
 above_denied="A Grep or Glob rooted at or above data/00_raw/ (or above a project that holds it, or holding a link into it) can reach researcher-supplied identifiers, so it is denied. Pass a path inside one project that excludes data/, such as skills/ or src/. Never search data/00_raw/."
 budget_denied="The raw-data check for this Grep or Glob root did not finish inside its time budget or hit a size cap, so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project, such as skills/ or src/."
@@ -553,10 +560,12 @@ deep_check() {
   esac
 }
 under() { case "$1/" in "${2%/}/"*) return 0 ;; esac; return 1; }  # <path> <dir>: the path is the dir or is below it
-case "$tool" in Read|Grep|Glob)
+case "$tool" in Read|Grep|Glob|Write|Edit|NotebookEdit)
   # Researcher-supplied cohort files live under data/00_raw/ (DVC, gitignored) and hold identifiers. The runner
   # loads them at run time; an agent never reads one. Covers the Read tool and Grep and Glob (root and filter);
-  # Bash is the scaffold child's hook.
+  # Bash is the scaffold child's hook. Write, Edit and NotebookEdit are denied there too (#647): an Edit or a
+  # NotebookEdit shows lines of the file in its result, and a write replaces a supplied file. Only the target path is
+  # checked for them. A write tool outside data/00_raw/ goes on to the SQL Review rules below.
   # The path cleanup reads one line at a time, so a newline inside a path could hide data/00_raw/. Fail closed.
   case "$abs$cwd" in *$'\n'*) decide deny "The path or working directory contains a newline, so the guard cannot rule out data/00_raw/. Use a path without a newline." ;; esac
   norm "$abs"; raw_lexical="$NORM"
@@ -596,6 +605,7 @@ EOF
     case "$candidate" in */[dD][aA][tT][aA]/00_[rR][aA][wW]|*/[dD][aA][tT][aA]/00_[rR][aA][wW]/*) in_raw=true ;; esac
   done
   if [ "$in_raw" = true ]; then
+    case "$tool" in Write|Edit|NotebookEdit) decide deny "$raw_write_denied" ;; esac
     # DVC pointers and ignore rules hold hashes and rules, not values, so a Read of a genuine one passes. The name
     # alone proves nothing: it must be a regular, non-symlink, small file whose content looks like what it
     # claims. Grep and Glob never pass by suffix.
@@ -661,7 +671,7 @@ EOF
       done
     fi
   fi
-  exit 0 ;;
+  case "$tool" in Write|Edit|NotebookEdit) ;; *) exit 0 ;; esac ;;
 esac
 # ASCII case fold into FOLD. tr is the only tool used, so Bash 3.2 works. A failed or empty tr would leave FOLD empty and
 # every case below would fall to its allow arm, so the result must be non-empty and as long as the input (#563, #632).
@@ -714,7 +724,11 @@ case "$abs" in
     while [ "$project" != / ] && [ ! -d "$project/.sqlreview" ]; do project="$(dirname "$project")"; done
     if command -v jq >/dev/null 2>&1 &&
        jq -e '.guard.require_lift_for_string_sql == true' "$project/.sqlreview/config.json" >/dev/null 2>&1; then
-      if [ "$tool" = Write ]; then proposed="$(field .tool_input.content)"; else proposed="$(field .tool_input.new_string)"; fi
+      case "$tool" in
+        Write) proposed="$(field .tool_input.content)" ;;
+        NotebookEdit) proposed="$(field .tool_input.new_source)" ;;
+        *) proposed="$(field .tool_input.new_string)" ;;
+      esac
       if printf '%s\n' "$proposed" | grep -Ei '(execute|executemany|query|read_sql)[[:space:]]*\(' |
          grep -Ei '(select|with|insert|update|delete|merge)[[:space:]]' |
          grep -Eq "\\([[:space:]]*([fF][rR]?|[rR][fF])[\"']|[\"'][[:space:]]*\\+"; then
@@ -876,7 +890,7 @@ case "$rel_fold" in
   *) exit 0 ;;
 esac
 
-if [ "$tool" = "Edit" ]; then
+if [ "$tool" != "Write" ]; then  # an Edit or a NotebookEdit is a fragment
   decide deny "$rel is an authoritative SQL Review document: it is validated as a whole (every assumption and limitation must carry a confirmation record). Write the complete file instead of an Edit fragment."
 fi
 

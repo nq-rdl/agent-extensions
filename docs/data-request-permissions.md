@@ -72,8 +72,12 @@ classifier or another runtime control. No such override was tested here.
 ## The raw-data guard fails closed
 
 The data-request plugin runs `hooks/data-request-guard.sh` before each Read,
-Grep, Glob, Write and Edit call. For Read, Grep and Glob it denies any call that
-could reach `data/00_raw/`. That directory holds researcher-supplied cohort
+Grep, Glob, Write, Edit and NotebookEdit call. For Read, Grep and Glob it denies
+any call that could reach `data/00_raw/`. For Write, Edit and NotebookEdit it
+denies a target path under `data/00_raw/`, with no exception
+([#647](https://github.com/nq-rdl/agent-extensions/issues/647)). An Edit or a
+NotebookEdit shows lines of the file in its result. A write replaces a file
+that the researcher supplied. That directory holds researcher-supplied cohort
 files with identifiers. The guard must never allow a call because its own check
 failed or ran out of time ([#626](https://github.com/nq-rdl/agent-extensions/issues/626)).
 
@@ -116,9 +120,10 @@ hook output, so the hook can print one decision only.
 - **Unreadable events.** An event that is empty or is not a JSON object gives a
   deny. A decision that `jq` and `python3` cannot print gives a fixed deny.
 - **Failed field reads.** The guard denies when the read of `tool_name`,
-  `file_path`, `path`, `glob` or `pattern` fails. It also denies when
+  `file_path`, `notebook_path`, `path`, `glob` or `pattern` fails. It also denies when
   `tool_name` is missing or is not a string. It denies a Read, Write or Edit
-  whose `file_path` is missing, empty or not a string. A Grep or Glob with no
+  whose `file_path` is missing, empty or not a string, and a NotebookEdit whose
+  `notebook_path` is missing, empty or not a string. A Grep or Glob with no
   `path` still means the working directory. A `path` that is present and is not
   a string gives a deny.
 
@@ -202,13 +207,30 @@ when `find` reports an error, such as a directory that it cannot read.
 
 These early exits allow the call. Each one is safe:
 
-- A tool other than Read, Grep, Glob, Write or Edit. The guard does not govern
-  it.
-- A Write or Edit outside `.sqlreview/`. The guard governs only that store.
-- A Write or Edit inside `.sqlreview/` that passed its record checks.
+- A tool other than Read, Grep, Glob, Write, Edit or NotebookEdit. The guard
+  does not govern it.
+- A Write, Edit or NotebookEdit outside `.sqlreview/` and outside
+  `data/00_raw/`. The guard governs only those two places for these tools.
+- A Write inside `.sqlreview/` that passed its record checks, and an Edit or a
+  NotebookEdit of a file that the store does not validate as a whole.
 - A Read of a genuine small DVC pointer (`*.dvc`) or `.gitignore` file in
   `data/00_raw/`. These files hold hashes and rules, not values.
 - A Read, Grep or Glob that passed every check above.
+
+### Tools that the matchers do not cover
+
+NotebookEdit takes its path in `notebook_path`. The source is the NotebookEdit
+input schema of the Claude Code client. The hooks reference names the tool but
+gives no field table. These built-in tools can still reach files without the
+guard:
+
+- `Bash`, `PowerShell` and `Monitor` run commands. A generated child adds a
+  Bash guard. It does not match `PowerShell` or `Monitor`.
+- `LSP` reads source files through a language server. The documentation does
+  not give its input fields, so the guard does not match it.
+
+`MultiEdit`, `LS` and `NotebookRead` are not in the current tools reference, so
+the matchers do not name them.
 
 ### Codex
 

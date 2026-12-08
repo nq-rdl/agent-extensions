@@ -111,7 +111,7 @@ class Wiring(unittest.TestCase):
         for rel in ("hooks/data-request/hooks.json", "plugins/data-request/hooks/hooks.json"):
             groups = json.loads((REPO / rel).read_text())["hooks"]["PreToolUse"]
             by_matcher = {g["matcher"]: g["hooks"] for g in groups}
-            for matcher in ("Write|Edit", "Read|Grep|Glob"):
+            for matcher in ("Write|Edit|NotebookEdit", "Read|Grep|Glob"):
                 with self.subTest(file=rel, matcher=matcher):
                     hooks = by_matcher[matcher]
                     self.assertEqual(len(hooks), 1)
