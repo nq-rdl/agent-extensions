@@ -1,7 +1,53 @@
 #!/usr/bin/env bash
 # Native Codex event adapter for canonical command hooks. No network/model calls.
-set -euo pipefail
 mode="${1:?hook mode required}"
+# Fail closed for the guard modes (#631). Codex before 0.173.0 has no onFailure setting, and on any version without
+# "onFailure": "block" a hook that times out, exits with a status other than 0 or 2, or prints invalid output lets the
+# tool call run. So for a guard mode this supervisor runs the adapter below as a worker (this script with the
+# --adapter-worker flag) in its own process group, and it alone writes to the hook's stdout. It prints a fixed deny,
+# with no jq, when the worker does not finish within the deadline (9 s, inside the 10 s hook timeout), exits with a
+# status other than 0, or stops before it reports. The worker's own output passes on only after it exits with status 0.
+# The guard's own watchdog (8 s) normally decides first.
+if [ "${2:-}" != --adapter-worker ]; then
+  case "$mode" in
+    redhat-docs-guard|data-request-guard)
+      ad_said=""
+      ad_deny() { # <reason>: prints the deny once. A reason holds no quote or backslash.
+        [ -z "$ad_said" ] || return 0
+        ad_said=deny
+        printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$1"
+      }
+      ad_late="The Codex hook adapter did not finish its checks within 9 seconds, so it denies this call. Try again, or use a narrower path inside the project."
+      ad_error="The Codex hook adapter stopped with an internal error, so it denies this call. Check that bash and jq work, then try again."
+      trap 'ad_deny "$ad_error"' EXIT
+      SECONDS=0
+      exec 5<&0
+      exec 3< <(exec 2>/dev/null; set -m; "${BASH:-bash}" "$0" "$mode" --adapter-worker <&5 5<&- & printf '%s\n' "$!"
+                wait "$!"; printf ':rc:%s\n' "$?") 5<&-
+      ad_pid=""; IFS= read -r -t 9 ad_pid <&3 || ad_pid=""
+      case "$ad_pid" in ''|*[!0-9]*) exit 0 ;; esac  # the EXIT trap denies
+      ad_out=""; ad_rc=""
+      while :; do
+        ad_rem=$((9 - SECONDS))
+        [ "$ad_rem" -gt 0 ] || break
+        IFS= read -r -t "$ad_rem" ad_line <&3 || break
+        case "$ad_line" in :rc:*) ad_rc="${ad_line#:rc:}"; break ;; esac
+        ad_out="$ad_out$ad_line
+"
+      done
+      exec 3<&-
+      if [ -z "$ad_rc" ]; then
+        kill -KILL -- "-$ad_pid" 2>/dev/null || kill -KILL "$ad_pid" 2>/dev/null
+        [ "$SECONDS" -lt 9 ] || ad_deny "$ad_late"
+        exit 0  # the EXIT trap denies when nothing was printed
+      fi
+      [ "$ad_rc" = 0 ] || exit 0  # the EXIT trap denies
+      ad_said=worker
+      [ -z "$ad_out" ] || printf '%s' "$ad_out"
+      exit 0 ;;
+  esac
+fi
+set -euo pipefail
 root="${PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd -P)}"
 # Only the adapter translates the legacy implementation's private environment.
 export CLAUDE_PLUGIN_ROOT="$root"
@@ -13,7 +59,14 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 input="$(cat)"
-printf '%s' "$input" | jq -e 'type == "object"' >/dev/null 2>&1 || exit 0
+if ! printf '%s' "$input" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  # A guard mode denies an event that is empty, is not JSON or is not a JSON object (#631). An advisory mode ignores it.
+  case "$mode" in
+    redhat-docs-guard|data-request-guard)
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"The Codex hook event is empty or is not a JSON object, so the guard cannot check it and denies this call."}}' ;;
+  esac
+  exit 0
+fi
 event="$(jq -r '.hook_event_name // empty' <<<"$input")"
 tool="$(jq -r '.tool_name // empty' <<<"$input")"
 context() {
@@ -46,6 +99,10 @@ case "$mode" in
       exit 0
     fi ;;
   data-request-guard)
+    # view_image reads a file by its path argument (Codex 0.173.0). The guard checks it as a Read of that path (#631).
+    if [ "$tool" = view_image ]; then
+      input="$(jq -c '.tool_name = "Read" | .tool_input = {file_path: (if (.tool_input | type) == "object" then .tool_input.path else null end)}' <<<"$input")"
+    fi
     if [ "$tool" = apply_patch ]; then
       patch="$(jq -r '.tool_input.command // .tool_input.patch // ""' <<<"$input")"
       # Only paths in patch headers count: prose/content mentioning .sqlreview is inert.

@@ -1,0 +1,195 @@
+"""The data-request raw-data guard under Codex (issue #631).
+
+Codex 0.173.0 (the codex-rs source at tag rust-v0.173.0) has no dedicated tool that reads, lists or searches files.
+Reads go through the shell tools (exec_command, shell_command) or code mode. view_image reads a file by its `path`
+argument, and every function tool sends PreToolUse with its own name and its JSON arguments as tool_input. Codex reads
+"onFailure": "block" on a command hook from 0.173.0. Earlier versions ignore the key, because the handler config does
+not deny unknown fields.
+
+These tests pin:
+
+* both Codex PreToolUse groups route to the adapter and set "onFailure": "block", in the canonical and the packaged copy;
+* view_image under data/00_raw/ is denied through the adapter, and outside data/ it passes;
+* the adapter denies an event that is empty, is not JSON or is not a JSON object, for both guard modes;
+* the in-script fail-closed layers hold under the adapter: a hung step is denied by the watchdog, and an error in the
+  guard or in the adapter itself is denied, never allowed by silence.
+
+The events are synthetic Codex events. No model call is made. All values are synthetic.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+BASH = shutil.which("bash") or "bash"
+PACKAGED = REPO / "dist" / "codex" / "plugins" / "data-request"
+CODEX_COPIES = ("hooks/codex/data-request/hooks.json", "dist/codex/plugins/data-request/hooks/hooks.json")
+GUARD_CMD = 'bash "${PLUGIN_ROOT}/hooks/adapter.sh" data-request-guard'
+CODEX_TIMEOUT = 10
+
+
+def run_adapter(stdin, mode="data-request-guard", plugin=PACKAGED, extra_env=None, cwd=None):
+    """Runs the packaged adapter once, as Codex does. Returns (decision, reason, seconds, returncode)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SQLREVIEW_") and k != "BASH_ENV"}
+    env["PLUGIN_ROOT"] = str(plugin)
+    env.update(extra_env or {})
+    start = time.monotonic()
+    r = subprocess.run([BASH, str(plugin / "hooks" / "adapter.sh"), mode], input=stdin, text=True,
+                       capture_output=True, env=env, timeout=60, cwd=cwd)
+    took = time.monotonic() - start
+    out = r.stdout.strip()
+    if not out:
+        return "allow", "", took, r.returncode
+    lines = out.splitlines()
+    if len(lines) != 1:
+        hso = json.loads(out)["hookSpecificOutput"]  # the adapter pretty-prints a passed-on decision
+    else:
+        hso = json.loads(lines[0])["hookSpecificOutput"]
+    return hso["permissionDecision"], hso["permissionDecisionReason"], took, r.returncode
+
+
+class Wiring(unittest.TestCase):
+    def test_both_codex_groups_reach_the_adapter_and_block_on_failure(self):
+        for rel in CODEX_COPIES:
+            groups = json.loads((REPO / rel).read_text())["hooks"]["PreToolUse"]
+            self.assertEqual(sorted(g["matcher"] for g in groups), ["^(apply_patch|Write|Edit)$", "^view_image$"])
+            for group in groups:
+                with self.subTest(file=rel, matcher=group["matcher"]):
+                    self.assertEqual(len(group["hooks"]), 1)
+                    hook = group["hooks"][0]
+                    self.assertEqual(hook["command"], GUARD_CMD)
+                    self.assertEqual(hook.get("onFailure"), "block")
+                    self.assertEqual(hook.get("timeout"), CODEX_TIMEOUT)
+
+
+class Tree:
+    def __init__(self, case):
+        tmp = tempfile.TemporaryDirectory()
+        case.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name).resolve()
+        self.root = self.top / "proj"
+        for d in ("data/00_raw", "src", ".sqlreview/reviews/a"):
+            (self.root / d).mkdir(parents=True)
+        (self.root / "data" / "00_raw" / "scan.png").write_bytes(b"\x89PNG ZZTEST-001")
+        (self.root / "src" / "chart.png").write_bytes(b"\x89PNG")
+
+    def bash_env(self, body):
+        path = self.top / "bash_env.sh"
+        path.write_text(body)
+        return str(path)
+
+    def view_image(self, path):
+        return json.dumps({"hook_event_name": "PreToolUse", "tool_name": "view_image", "cwd": str(self.root),
+                           "tool_input": {"path": str(path)}})
+
+    def patch(self, rel):
+        return json.dumps({"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "cwd": str(self.root),
+                           "tool_input": {"command": f"*** Begin Patch\n*** Update File: {rel}\n@@\n-a\n+b\n*** End Patch"}})
+
+
+@unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
+class ViewImage(unittest.TestCase):
+    def setUp(self):
+        self.t = Tree(self)
+
+    def test_view_image_under_data_00_raw_is_denied(self):
+        for path in (self.t.root / "data" / "00_raw" / "scan.png", "data/00_raw/scan.png",
+                     self.t.root / "src" / ".." / "data" / "00_raw" / "scan.png"):
+            with self.subTest(path=str(path)):
+                decision, reason, _, rc = run_adapter(self.t.view_image(path))
+                self.assertEqual((decision, rc), ("deny", 0))
+                self.assertIn("data/00_raw", reason)
+                self.assertNotIn("ZZTEST", reason)
+
+    def test_view_image_outside_data_passes(self):
+        self.assertEqual(run_adapter(self.t.view_image(self.t.root / "src" / "chart.png"))[:2], ("allow", ""))
+
+    def test_view_image_with_no_usable_path_is_denied(self):
+        for tool_input in ({}, {"path": ""}, {"path": 7}, {"path": "~/data/00_raw/scan.png"}):
+            with self.subTest(tool_input=tool_input):
+                event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "view_image",
+                                    "cwd": str(self.t.root), "tool_input": tool_input})
+                self.assertEqual(run_adapter(event)[0], "deny")
+
+
+@unittest.skipUnless(shutil.which("jq"), "the adapter needs jq")
+class MalformedEvents(unittest.TestCase):
+    BAD = ("", "   \n", "not json", "{", "[]", "null", "42", '"PreToolUse"', '[{"tool_name": "view_image"}]')
+
+    def test_a_malformed_event_is_denied_by_each_guard_mode(self):
+        plugins = {"data-request-guard": PACKAGED, "redhat-docs-guard": REPO / "dist" / "codex" / "plugins" / "redhat"}
+        for mode, plugin in plugins.items():
+            for stdin in self.BAD:
+                with self.subTest(mode=mode, stdin=stdin):
+                    decision, reason, _, rc = run_adapter(stdin, mode=mode, plugin=plugin)
+                    self.assertEqual((decision, rc), ("deny", 0))
+                    self.assertIn("not a JSON object", reason)
+
+    def test_a_malformed_event_still_passes_an_advisory_mode(self):
+        plugin = REPO / "dist" / "codex" / "plugins" / "tech-writing"
+        for stdin in ("", "not json", "[]"):
+            with self.subTest(stdin=stdin):
+                self.assertEqual(run_adapter(stdin, mode="stylepedia-reminder", plugin=plugin)[:2], ("allow", ""))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
+class FailClosedUnderTheAdapter(unittest.TestCase):
+    """Codex before 0.173.0 has no onFailure, so these layers are the only protection there."""
+
+    def setUp(self):
+        self.t = Tree(self)
+
+    def hung(self, name):
+        # The function sleeps only when an argument names the test tree, so the adapter itself is not slowed.
+        return self.t.bash_env(f'{name}() {{ case "$*" in *"{self.t.top}"*) sleep 12 ;; esac; builtin {name} "$@"; }}\n')
+
+    def test_a_hung_step_is_denied_by_the_watchdog_before_the_codex_timeout(self):
+        env = {"BASH_ENV": self.hung("cd"), "SQLREVIEW_GUARD_DEADLINE": "2"}
+        for stdin in (self.t.view_image(self.t.root / "src" / "chart.png"),
+                      self.t.patch(".sqlreview/reviews/a/review.draft.json")):
+            with self.subTest(stdin=stdin[:60]):
+                decision, reason, took, rc = run_adapter(stdin, extra_env=env, cwd=self.t.root)
+                self.assertEqual((decision, rc), ("deny", 0))
+                self.assertIn("did not finish", reason)
+                self.assertLess(took, CODEX_TIMEOUT - 2)
+
+    def test_a_hung_adapter_step_is_denied_by_the_adapter_deadline(self):
+        # The hang is in the adapter's own read of the event, outside the guard and its watchdog.
+        env = {"BASH_ENV": self.t.bash_env('jq() { case "$*" in *hook_event_name*) sleep 20 ;; esac; command jq "$@"; }\n')}
+        decision, reason, took, rc = run_adapter(self.t.view_image(self.t.root / "src" / "chart.png"), extra_env=env)
+        self.assertEqual((decision, rc), ("deny", 0))
+        self.assertIn("did not finish its checks within 9 seconds", reason)
+        self.assertLess(took, CODEX_TIMEOUT)
+
+    def test_an_error_inside_the_guard_is_denied(self):
+        env = {"BASH_ENV": self.t.bash_env('awk() { kill -KILL $$; }\n')}
+        decision, reason, _, rc = run_adapter(self.t.view_image(self.t.root / "src" / "chart.png"), extra_env=env)
+        self.assertEqual((decision, rc), ("deny", 0))
+        self.assertIn("internal error", reason)
+
+    def test_an_error_in_the_adapter_itself_is_denied(self):
+        # jq passes the object check, then fails: the worker stops under set -e with no output. The supervisor must
+        # print its own fixed deny, with no jq.
+        env = {"BASH_ENV": self.t.bash_env('jq() { case "$*" in *"type == \\"object\\""*) command jq "$@" ;; *) return 3 ;; esac; }\n')}
+        for stdin in (self.t.view_image(self.t.root / "src" / "chart.png"),
+                      self.t.patch(".sqlreview/reviews/a/review.draft.json")):
+            with self.subTest(stdin=stdin[:60]):
+                decision, reason, _, rc = run_adapter(stdin, extra_env=env)
+                self.assertEqual((decision, rc), ("deny", 0))
+                self.assertIn("adapter stopped with an internal error", reason)
+
+    def test_a_decision_the_adapter_cannot_rewrite_is_still_a_deny(self):
+        # The adapter rewrites a guard decision with jq walk. A jq that fails only there must not drop the deny.
+        env = {"BASH_ENV": self.t.bash_env('jq() { case "$*" in *walk*) return 5 ;; esac; command jq "$@"; }\n')}
+        decision, _, _, rc = run_adapter(self.t.view_image(self.t.root / "data" / "00_raw" / "scan.png"), extra_env=env)
+        self.assertEqual((decision, rc), ("deny", 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
