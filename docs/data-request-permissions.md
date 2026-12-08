@@ -224,7 +224,11 @@ own name and its JSON arguments as `tool_input`.
 - `view_image` reads a file by its `path` argument. The guard runs for it, and
   the adapter checks it as a Read of that path. Under `data/00_raw/` it is
   denied.
-- `apply_patch`, `Write` and `Edit` reach the guard as before.
+- `apply_patch`, `Write` and `Edit` reach the guard as before. The adapter reads
+  patch headers as Codex does, including indented ones. With the opt-in
+  `guard.require_lift_for_string_sql`, each checked path gets every line that
+  the patch adds, because a later `Move to` can carry lines into a `.py` file.
+  So a clean `.py` edit next to an added file with string-built SQL is denied.
 - The shell tools (`exec_command`, `shell_command`) and code mode can read any
   file. This guard does not check them. A generated child adds a Bash guard for
   Codex.

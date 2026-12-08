@@ -343,6 +343,11 @@ class LiftAttribution(unittest.TestCase):
                 body = f"{first}\n*** Update File: {src}\n*** Move to: src/c.py\n@@\n ctx"
                 self.assertEqual(self.decide(body), "deny")
 
+    def test_every_checked_path_gets_every_added_line(self):
+        # Chosen on purpose: a clean .py edit next to an added file with string-built SQL is denied.
+        body = f"*** Update File: src/a.py\n@@\n-a\n+b\n*** Add File: docs/n.md\n+{self.EXEC}"
+        self.assertEqual(self.decide(body), "deny")
+
     def test_added_lines_of_a_non_python_file_alone_still_pass(self):
         self.assertEqual(self.decide(f"*** Add File: notes.txt\n+{self.EXEC}"), "allow")
 
