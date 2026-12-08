@@ -92,6 +92,10 @@ class Tree:
         return json.dumps({"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "cwd": str(self.root),
                            "tool_input": {"command": f"*** Begin Patch\n*** Update File: {rel}\n@@\n-a\n+b\n*** End Patch"}})
 
+    def raw_patch(self, text, field="command"):
+        return json.dumps({"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "cwd": str(self.root),
+                           "tool_input": {field: text}})
+
 
 @unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
 class ViewImage(unittest.TestCase):
@@ -189,6 +193,92 @@ class FailClosedUnderTheAdapter(unittest.TestCase):
         env = {"BASH_ENV": self.t.bash_env('jq() { case "$*" in *walk*) return 5 ;; esac; command jq "$@"; }\n')}
         decision, _, _, rc = run_adapter(self.t.view_image(self.t.root / "data" / "00_raw" / "scan.png"), extra_env=env)
         self.assertEqual((decision, rc), ("deny", 0))
+
+
+@unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
+class ApplyPatchParsing(unittest.TestCase):
+    """Codex trims every patch line with Rust str::trim before it matches a header, so an indented header is real."""
+
+    PROTECTED = ".sqlreview/reviews/a/review.json"
+
+    def setUp(self):
+        self.t = Tree(self)
+
+    def add(self, path, indent="", marker="Add File"):
+        return f"*** Begin Patch\n{indent}*** {marker}: {path}\n+x\n*** End Patch"
+
+    def test_the_column_zero_header_is_denied(self):
+        decision, _, _, rc = run_adapter(self.t.raw_patch(self.add(self.PROTECTED)))
+        self.assertEqual((decision, rc), ("deny", 0))
+
+    def test_an_indented_header_is_denied_like_the_column_zero_form(self):
+        for indent in (" ", "\t", "   ", "\u00a0", "\u3000", "\u2003", "\u0085", "\x0b", " \u00a0\t"):
+            for marker in ("Add File", "Update File", "Delete File", "Move to"):
+                with self.subTest(indent=indent, marker=marker):
+                    decision, _, _, rc = run_adapter(self.t.raw_patch(self.add(self.PROTECTED, indent, marker)))
+                    self.assertEqual((decision, rc), ("deny", 0))
+
+    def test_a_header_with_trailing_white_space_is_denied(self):
+        for tail in (" ", "\t", "\u00a0", "\u3000"):
+            with self.subTest(tail=tail):
+                decision, _, _, _ = run_adapter(self.t.raw_patch(self.add(self.PROTECTED) .replace("\n+x", tail + "\n+x")))
+                self.assertEqual(decision, "deny")
+
+    def test_an_indented_header_inside_an_update_hunk_is_denied(self):
+        text = ("*** Begin Patch\n*** Update File: src/ok.py\n@@\n-a\n+b\n \u00a0*** Add File: " + self.PROTECTED +
+                "\n+x\n*** End Patch")
+        self.assertEqual(run_adapter(self.t.raw_patch(text))[0], "deny")
+
+    def test_an_indented_header_to_an_ordinary_path_still_passes(self):
+        for indent in ("", " ", "\t", "\u00a0", "\u3000"):
+            with self.subTest(indent=indent):
+                decision, _, _, rc = run_adapter(self.t.raw_patch(self.add("src/ok.py", indent)))
+                self.assertEqual((decision, rc), ("allow", 0))
+
+    def test_a_patch_field_is_read_when_there_is_no_command(self):
+        self.assertEqual(run_adapter(self.t.raw_patch(self.add(self.PROTECTED, " "), field="patch"))[0], "deny")
+
+
+@unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
+class ApplyPatchShape(unittest.TestCase):
+    def setUp(self):
+        self.t = Tree(self)
+
+    def event(self, tool_input):
+        return json.dumps({"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "cwd": str(self.t.root),
+                           "tool_input": tool_input})
+
+    def test_a_patch_that_is_not_a_string_is_denied(self):
+        for tool_input in ({"command": 5}, {"command": ["x"]}, {"patch": {}}, {"command": {"a": 1}}, {"command": True},
+                           {"command": 5, "patch": "*** Begin Patch\n*** End Patch"}, {}, {"command": None}):
+            with self.subTest(tool_input=tool_input):
+                decision, reason, _, rc = run_adapter(self.event(tool_input))
+                self.assertEqual((decision, rc), ("deny", 0))
+                self.assertIn("not a string", reason)
+
+    def test_a_string_patch_still_passes(self):
+        for tool_input in ({"command": "*** Begin Patch\n*** Add File: src/ok.py\n+x\n*** End Patch"},
+                           {"patch": "*** Begin Patch\n*** Add File: src/ok.py\n+x\n*** End Patch"}):
+            with self.subTest(tool_input=tool_input):
+                self.assertEqual(run_adapter(self.event(tool_input))[0], "allow")
+
+
+@unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
+class LargeAdd(unittest.TestCase):
+    def setUp(self):
+        self.t = Tree(self)
+        self.body = "".join("+" + "x" * 99 + "\n" for _ in range(3000))  # 300 KB
+
+    def test_a_large_add_to_an_ordinary_file_is_checked_and_passes(self):
+        text = f"*** Begin Patch\n*** Add File: src/big.py\n{self.body}*** End Patch"
+        decision, reason, _, rc = run_adapter(self.t.raw_patch(text))
+        self.assertEqual((decision, rc), ("allow", 0), reason)
+
+    def test_a_large_add_to_a_protected_file_is_denied_by_the_guard_rule(self):
+        text = f"*** Begin Patch\n*** Add File: .sqlreview/reviews/a/review.json\n{self.body}*** End Patch"
+        decision, reason, _, rc = run_adapter(self.t.raw_patch(text))
+        self.assertEqual((decision, rc), ("deny", 0))
+        self.assertIn("Authoritative SQL review files", reason)
 
 
 if __name__ == "__main__":

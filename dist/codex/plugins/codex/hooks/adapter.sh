@@ -75,6 +75,19 @@ context() {
 deny() {
   jq -nc --arg r "$1" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
 }
+# Codex trims every patch line with Rust str::trim before it matches a header, so an indented header is a real one.
+# This rewrites such a header to column 0 and strips its trailing white space. Other lines pass through untouched,
+# because a content line must reach the guard as written. The sed runs in the C locale on explicit bytes, since bash
+# 3.2 and awk may not be in UTF-8. The set is Unicode White_Space: U+0009-000D, 0020, 0085, 00A0, 1680, 2000-200A,
+# 2028, 2029, 202F, 205F and 3000.
+trim_headers() {
+  local ws
+  ws=$'[\t\v\f\r ]|\xc2\x85|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80'
+  LC_ALL=C sed -E "/^($ws)*\*\*\* (Add File|Update File|Delete File|Move to): /{
+    s/^($ws)+//
+    s/($ws)+\$//
+  }"
+}
 case "$tool" in
   exec_command|shell_command|shell)
     input="$(jq '.tool_name="Bash" | .tool_input.command=(.tool_input.command // .tool_input.cmd // "")' <<<"$input")" ;;
@@ -93,7 +106,7 @@ case "$mode" in
   skill-audit-nudge)
     if [ "$tool" = apply_patch ]; then
       patch="$(jq -r '.tool_input.command // .tool_input.patch // ""' <<<"$input")"
-      if printf '%s\n' "$patch" | grep -Eq '^\*\*\* (Add|Update|Delete) File: (.*\/)?skills/[^/]+/SKILL\.md$'; then
+      if printf '%s\n' "$patch" | trim_headers | grep -Eq '^\*\*\* (Add|Update|Delete) File: (.*\/)?skills/[^/]+/SKILL\.md$'; then
         context 'A skill entrypoint changed. Consider $claude-code:skill-audit; preserve canonical skills and optional references/subagent.rst. No standalone agents are published.'
       fi
       exit 0
@@ -104,9 +117,21 @@ case "$mode" in
       input="$(jq -c '.tool_name = "Read" | .tool_input = {file_path: (if (.tool_input | type) == "object" then .tool_input.path else null end)}' <<<"$input")"
     fi
     if [ "$tool" = apply_patch ]; then
+      # jq -r turns a number, array or object into text that looks like an empty patch, so check the type first.
+      shape="$(jq -r '(.tool_input | if type == "object" then . else {} end) as $t
+        | [$t.command, $t.patch] | map(select(. != null)) as $v
+        | if ($v | length) == 0 or ($v | map(type != "string") | any) then "bad" else "ok" end' <<<"$input")"
+      if [ "$shape" != ok ]; then
+        deny 'The apply_patch event has no patch text, or the patch in tool_input.command or tool_input.patch is not a string, so the guard cannot check it and denies this call.'
+        exit 0
+      fi
       patch="$(jq -r '.tool_input.command // .tool_input.patch // ""' <<<"$input")"
+      patch="$(printf '%s\n' "$patch" | trim_headers)"
       # Only paths in patch headers count: prose/content mentioning .sqlreview is inert.
       paths="$(printf '%s\n' "$patch" | sed -nE 's/^\*\*\* (Add File|Update File|Delete File|Move to): //p')"
+      # The added text goes to jq through a file: as an argument, a big add fails with "Argument list too long".
+      addfile="$(mktemp "${TMPDIR:-/tmp}/adapter-added.XXXXXX")"
+      trap 'rm -f "$addfile"' EXIT
       while IFS= read -r path; do
         [ -n "$path" ] || continue
         original_path="$path"
@@ -118,14 +143,14 @@ case "$mode" in
         esac
         # Pass only added lines for this patch file to the opt-in direct-call guard.
         # Deletions and context cannot introduce string-built SQL.
-        added="$(printf '%s\n' "$patch" | awk -v target="$original_path" '
+        printf '%s\n' "$patch" | awk -v target="$original_path" '
           function flush() {if (p==target) printf "%s", lines; lines=""}
           /^\*\*\* (Add|Update|Delete) File: / {flush(); p=$0; sub(/^\*\*\* (Add|Update|Delete) File: /,"",p); next}
           /^\*\*\* Move to: / {p=$0; sub(/^\*\*\* Move to: /,"",p); next}
           /^\*\*\*/ {next}
           /^\+/ {lines=lines substr($0,2) "\n"}
-          END {flush()}')"
-        result="$(jq -nc --arg cwd "$(jq -r '.cwd // empty' <<<"$input")" --arg path "$original_path" --arg content "$added" \
+          END {flush()}' >"$addfile"
+        result="$(jq -nc --arg cwd "$(jq -r '.cwd // empty' <<<"$input")" --arg path "$original_path" --rawfile content "$addfile" \
           '{tool_name:"Edit",cwd:$cwd,tool_input:{file_path:$path,new_string:$content}}' |
           bash "$root/hooks/data-request-guard.sh")"
         if [ -n "$result" ]; then printf '%s\n' "$result"; exit 0; fi
