@@ -245,7 +245,10 @@ class LedgerGateWaivers(unittest.TestCase):
         self.env.update(gh_mock.install(self.root, {"repos/example-org/example-request/issues/comments/1001":
             gh_mock.comment("engineer-handle", f"I waive unit-tests at {self.HEAD[:7]}.",
                             issue_url="https://api.github.com/repos/example-org/example-request/issues/4")}))
-        self.save(self.with_waivers(waiver(), waiver(check="framework-tests", head_sha=other)))
+        doc = self.with_waivers(waiver(), waiver(check="framework-tests", head_sha=other))
+        doc["handoff"] = {"pr": "example-org/example-request#4", "head_sha": self.HEAD, "reviewer": "reviewer-handle",
+                          "board_state": "pending", "date": "2026-11-11"}  # the source must be on the hand-off PR
+        self.save(doc)
         rows = self.run_helper("waivers", TICKET, self.HEAD).stdout.splitlines()
         self.assertEqual(rows, [
             "waived\tci\tunit-tests\tengineer-handle\t2026-11-11\t"
