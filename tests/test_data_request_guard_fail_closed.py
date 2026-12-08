@@ -118,11 +118,13 @@ class Wiring(unittest.TestCase):
                     self.assertEqual(hooks[0].get("onFailure"), "block")
                     self.assertEqual(hooks[0].get("timeout"), HOOK_TIMEOUT)
 
-    def test_the_codex_matcher_is_left_to_issue_631(self):
+    def test_the_codex_groups_block_on_failure(self):
+        # Issue 631: Codex 0.173.0 and later read onFailure. tests/test_data_request_codex_guard.py covers the rest.
         for rel in ("hooks/codex/data-request/hooks.json", "dist/codex/plugins/data-request/hooks/hooks.json"):
             with self.subTest(rel):
                 groups = json.loads((REPO / rel).read_text())["hooks"]["PreToolUse"]
-                self.assertEqual([g["matcher"] for g in groups], ["^(apply_patch|Write|Edit)$"])
+                self.assertEqual([g["matcher"] for g in groups], ["^(apply_patch|Write|Edit)$", "^view_image$"])
+                self.assertTrue(all(h.get("onFailure") == "block" for g in groups for h in g["hooks"]))
 
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")

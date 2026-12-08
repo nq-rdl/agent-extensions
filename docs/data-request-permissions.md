@@ -239,7 +239,44 @@ the matchers do not name them.
 
 ### Codex
 
-The Codex hook configuration runs the guard only for `apply_patch`, `Write` and
-`Edit`. Codex Read, Grep and Glob calls do not reach the raw-data check.
-[#631](https://github.com/nq-rdl/agent-extensions/issues/631) tracks this gap
-and the Codex timeout behaviour.
+The source for this section is the Codex source at tag `rust-v0.173.0`
+(`codex-rs/hooks` and `codex-rs/core/src/tools`). The Codex documentation site
+was not reachable when this was written
+([#631](https://github.com/nq-rdl/agent-extensions/issues/631)).
+
+**Which Codex tools read files.** Codex 0.173.0 has no dedicated tool that
+reads, lists or searches files. Each function tool sends `PreToolUse` with its
+own name and its JSON arguments as `tool_input`.
+
+- `view_image` reads a file by its `path` argument. The guard runs for it, and
+  the adapter checks it as a Read of that path. Under `data/00_raw/` it is
+  denied.
+- `apply_patch`, `Write` and `Edit` reach the guard as before. The adapter reads
+  patch headers as Codex does, including indented ones. With the opt-in
+  `guard.require_lift_for_string_sql`, each checked path gets every line that
+  the patch adds, because a later `Move to` can carry lines into a `.py` file.
+  So a clean `.py` edit next to an added file with string-built SQL is denied.
+- The shell tools (`exec_command`, `shell_command`) and code mode can read any
+  file. This guard does not check them. A generated child adds a Bash guard for
+  Codex.
+
+**Residual risk.** An agent under Codex can read `data/00_raw/` through a shell
+command, code mode or an MCP tool, unless another control stops it. The
+skills tell the agent never to do this. That instruction is guidance, not
+enforcement.
+
+**What Codex does when a hook fails.** A hook that times out, exits with a
+status other than 0 or 2, or prints invalid JSON fails. Codex 0.173.0 and later
+block the call when the hook sets `"onFailure": "block"`. Without it, and on
+every earlier version, the call goes ahead. Both PreToolUse groups set
+`"onFailure": "block"` and `"timeout": 10`. Earlier versions ignore the key,
+because their handler config does not refuse unknown fields.
+
+**The adapter fails closed.** On a version without `onFailure`, the in-script
+layers are the only protection:
+
+- The adapter runs as a supervisor for the guard modes. It denies when its
+  worker does not finish within 9 seconds, exits with a status other than 0,
+  or stops before it reports.
+- The guard's own watchdog (8 seconds) and error trap still apply.
+- An event that is empty, is not JSON or is not a JSON object is denied.
