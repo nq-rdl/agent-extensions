@@ -7,7 +7,7 @@ These tests pin:
   relative path, `..` detour and symlink), lets *.dvc and .gitignore there and everything else through;
 * the guard still ignores tools other than Read, Grep, Glob, Write, Edit and NotebookEdit, and denies a write
   under data/00_raw/ (#647);
-* hooks.json wires the guard to Read as well as Write|Edit;
+* hooks.json wires the guard to Read as well as Write|Edit|NotebookEdit;
 * the guardrails, draft, map, analyse, explain, intake and triage skills carry the guidance, and the
   reference ships with every generated copy.
 

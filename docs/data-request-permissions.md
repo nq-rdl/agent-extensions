@@ -75,9 +75,10 @@ The data-request plugin runs `hooks/data-request-guard.sh` before each Read,
 Grep, Glob, Write, Edit and NotebookEdit call. For Read, Grep and Glob it denies
 any call that could reach `data/00_raw/`. For Write, Edit and NotebookEdit it
 denies a target path under `data/00_raw/`, with no exception
-([#647](https://github.com/nq-rdl/agent-extensions/issues/647)). An Edit or a
-NotebookEdit shows lines of the file in its result. A write replaces a file
-that the researcher supplied. That directory holds researcher-supplied cohort
+([#647](https://github.com/nq-rdl/agent-extensions/issues/647)). An Edit shows
+lines of the file in its result. A NotebookEdit changes a supplied file and
+needs a prior Read, which the guard already denies there. A write replaces a
+file that the researcher supplied. That directory holds researcher-supplied cohort
 files with identifiers. The guard must never allow a call because its own check
 failed or ran out of time ([#626](https://github.com/nq-rdl/agent-extensions/issues/626)).
 

@@ -254,7 +254,7 @@ case "$tool" in
   Grep|Glob) path="$(field .tool_input.path)" || decide deny "$field_denied" ;;  # the search root; no path means the cwd
   *) exit 0 ;;
 esac
-raw_write_denied="Writing or editing data/00_raw/ is denied: a researcher-supplied cohort file holds identifiers, an edit shows lines of the file, and the file must stay as the researcher supplied it. Never write, edit or create a file there, and never copy a value from it. Ask the human to replace a supplied file. For its shape read conf/base/supplied/<name>.template.csv (header only)."
+raw_write_denied="Writing or editing data/00_raw/ is denied: a researcher-supplied cohort file holds identifiers, an Edit shows lines of the file, and a NotebookEdit changes a supplied file and needs a prior Read, which is denied there. The file must stay as the researcher supplied it. Never write, edit or create a file there, and never copy a value from it. Ask the human to replace a supplied file. For its shape read conf/base/supplied/<name>.template.csv (header only)."
 raw_denied="Reading or searching data/00_raw/ is denied: a researcher-supplied cohort file holds identifiers, and the runner loads it into a temp table at run time. Never read or search it, copy a value from it, or print one. For its shape read conf/base/supplied/<name>.template.csv (header only); for a load problem use the reason codes, row numbers and column names the runner reports (no value appears in them). Only a genuine small DVC pointer (*.dvc) or .gitignore file can be Read."
 above_denied="A Grep or Glob rooted at or above data/00_raw/ (or above a project that holds it, or holding a link into it) can reach researcher-supplied identifiers, so it is denied. Pass a path inside one project that excludes data/, such as skills/ or src/. Never search data/00_raw/."
 budget_denied="The raw-data check for this Grep or Glob root did not finish inside its time budget or hit a size cap, so the guard cannot rule out data/00_raw/. Pass a narrower path inside the project, such as skills/ or src/."
@@ -563,9 +563,10 @@ under() { case "$1/" in "${2%/}/"*) return 0 ;; esac; return 1; }  # <path> <dir
 case "$tool" in Read|Grep|Glob|Write|Edit|NotebookEdit)
   # Researcher-supplied cohort files live under data/00_raw/ (DVC, gitignored) and hold identifiers. The runner
   # loads them at run time; an agent never reads one. Covers the Read tool and Grep and Glob (root and filter);
-  # Bash is the scaffold child's hook. Write, Edit and NotebookEdit are denied there too (#647): an Edit or a
-  # NotebookEdit shows lines of the file in its result, and a write replaces a supplied file. Only the target path is
-  # checked for them. A write tool outside data/00_raw/ goes on to the SQL Review rules below.
+  # Bash is the scaffold child's hook. Write, Edit and NotebookEdit are denied there too (#647): an Edit shows lines of the
+  # file in its result, a NotebookEdit changes a supplied file and needs a prior Read, which is denied here, and a write
+  # replaces a supplied file. Only the target path is checked for them. A write tool outside data/00_raw/ goes on to
+  # the SQL Review rules below.
   # The path cleanup reads one line at a time, so a newline inside a path could hide data/00_raw/. Fail closed.
   case "$abs$cwd" in *$'\n'*) decide deny "The path or working directory contains a newline, so the guard cannot rule out data/00_raw/. Use a path without a newline." ;; esac
   norm "$abs"; raw_lexical="$NORM"
@@ -724,11 +725,7 @@ case "$abs" in
     while [ "$project" != / ] && [ ! -d "$project/.sqlreview" ]; do project="$(dirname "$project")"; done
     if command -v jq >/dev/null 2>&1 &&
        jq -e '.guard.require_lift_for_string_sql == true' "$project/.sqlreview/config.json" >/dev/null 2>&1; then
-      case "$tool" in
-        Write) proposed="$(field .tool_input.content)" ;;
-        NotebookEdit) proposed="$(field .tool_input.new_source)" ;;
-        *) proposed="$(field .tool_input.new_string)" ;;
-      esac
+      if [ "$tool" = Write ]; then proposed="$(field .tool_input.content)"; else proposed="$(field .tool_input.new_string)"; fi
       if printf '%s\n' "$proposed" | grep -Ei '(execute|executemany|query|read_sql)[[:space:]]*\(' |
          grep -Ei '(select|with|insert|update|delete|merge)[[:space:]]' |
          grep -Eq "\\([[:space:]]*([fF][rR]?|[rR][fF])[\"']|[\"'][[:space:]]*\\+"; then

@@ -15,7 +15,6 @@ No model call is made. All values are synthetic.
 """
 
 import json
-import os
 import shutil
 import tempfile
 import unittest

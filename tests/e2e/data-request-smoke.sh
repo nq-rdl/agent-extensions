@@ -34,7 +34,7 @@ done
 for h in data-request-guard.sh data-request-preflight.sh; do
   cmp -s "hooks/$h" "plugins/data-request/hooks/$h" && pass "D: $h copy identical" || bad "D: $h copy differs from hooks/"
 done
-jq -e '.hooks.PreToolUse[0].matcher == "Write|Edit" and (.hooks.SessionStart|length) == 1' plugins/data-request/hooks/hooks.json >/dev/null 2>&1 && pass "D: hooks.json wiring" || bad "D: hooks.json wiring"
+jq -e '.hooks.PreToolUse[0].matcher == "Write|Edit|NotebookEdit" and .hooks.PreToolUse[0].hooks[0].onFailure == "block" and (.hooks.SessionStart|length) == 1' plugins/data-request/hooks/hooks.json >/dev/null 2>&1 && pass "D: hooks.json wiring" || bad "D: hooks.json wiring"
 
 # Exercise the canonical helper end to end in a scratch project (no claude CLI needed).
 drive_helper() { # <sqlreview.sh path> <label>
