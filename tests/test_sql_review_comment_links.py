@@ -143,7 +143,7 @@ class CommentLinkPublish(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("code-value", r.stdout + r.stderr)
         review = review_doc("q", **self.fp, open_questions=[],
-                            assumptions=[item("A1", "Discharge date is set", decided=dict(DECIDED))])
+                            assumptions=[item("A2", "Discharge date is set", decided=dict(DECIDED))])
         r = self.publish("review", review)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("code-value", r.stdout + r.stderr)
