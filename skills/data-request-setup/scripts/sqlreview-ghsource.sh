@@ -26,6 +26,8 @@ sr_gh_api() {
   fi
   if [ "$rc" = 0 ]; then rm -f "$tmp"; SR_GH_JSON="$out"; return 0; fi
   if grep -q 'HTTP 404' "$tmp" 2>/dev/null; then rm -f "$tmp"; return 3; fi
+  # A bad or expired token makes gh exit 1 with HTTP 401 or 403, so the exit code alone cannot name it.
+  if grep -Eq 'HTTP 40[13]' "$tmp" 2>/dev/null; then rm -f "$tmp"; SR_GH_REASON="gh credentials were refused"; return 1; fi
   rm -f "$tmp"
   case "$rc" in
     4) SR_GH_REASON="gh is not authenticated" ;;
