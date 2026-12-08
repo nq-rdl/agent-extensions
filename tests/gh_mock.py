@@ -90,8 +90,11 @@ def calls(env):
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def comment(login, body, issue_url=None, pull_request_url=None):
+def comment(login, body, issue_url=None, pull_request_url=None, updated_at="2026-01-01T00:00:00Z"):
+    """A comment as the REST API returns it. The default edit time comes before every record time the tests use."""
     doc = {"user": {"login": login}, "body": body}
+    if updated_at:
+        doc["updated_at"] = updated_at
     if issue_url:
         doc["issue_url"] = issue_url
     if pull_request_url:

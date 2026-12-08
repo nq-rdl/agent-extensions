@@ -27,6 +27,8 @@ SQLREVIEW = SCRIPTS / "sqlreview.sh"
 RELEASE = SCRIPTS / "release.sh"
 TICKET = "example-org/service-desk#90210"
 PR = "example-org/THHSRDLENQ-99186#4"
+# The hand-off of the test entries. An acceptance source must be on the hand-off PR or the ticket of its entry.
+HANDOFF = {"pr": PR, "head_sha": "c" * 40, "reviewer": "reviewer-handle", "board_state": "pending", "date": "2026-12-03"}
 
 
 def clean_env():
@@ -294,6 +296,7 @@ class AcceptanceBase(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def record(self, **extra):
+        extra.setdefault("handoff", dict(HANDOFF))
         self.c.write(".sqlreview/ledger.json", ledger([entry(**extra)]))
         self.c.commit("ledger")
 
@@ -883,7 +886,7 @@ class TicketScope(AcceptanceBase):
     def two_entries(self):
         acc = acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])
         self.c.write(".sqlreview/ledger.json", ledger([
-            entry(environment_acceptances=[acc]),
+            entry(environment_acceptances=[acc], handoff=dict(HANDOFF)),
             entry(ticket=OTHER_TICKET, enquiry="THHSRDLENQ-99187")]))
         self.c.commit("ledger")
 

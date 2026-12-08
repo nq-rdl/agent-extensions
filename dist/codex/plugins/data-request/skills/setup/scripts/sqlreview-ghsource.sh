@@ -2,7 +2,8 @@
 # The source check of the human rule (#570): a gate waiver or an environment acceptance counts only when its source
 # comment exists on GitHub, its author is the login in by, and its body holds the decision. A waiver body names the
 # check and its head and holds a form of "waive". An acceptance body names the run and holds a form of "accept". The
-# decision words are whole words. Sourced by sqlreview.sh
+# decision words are whole words. The comment must be on the request's deliverable PR or its ticket, and must not be
+# edited after the record's `at`. Sourced by sqlreview.sh
 # (ledger waivers) and release.sh (environment). Bash 3.2 + jq 1.6.
 #
 # This is the one network read of the data-request helpers. It uses the GitHub REST API through gh api only. There is
@@ -35,17 +36,49 @@ sr_gh_api() {
   return 1
 }
 
-# sr_gh_source_check URL BY KIND NAME [HEAD]: one line on stdout, never a comment body.
+# The places a source comment may be: the request's own deliverable pull requests (handoff.pr and each
+# handoff_history pr) and the issue the ledger names (ticket). sr_source_targets reads one ledger entry on stdin and
+# prints them as lowercase owner/repo#N words on one line.
+sr_source_targets() {
+  jq -r '[.ticket, (.handoff | objects | .pr), ((.handoff_history // []) | arrays | .[] | objects | .pr)]
+    | map(strings | ascii_downcase) | unique | join(" ")'
+}
+
+# A source comment must not be created or edited after the time in the record's `at`. A full time with a zone counts
+# from that time. A date counts to the end of that day in every time zone, which is 12:00 UTC the next day. Both
+# allow SR_SOURCE_SKEW seconds for clock skew. It is fixed here and not read from the environment.
+SR_SOURCE_SKEW=600
+SR_SOURCE_TIME_JQ='
+  def utc_epoch: (try fromdateiso8601 catch null) as $e | if $e != null and ($e | todate) == . then $e else null end;
+  def deadline($at; $skew):
+    if ($at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) then
+      (($at + "T00:00:00Z") | utc_epoch) | if . == null then null else . + 129600 + $skew end
+    elif ($at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$")) then
+      ($at | capture("^(?<t>.{19})([.][0-9]+)?(?<z>Z|(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2}))$")) as $c
+      | (($c.t + "Z") | utc_epoch) as $e
+      | if $e == null then null
+        elif $c.z == "Z" then $e + $skew
+        elif ($c.h | tonumber) > 14 or ($c.m | tonumber) > 59 then null
+        else $e - (if $c.s == "+" then 1 else -1 end) * (($c.h | tonumber) * 3600 + ($c.m | tonumber) * 60) + $skew
+        end
+    else null end;'
+
+# sr_gh_source_check URL BY KIND NAME HEAD AT TARGETS: one line on stdout, never a comment body.
 #   verified
 #   unverified<TAB><reason>   the comment could not be read (no authenticated gh, offline, API error): hold
 #   refuted<TAB><reason>      the comment was read, or does not exist, and it fails a rule: hold
 # KIND waiver: NAME is the check name and HEAD is the head of the waiver. The body must name the check as a whole
-# token, hold its head as a whole commit-id token (7 characters or more, any case, a prefix of the head) and hold waive, waived, waives, waiving or waiver as a whole
-# word. KIND acceptance: NAME is the full run commit. The body must hold a whole commit-id token of 7 characters or more that is a prefix of it, and accept,
-# accepted, accepts or accepting as a whole word. Any other KIND is unverified. The comment must belong to the PR or issue that the link names, and its author login must equal BY
-# (GitHub logins ignore case).
+# token, hold its head as a whole commit-id token (7 characters or more, any case, a prefix of the head) and hold
+# waive, waived, waives, waiving or waiver as a whole word. KIND acceptance: NAME is the full run commit and HEAD is
+# empty. The body must hold a whole commit-id token of 7 characters or more that is a prefix of it, and accept,
+# accepted, accepts or accepting as a whole word. Any other KIND is unverified. AT is the record's `at`. TARGETS is
+# the line from sr_source_targets. The link must name one of TARGETS, and AT must be a date or a time with a zone,
+# or the result is refuted with no call. The comment must belong to the PR or issue that the link names, its author
+# login must equal BY (GitHub logins ignore case), and its updated_at (submitted_at for a review) must not be later
+# than AT allows.
 sr_gh_source_check() {
-  local url="$1" by="$2" kind="$3" name="$4" head="${5:-}" re owner repo type num frag id path bind rc=0 verdict
+  local url="$1" by="$2" kind="$3" name="$4" head="${5:-}" at="${6:-}" targets="${7:-}" re owner repo type num frag id
+  local path bind rc=0 verdict key deadline
   re='^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(pull|issues)/([1-9][0-9]*)#(issuecomment-|pullrequestreview-|discussion_r)([0-9]+)$'
   case "$kind" in
     waiver|acceptance) ;;
@@ -56,6 +89,17 @@ sr_gh_source_check() {
   fi
   owner="${BASH_REMATCH[1]}" repo="${BASH_REMATCH[2]}" type="${BASH_REMATCH[3]}" num="${BASH_REMATCH[4]}"
   frag="${BASH_REMATCH[5]}" id="${BASH_REMATCH[6]}"
+  # Both rules below need only the record, so they refute before any call to GitHub.
+  key="$(printf '%s/%s#%s' "$owner" "$repo" "$num" | tr '[:upper:]' '[:lower:]')"
+  case " $targets " in
+    *" $key "*) ;;
+    *) printf 'refuted\tthe source comment is not on the hand-off pull request or the ticket of this request\n'; return 0 ;;
+  esac
+  deadline="$(jq -n --arg at "$at" --argjson skew "$SR_SOURCE_SKEW" "$SR_SOURCE_TIME_JQ"' deadline($at; $skew) // empty' \
+    2>/dev/null)" || deadline=""
+  case "$deadline" in
+    ""|*[!0-9]*) printf 'refuted\tthe at of the record is not a date (YYYY-MM-DD) or a time with a zone\n'; return 0 ;;
+  esac
   case "$frag" in
     issuecomment-) path="repos/$owner/$repo/issues/comments/$id"; bind=issue ;;
     pullrequestreview-|discussion_r)
@@ -71,8 +115,9 @@ sr_gh_source_check() {
     *) printf 'unverified\t%s\n' "$SR_GH_REASON"; return 0 ;;
   esac
   verdict="$(printf '%s' "$SR_GH_JSON" | jq -r --arg by "$by" --arg kind "$kind" --arg name "$name" --arg head "$head" \
-    --arg bind "$bind" \
-    --arg thread "repos/$owner/$repo/$( [ "$bind" = issue ] && printf issues || printf pulls )/$num" '
+    --arg bind "$bind" --argjson deadline "$deadline" \
+    --arg thread "repos/$owner/$repo/$( [ "$bind" = issue ] && printf issues || printf pulls )/$num" \
+    "$SR_SOURCE_TIME_JQ"'
     def lc: ascii_downcase;
     def esc: gsub("(?<c>[][\\\\.^$*+?(){}|/-])"; "\\\(.c)");
     def word($w): test("(^|[^A-Za-z0-9_])(" + $w + ")($|[^A-Za-z0-9_])"; "i");
@@ -87,6 +132,10 @@ sr_gh_source_check() {
       | (.body // "") as $body
       | if ($u | lc | endswith("/" + ($thread | lc)) | not) then "refuted\tthe source comment belongs to another pull request or issue"
         elif (.user.login | lc) != ($by | lc) then "refuted\tthe author of the source comment is not the login in by"
+        elif ((.updated_at // .submitted_at) | if type == "string" then utc_epoch else null end) == null
+        then "unverified\tthe GitHub API answer has no edit time"
+        elif ((.updated_at // .submitted_at) | utc_epoch) > $deadline
+        then "refuted\tthe source comment was created or edited after the time in at"
         elif $kind == "waiver" and (($body | token($name)) and ($body | word("waive|waived|waives|waiving|waiver")) | not)
         then "refuted\tthe source comment does not waive the named check"
         elif $kind == "waiver" and (($head | length) < 7 or (($body | names_commit($head)) | not))
