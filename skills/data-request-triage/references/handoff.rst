@@ -181,7 +181,8 @@ prepares and publishes the release. Never direct the engineer to release.
    to the ticket of the entry. The command reads each source comment through the GitHub REST API
    with ``gh api`` only, so the engineer needs an authenticated ``gh``. A ``waived`` row is a verified waiver: the comment
    exists, its author is the login in ``by``, and its body names the check and the head, and holds a form of "waive" as a whole word. The
-   comment is on the deliverable PR or the ticket of the entry, and was not edited after ``at``. The row
+   comment is on the deliverable PR or the ticket of the entry, and was not edited after ``at``. An edit of a
+   review body is not detected. The row
    names the check, ``by``, the date and the source comment.
    An ``unverified`` row means that the comment could not be read: without an authenticated ``gh``,
    offline or after an API error. A ``refuted`` row means that the comment fails a rule. Its last field names
