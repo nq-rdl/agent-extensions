@@ -10,6 +10,7 @@ These tests pin:
 
 * both Codex PreToolUse groups route to the adapter and set "onFailure": "block", in the canonical and the packaged copy;
 * view_image under data/00_raw/ is denied through the adapter, and outside data/ it passes;
+* an apply_patch that adds, updates, deletes or moves a file under data/00_raw/ is denied;
 * the adapter denies an event that is empty, is not JSON or is not a JSON object, for both guard modes;
 * the in-script fail-closed layers hold under the adapter: a hung step is denied by the watchdog, and an error in the
   guard or in the adapter itself is denied, never allowed by silence.
@@ -237,6 +238,49 @@ class ApplyPatchParsing(unittest.TestCase):
 
     def test_a_patch_field_is_read_when_there_is_no_command(self):
         self.assertEqual(run_adapter(self.t.raw_patch(self.add(self.PROTECTED, " "), field="patch"))[0], "deny")
+
+
+@unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
+class ApplyPatchRawData(unittest.TestCase):
+    """An apply_patch that writes under data/00_raw/ is denied (#647, #652), in each header form Codex applies."""
+
+    def setUp(self):
+        self.t = Tree(self)
+
+    def assert_denied(self, text):
+        decision, reason, _, rc = run_adapter(self.t.raw_patch(text))
+        self.assertEqual((decision, rc), ("deny", 0))
+        self.assertIn("data/00_raw", reason)
+        self.assertNotIn("ZZTEST", reason)
+
+    def test_each_header_kind_into_data_00_raw_is_denied(self):
+        raw = "data/00_raw/extract.csv"
+        patches = {
+            "add": f"*** Begin Patch\n*** Add File: {raw}\n+ZZTEST-002\n*** End Patch",
+            "update": f"*** Begin Patch\n*** Update File: {raw}\n@@\n-a\n+b\n*** End Patch",
+            "delete": f"*** Begin Patch\n*** Delete File: {raw}\n*** End Patch",
+            "move": f"*** Begin Patch\n*** Update File: src/ok.py\n*** Move to: {raw}\n@@\n-a\n+b\n*** End Patch",
+        }
+        for kind, text in patches.items():
+            with self.subTest(kind=kind):
+                self.assert_denied(text)
+
+    def test_other_spellings_of_a_data_00_raw_path_are_denied(self):
+        for path in (str(self.t.root / "data" / "00_raw" / "extract.csv"), "src/../data/00_raw/extract.csv",
+                     "./data/00_raw/extract.csv"):
+            for indent in ("", " ", "\u00a0"):
+                with self.subTest(path=path, indent=indent):
+                    self.assert_denied(f"*** Begin Patch\n{indent}*** Add File: {path}\n+x\n*** End Patch")
+
+    def test_a_raw_data_file_among_ordinary_files_is_denied(self):
+        self.assert_denied("*** Begin Patch\n*** Add File: src/ok.txt\n+x\n"
+                           "*** Delete File: data/00_raw/scan.png\n*** End Patch")
+
+    def test_a_patch_outside_data_00_raw_passes(self):
+        for path in ("src/ok.txt", "data/01_interim/out.csv"):
+            with self.subTest(path=path):
+                text = f"*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch"
+                self.assertEqual(run_adapter(self.t.raw_patch(text))[:2], ("allow", ""))
 
 
 @unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
