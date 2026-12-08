@@ -202,6 +202,19 @@ pull request or issue that the link names. Its author must be the login in ``by`
 name the check and the head of the waiver, and hold "waive", "waived", "waives", "waiving" or "waiver"
 as a whole word. The check name must be a whole token. The head is a whole commit id of seven characters
 or more, and all of it must be a prefix of the head. A longer id that names another commit does not count.
+
+**Where and when the source was written.** For a waiver and an acceptance, the link must name the
+deliverable pull request of the entry (``handoff.pr``, or a ``pr`` in ``handoff_history``) or the issue
+in its ``ticket``. Owner and repository names ignore case. Any other link is ``refuted`` before any call
+to GitHub. The comment must not be created or edited after ``at``. Write ``at`` as a date
+(``YYYY-MM-DD``) or as a time with a zone, such as ``2026-11-11T09:00:00Z`` or
+``2026-11-11T19:00:00+10:00``. A date counts to the end of that day in every time zone, which is 12:00
+UTC the next day. A time counts from that time. Both allow 10 minutes for clock skew. The zone offset
+must be from -12:00 to +14:00, and ``at`` may not be later than now. Any other ``at`` is ``refuted``.
+The check reads ``updated_at`` for a comment and ``submitted_at`` for a review, because
+the API gives no edit time for a review, so an edited review is not detected. Prefer a time with a zone:
+with a date, an edit up to 36 hours later can pass. The place rule uses the fields that the ledger author
+writes, so it stops a source copied from another request, not a ledger author.
 The check uses ``gh api`` only. Without an authenticated ``gh``, offline or after an API error, the row is
 ``unverified``, and the gate holds.
 An entry that holds any ``gate_waivers`` needs a ``handoff`` whose ``head_sha`` is the full
@@ -226,7 +239,8 @@ only the ledger. It lapses when the runtime, framework, pins or lock change agai
 human login that accepted it, and ``source`` is the link to that person's comment on GitHub. Agent
 and bot logins are refused. ``release.sh environment`` checks the source through the GitHub REST API.
 The comment must exist, its author must be the login in ``by``, and its body must name the run commit
-and hold "accept", "accepted", "accepts" or "accepting" as a whole word. Without an authenticated ``gh``, offline or after an API error, the status is ``unverified``, and the hold
+and hold "accept", "accepted", "accepts" or "accepting" as a whole word. The place and time rules
+above apply. Without an authenticated ``gh``, offline or after an API error, the status is ``unverified``, and the hold
 stays. One run and fingerprint have at most one
 acceptance. A key line that starts with a package name is a pin, also in a dotted
 form such as ``query-builder.rev``. A manifest that names a pinned package in another pin form is compared as

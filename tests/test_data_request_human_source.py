@@ -35,6 +35,15 @@ LINE_PATH = "repos/example-org/example-request/pulls/comments/88"
 THREAD_ISSUE = "https://api.github.com/repos/example-org/example-request/issues/4"
 THREAD_PULL = "https://api.github.com/repos/example-org/example-request/pulls/4"
 MARKER = "ZZTEST-BODY-MARKER"
+# The source must be on the request's own hand-off PR or its ticket, so the waiver entries carry a hand-off.
+HANDOFF = {"pr": "example-org/example-request#4", "head_sha": HEAD, "reviewer": "reviewer-handle",
+           "board_state": "pending", "date": "2026-11-11"}
+
+
+def bound_entry(**extra):
+    doc = entry(**extra)
+    doc["handoff"] = dict(HANDOFF)
+    return doc
 
 
 def good_waiver_comment(**over):
@@ -54,7 +63,7 @@ class WaiverSource(unittest.TestCase):
 
     def rows(self, responses, waivers=None, **install):
         self.env.update(gh_mock.install(self.root, responses, **install))
-        doc = entry()
+        doc = bound_entry()
         doc["gate_waivers"] = waivers or [waiver()]
         self.save(doc)
         r = self.run_helper("waivers", TICKET, HEAD)
@@ -140,7 +149,9 @@ class WaiverSource(unittest.TestCase):
         self.assertEqual(rows[0][0], "waived")
 
     def test_review_and_review_line_links_are_read_from_their_endpoints(self):
-        review = gh_mock.comment("engineer-handle", f"Waived: unit-tests at {HEAD[:7]}", pull_request_url=THREAD_PULL)
+        review = gh_mock.comment("engineer-handle", f"Waived: unit-tests at {HEAD[:7]}", pull_request_url=THREAD_PULL,
+                                 updated_at=None)
+        review["submitted_at"] = "2026-01-01T00:00:00Z"  # a review has submitted_at, not updated_at
         line = gh_mock.comment("engineer-handle", f"Waive unit-tests at {HEAD[:7]} here", pull_request_url=THREAD_PULL)
         base_src = "https://github.com/example-org/example-request/pull/4#"
         rows, _ = self.rows({REVIEW_PATH: review, LINE_PATH: line}, waivers=[
@@ -199,7 +210,7 @@ class WaiverSource(unittest.TestCase):
                 self.env.pop("GH_TOKEN", None)
                 self.env.pop("GITHUB_TOKEN", None)
                 self.env[var] = "ZZTEST-TOKEN-VALUE"
-                doc = entry()
+                doc = bound_entry()
                 doc["gate_waivers"] = [waiver()]
                 self.save(doc)
                 r = self.run_helper("waivers", TICKET, HEAD)

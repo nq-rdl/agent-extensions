@@ -1619,6 +1619,7 @@ cmd_environment() {
   command -v git >/dev/null 2>&1 || sr_die 2 "git is required to read the commits"
   sr_require_root
   local run_ref="$1" head_ref="$2" run head r h fp tmp inhead=null ledger acc=null cands cand sha valid lapsed=0 status doc needticket=0 ledger_ok=null srccheck="" srcstate="" srcreason=""
+  local srctargets=""
   case "$run_ref" in ""|-*) sr_die 2 "unsafe ref: $run_ref" ;; esac
   case "$head_ref" in ""|-*) sr_die 2 "unsafe ref: $head_ref" ;; esac
   run="$(git -C "$SR_ROOT" rev-parse --verify --quiet "$run_ref^{commit}" 2>/dev/null)" ||
@@ -1669,7 +1670,11 @@ EOA
       if [ -n "$valid" ] && [ "$(printf '%s' "$r" | jq -cS .)" != "$(printf '%s' "$h" | jq -cS .)" ]; then
         while IFS= read -r cand; do
           [ -n "$cand" ] || continue
-          srccheck="$(sr_gh_source_check "$(printf '%s' "$cand" | jq -r .source)" "$(printf '%s' "$cand" | jq -r .by)" acceptance "$run")"
+          # The source must be on the hand-off PR or the ticket of the entry that holds the acceptance.
+          srctargets="$(printf '%s' "$ledger" | jq -c --arg t "$(printf '%s' "$cand" | jq -r .ticket)" \
+            'first(.entries[] | select(.ticket == $t))' | sr_source_targets)" || srctargets=""
+          srccheck="$(sr_gh_source_check "$(printf '%s' "$cand" | jq -r .source)" "$(printf '%s' "$cand" | jq -r .by)" \
+            acceptance "$run" "" "$(printf '%s' "$cand" | jq -r .at)" "$srctargets")"
           # Unverified (it could not be read) outranks refuted, so the next step is to run again with access.
           if [ "$acc" = null ] || { [ "$srcstate" != unverified ] && [ "${srccheck%%$'\t'*}" = unverified ]; }; then
             acc="$cand"; srcstate="${srccheck%%$'\t'*}"; srcreason=""
