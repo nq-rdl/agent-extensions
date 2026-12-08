@@ -173,7 +173,7 @@ class WaiverRules(unittest.TestCase):
         self.assertEqual((row[0], row[-1]), ("unverified", NO_TIME))
 
     def test_the_targets_are_whole_owner_repo_numbers(self):
-        # The schema already refuses these. The filter is a second line in case a jq regex anchor differs.
+        # The schema refuses a space, but its ^...$ test lets a trailing newline through, so this filter drops it.
         doc = {"ticket": "example-org/example-desk#90903",
                "handoff": {"pr": "example-org/example-request#4 other-org/other-request#9"},
                "handoff_history": [{"pr": "example-org/example-request#3\n"}, {"pr": "Example-Org/Example-Request#2"}]}

@@ -210,7 +210,8 @@ to GitHub. The comment must not be created or edited after ``at``. Write ``at`` 
 (``YYYY-MM-DD``) or as a time with a zone, such as ``2026-11-11T09:00:00Z`` or
 ``2026-11-11T19:00:00+10:00``. A date counts to the end of that day in every time zone, which is 12:00
 UTC the next day. A time counts from that time. Both allow 10 minutes for clock skew. The zone offset
-must be from -12:00 to +14:00, and ``at`` may not be later than now. Any other ``at`` is ``refuted``. The check reads ``updated_at`` for a comment and ``submitted_at`` for a review, because
+must be from -12:00 to +14:00, and ``at`` may not be later than now. Any other ``at`` is ``refuted``.
+The check reads ``updated_at`` for a comment and ``submitted_at`` for a review, because
 the API gives no edit time for a review, so an edited review is not detected. Prefer a time with a zone:
 with a date, an edit up to 36 hours later can pass. The place rule uses the fields that the ledger author
 writes, so it stops a source copied from another request, not a ledger author.
