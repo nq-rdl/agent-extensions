@@ -3,7 +3,7 @@
 A gate waiver or an environment acceptance counts only when its `source` comment exists on GitHub, its author
 login equals `by`, and its body holds the decision: a waiver names the check and waives it, an acceptance names
 the run commit and accepts it. The comment must belong to the PR or issue that the link names. The comment is
-read through the GitHub REST API (`gh api`, or `curl` with GH_TOKEN). Offline, without credentials or on an API
+read through the GitHub REST API with `gh api` only. Without an authenticated gh, offline or on an API
 error, the result is "unverified" and the gate holds. It is never treated as verified.
 
 The denylist of agent logins stays. Agents post under a human account, so this check cannot tell an agent from a
@@ -178,6 +178,7 @@ class WaiverSource(unittest.TestCase):
     def test_offline_or_unauthenticated_is_unverified_never_waived(self):
         for name, responses, reason in (
                 ("offline", {ISSUE_PATH: "offline"}, "the GitHub API request failed"),
+                ("refused", {ISSUE_PATH: "refused"}, "gh credentials were refused"),
                 ("unauthenticated", {"__gh": "unauthenticated"}, "gh is not authenticated")):
             with self.subTest(case=name):
                 rows, _ = self.rows(responses)
@@ -187,20 +188,26 @@ class WaiverSource(unittest.TestCase):
     def test_no_gh_and_no_token_is_unverified(self):
         rows, _ = self.rows({ISSUE_PATH: good_waiver_comment()}, gh=False, curl=False, hide_real=True)
         self.assertEqual(rows[0][0], "unverified")
-        self.assertIn("no gh command", rows[0][-1])
+        self.assertEqual(rows[0][-1], "the gh command is not installed")
 
-    def test_curl_with_a_token_verifies_and_keeps_the_token_off_the_command_line(self):
-        self.env.update(gh_mock.install(self.root, {ISSUE_PATH: good_waiver_comment()}, gh=False, hide_real=True))
-        self.env["GH_TOKEN"] = "ZZTEST-TOKEN-VALUE"
-        doc = entry()
-        doc["gate_waivers"] = [waiver()]
-        self.save(doc)
-        r = self.run_helper("waivers", TICKET, HEAD)
-        self.assertEqual(r.stdout.split("\t")[0], "waived")
-        calls = gh_mock.calls(self.env)
-        self.assertEqual([c["cmd"] for c in calls], ["curl"])
-        self.assertNotIn("ZZTEST-TOKEN-VALUE", " ".join(calls[0]["argv"]))
-        self.assertIn("ZZTEST-TOKEN-VALUE", calls[0]["stdin"])
+    def test_without_gh_a_token_and_curl_do_not_verify(self):
+        # gh only: there is no curl fallback, so a token in the environment never leaves through curl.
+        for var in ("GH_TOKEN", "GITHUB_TOKEN"):
+            with self.subTest(var=var):
+                self.env.update(gh_mock.install(self.root, {ISSUE_PATH: good_waiver_comment()}, gh=False,
+                                                hide_real=True))
+                self.env.pop("GH_TOKEN", None)
+                self.env.pop("GITHUB_TOKEN", None)
+                self.env[var] = "ZZTEST-TOKEN-VALUE"
+                doc = entry()
+                doc["gate_waivers"] = [waiver()]
+                self.save(doc)
+                r = self.run_helper("waivers", TICKET, HEAD)
+                row = r.stdout.rstrip("\n").split("\t")
+                self.assertEqual(row[0], "unverified")
+                self.assertEqual(row[-1], "the gh command is not installed")
+                self.assertEqual(gh_mock.calls(self.env), [])
+                self.assertNotIn("ZZTEST-TOKEN-VALUE", r.stdout + r.stderr)
 
     def test_a_lapsed_waiver_reads_nothing_from_github(self):
         other = "fedcba9876543210fedcba9876543210fedcba98"
@@ -272,7 +279,24 @@ class AcceptanceSource(envmod.AcceptanceBase):
         doc = json.loads(r.stdout)
         self.assertEqual((doc["status"], doc["hold"]), ("unverified", True))
         self.assertEqual(doc["acceptance_source"]["state"], "unverified")
-        self.assertIn("run environment again with GitHub access", r.stderr)
+        self.assertIn("run environment again with gh installed and authenticated", r.stderr)
+
+    def test_without_gh_a_token_and_curl_do_not_verify_an_acceptance(self):
+        # gh only: a token and curl on PATH are not a way round a missing gh.
+        good = self.body(f"I accept the relock for run {self.c.run_commit[:12]}.")
+        acc = envmod.acceptance(self.c.run_commit, self.held["environment_sha256"], self.held["head"]["commit"])
+        self.record(environment_acceptances=[acc])
+        with tempfile.TemporaryDirectory() as fake:  # setUp put a fake gh in its own directory
+            env = gh_mock.install(fake, {self.PATH: good}, gh=False, hide_real=True)
+            env["GH_TOKEN"] = "ZZTEST-TOKEN-VALUE"
+            with unittest.mock.patch.dict(os.environ, env):
+                r = self.c.environment()
+            made = gh_mock.calls(env)
+        self.assertEqual(r.returncode, 12, r.stderr)
+        doc = json.loads(r.stdout)
+        self.assertEqual(doc["acceptance_source"], {"state": "unverified", "reason": "the gh command is not installed"})
+        self.assertEqual(made, [])
+        self.assertNotIn("ZZTEST-TOKEN-VALUE", r.stdout + r.stderr)
 
     def test_a_refuted_acceptance_holds_and_names_the_rule(self):
         cases = [

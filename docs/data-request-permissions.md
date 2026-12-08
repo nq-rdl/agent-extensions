@@ -50,8 +50,10 @@ The human rule applies to waivers and acceptances:
   must hold the decision. A waiver names the check and its head, and holds a
   form of "waive" as a whole word. An acceptance names the run commit and holds
   a form of "accept" as a whole word. The check name is a whole token.
-- Offline, without credentials or after an API error, the result is
-  "unverified", and the gate holds. It is never treated as verified.
+- The check uses `gh api` only. There is no curl fallback. An engineer needs
+  an authenticated `gh` to verify a waiver or an acceptance. Without it,
+  offline or after an API error, the result is "unverified", and the gate
+  holds. It is never treated as verified.
 
 Residual risk: agents post under a human account. The source check proves that
 the login in `by` wrote a comment that names the decision. It cannot tell an
