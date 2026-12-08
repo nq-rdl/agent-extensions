@@ -296,7 +296,7 @@ class ApplyPatchNeverAsks(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("jq"), "the adapter and the guard need jq")
 class LiftAttribution(unittest.TestCase):
-    """Added lines go to the file Codex adds them to: header trimming differs by hunk state (Codex 0.173.0)."""
+    """Which lines are added follows the Codex 0.173.0 parser states. Every checked path gets all added lines."""
 
     EXEC = '    cur.execute(f"SELECT * FROM t WHERE a = {x}")'
 
@@ -332,6 +332,19 @@ class LiftAttribution(unittest.TestCase):
 
     def test_an_added_file_with_a_backslash_in_its_path_is_checked(self):
         self.assertEqual(self.decide(f"*** Add File: src/a\\b.py\n+{self.EXEC}"), "deny")
+
+    def test_lines_that_a_later_hunk_moves_into_a_python_file_are_checked(self):
+        # Codex applies hunks in order, so lines added to t.txt end up in src/c.py after the move.
+        for first in (f"*** Add File: t.txt\n+ctx\n+{self.EXEC}",
+                      f"*** Update File: t.txt\n@@\n ctx\n+{self.EXEC}",
+                      f"*** Add File: src/t.txt\n+ctx\n+{self.EXEC}"):
+            with self.subTest(first=first[:24]):
+                src = first.split("\n")[0].split(": ")[1]
+                body = f"{first}\n*** Update File: {src}\n*** Move to: src/c.py\n@@\n ctx"
+                self.assertEqual(self.decide(body), "deny")
+
+    def test_added_lines_of_a_non_python_file_alone_still_pass(self):
+        self.assertEqual(self.decide(f"*** Add File: notes.txt\n+{self.EXEC}"), "allow")
 
 
 if __name__ == "__main__":

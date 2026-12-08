@@ -80,11 +80,11 @@ deny() {
 # because a content line must reach the guard as written. The sed runs in the C locale on explicit bytes, since bash
 # 3.2 and awk may not be in UTF-8. The set is Unicode White_Space: U+0009-000D, 0020, 0085, 00A0, 1680, 2000-200A,
 # 2028, 2029, 202F, 205F and 3000.
-ws=$'[\t\v\f\r ]|\xc2\x85|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80'
+ad_ws=$'[\t\v\f\r ]|\xc2\x85|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80'
 trim_headers() {
-  LC_ALL=C sed -E "/^($ws)*\*\*\* (Add File|Update File|Delete File|Move to): /{
-    s/^($ws)+//
-    s/($ws)+\$//
+  LC_ALL=C sed -E "/^($ad_ws)*\*\*\* (Add File|Update File|Delete File|Move to): /{
+    s/^($ad_ws)+//
+    s/($ad_ws)+\$//
   }"
 }
 # Codex parses `ask` but continues the call, so a guard decision is rewritten: ask becomes deny. If jq fails, the
@@ -142,6 +142,24 @@ case "$mode" in
       # The added text goes to jq through a file: as an argument, a big add fails with "Argument list too long".
       addfile="$(mktemp "${TMPDIR:-/tmp}/adapter-added.XXXXXX")"
       trap 'rm -f "$addfile"' EXIT
+      # Pass the added lines to the opt-in direct-call guard. Deletions and context cannot introduce string-built SQL.
+      # Every checked path gets every added line of the patch: Codex applies hunks in order, so a later Move to can
+      # carry lines added to one file into a .py or .sql file. Extra lines can only add a deny.
+      # Codex matches a header on the fully trimmed line in the start state and in Add and Delete hunks, but only on
+      # the right-trimmed line in an Update hunk, where an indented header is a context line. A "+" line adds only at
+      # column 0 inside an Add or Update hunk.
+      printf '%s\n' "$raw_patch" | AD_WS="$ad_ws" LC_ALL=C awk '
+        BEGIN {ws = ENVIRON["AD_WS"]; state = "start"; lead = "^(" ws ")+"; tail = "(" ws ")+$"}
+        {
+          c = substr($0, 1, 1)
+          if (c == "+" && (state == "add" || state == "update")) {print substr($0, 2); next}
+          t = $0
+          if (state == "update") sub(tail, "", t); else {sub(lead, "", t); sub(tail, "", t)}
+          if (t ~ /^\*\*\* Add File: /) state = "add"
+          else if (t ~ /^\*\*\* Update File: /) state = "update"
+          else if (t ~ /^\*\*\* Delete File: /) state = "delete"
+          else if (t == "*** End Patch") state = "start"
+        }' >"$addfile"
       while IFS= read -r path; do
         [ -n "$path" ] || continue
         original_path="$path"
@@ -151,29 +169,6 @@ case "$mode" in
             deny 'Authoritative SQL review files require whole-document validation. Write a confirmed draft, then run bash "${PLUGIN_ROOT}/skills/setup/scripts/sqlreview.sh" publish <slug> <scope|review|lifts> <draft-path>; this validates a staged copy before atomic replacement. Run the same helper with render <slug> <scope|review|lifts> for Markdown. Config changes use $data-request:setup. This patch guard does not intercept shell writes.'
             exit 0 ;;
         esac
-        # Pass only added lines for this patch file to the opt-in direct-call guard.
-        # Deletions and context cannot introduce string-built SQL.
-        # Codex matches a header on the fully trimmed line in the start state and in Add and Delete hunks, but only on
-        # the right-trimmed line in an Update hunk, where an indented header is a context line. An Add hunk takes
-        # only column-0 "+" lines. The path comes through the environment: awk -v would read backslash escapes.
-        printf '%s\n' "$raw_patch" | AD_TARGET="$original_path" AD_WS="$ws" LC_ALL=C awk '
-          BEGIN {ws = ENVIRON["AD_WS"]; target = ENVIRON["AD_TARGET"]; state = "start"
-                 lead = "^(" ws ")+"; tail = "(" ws ")+$"}
-          function flush() {if (p == target) printf "%s", lines; lines = ""}
-          {
-            c = substr($0, 1, 1)
-            if (c == "+" && (state == "add" || state == "update")) {lines = lines substr($0, 2) "\n"; next}
-            t = $0
-            if (state == "update") sub(tail, "", t); else {sub(lead, "", t); sub(tail, "", t)}
-            if (t ~ /^\*\*\* (Add|Update|Delete) File: /) {
-              flush(); k = t; sub(/^\*\*\* /, "", k); sub(/ .*/, "", k)
-              p = t; sub(/^\*\*\* (Add|Update|Delete) File: /, "", p)
-              state = (k == "Add") ? "add" : (k == "Update") ? "update" : "delete"
-            } else if (state == "update" && t ~ /^\*\*\* Move to: /) {
-              p = t; sub(/^\*\*\* Move to: /, "", p)
-            } else if (t == "*** End Patch") {flush(); p = ""; state = "start"}
-          }
-          END {flush()}' >"$addfile"
         result="$(jq -nc --arg cwd "$(jq -r '.cwd // empty' <<<"$input")" --arg path "$original_path" --rawfile content "$addfile" \
           '{tool_name:"Edit",cwd:$cwd,tool_input:{file_path:$path,new_string:$content}}' |
           bash "$root/hooks/data-request-guard.sh")"
