@@ -56,8 +56,9 @@ The human rule applies to waivers and acceptances:
 - The comment must not be created or edited after the record's `at`. Give `at`
   as a date (`YYYY-MM-DD`) or as a time with a zone (`2026-11-11T09:00:00Z`).
   A date counts to the end of that day in every time zone. A time counts from
-  that time. Both allow 10 minutes for clock skew. Any other `at` is refuted.
-  A review has no edit time in the API, so its submission time counts.
+  that time. Both allow 10 minutes for clock skew. The zone offset must be from
+  -12:00 to +14:00, and `at` may not be later than now. Any other `at` is
+  refuted. A review has no edit time in the API, so its submission time counts.
 - The check uses `gh api` only. There is no curl fallback. An engineer needs
   an authenticated `gh` to verify a waiver or an acceptance. Without it,
   offline or after an API error, the result is "unverified", and the gate
@@ -70,7 +71,9 @@ the human. The check does not read negation, such as "not waive". An
 acceptance comment names the run, not the environment fingerprint. With a date
 in `at`, an edit up to 36 hours later can pass. A time with a zone closes this
 gap. The API gives no edit time for a review body, so an edited review is not
-detected.
+detected. The ledger author writes `handoff.pr`, `handoff_history` and
+`ticket`, so the place rule stops a source copied from another request. It does
+not stop a ledger author who names another pull request there.
 
 ## If the runtime denies an action
 

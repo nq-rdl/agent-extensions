@@ -14,9 +14,11 @@ The API is mocked: tests/gh_mock.py. All values are synthetic.
 """
 
 import importlib
+import datetime
 import json
 import os
 import shutil
+import subprocess
 import unittest
 import unittest.mock
 
@@ -36,6 +38,7 @@ BIND = "the source comment is not on the hand-off pull request or the ticket of 
 EDITED = "the source comment was created or edited after the time in at"
 BAD_AT = "the at of the record is not a date (YYYY-MM-DD) or a time with a zone"
 NO_TIME = "the GitHub API answer has no edit time"
+FUTURE_AT = "the at of the record is later than now"
 
 
 def handoff(pr="example-org/example-request#4"):
@@ -139,6 +142,44 @@ class WaiverRules(unittest.TestCase):
             with self.subTest(at=at):
                 row = self.row({ISSUE_PATH: comment()}, at=at)
                 self.assertEqual((row[0], row[-1]), ("refuted", BAD_AT))
+
+    def test_an_at_in_the_future_is_refuted(self):
+        # A far-future at would switch the edit rule off, so the record time may not be later than now.
+        soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for at in ("9999-12-31", "2099-01-01T00:00:00Z", soon):
+            with self.subTest(at=at):
+                row = self.row({ISSUE_PATH: comment()}, at=at)
+                self.assertEqual((row[0], row[-1]), ("refuted", FUTURE_AT))
+
+    def test_today_as_a_date_is_not_in_the_future(self):
+        today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        self.assertEqual(self.row({ISSUE_PATH: comment()}, at=today)[0], "waived")
+
+    def test_only_real_zone_offsets_are_accepted(self):
+        for at, state in (("2026-11-11T23:00:00+14:00", "waived"), ("2026-11-10T21:00:00-12:00", "waived"),
+                          ("2026-11-11T23:00:00+14:30", "refuted"), ("2026-11-10T21:00:00-12:30", "refuted"),
+                          ("2026-11-10T21:00:00-14:00", "refuted")):
+            with self.subTest(at=at):
+                row = self.row({ISSUE_PATH: comment(updated_at="2026-11-01T00:00:00Z")}, at=at)
+                self.assertEqual(row[0], state)
+                if state == "refuted":
+                    self.assertEqual(row[-1], BAD_AT)
+
+    def test_a_comment_is_timed_by_updated_at_only(self):
+        # submitted_at belongs to a review. An issue or review-line comment without updated_at has no edit time.
+        answer = comment(updated_at=None)
+        answer["submitted_at"] = "2026-11-01T00:00:00Z"
+        row = self.row({ISSUE_PATH: answer})
+        self.assertEqual((row[0], row[-1]), ("unverified", NO_TIME))
+
+    def test_the_targets_are_whole_owner_repo_numbers(self):
+        # The schema already refuses these. The filter is a second line in case a jq regex anchor differs.
+        doc = {"ticket": "example-org/example-desk#90903",
+               "handoff": {"pr": "example-org/example-request#4 other-org/other-request#9"},
+               "handoff_history": [{"pr": "example-org/example-request#3\n"}, {"pr": "Example-Org/Example-Request#2"}]}
+        script = f'. "{hs.base.SCRIPT.parent}/sqlreview-ghsource.sh"; sr_source_targets'
+        r = subprocess.run(["bash", "-c", script], input=json.dumps(doc), capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "example-org/example-desk#90903 example-org/example-request#2", r.stderr)
 
     def test_an_answer_with_no_edit_time_is_not_waived(self):
         row = self.row({ISSUE_PATH: comment(updated_at=None)})

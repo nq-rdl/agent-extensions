@@ -149,7 +149,9 @@ class WaiverSource(unittest.TestCase):
         self.assertEqual(rows[0][0], "waived")
 
     def test_review_and_review_line_links_are_read_from_their_endpoints(self):
-        review = gh_mock.comment("engineer-handle", f"Waived: unit-tests at {HEAD[:7]}", pull_request_url=THREAD_PULL)
+        review = gh_mock.comment("engineer-handle", f"Waived: unit-tests at {HEAD[:7]}", pull_request_url=THREAD_PULL,
+                                 updated_at=None)
+        review["submitted_at"] = "2026-01-01T00:00:00Z"  # a review has submitted_at, not updated_at
         line = gh_mock.comment("engineer-handle", f"Waive unit-tests at {HEAD[:7]} here", pull_request_url=THREAD_PULL)
         base_src = "https://github.com/example-org/example-request/pull/4#"
         rows, _ = self.rows({REVIEW_PATH: review, LINE_PATH: line}, waivers=[

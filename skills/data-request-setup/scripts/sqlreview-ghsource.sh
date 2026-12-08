@@ -38,28 +38,35 @@ sr_gh_api() {
 
 # The places a source comment may be: the request's own deliverable pull requests (handoff.pr and each
 # handoff_history pr) and the issue the ledger names (ticket). sr_source_targets reads one ledger entry on stdin and
-# prints them as lowercase owner/repo#N words on one line.
+# prints them as lowercase owner/repo#N words on one line. The ledger author writes these fields, so the rule stops a
+# source copied from another request, not a ledger author. A value that is not one whole owner/repo#N is dropped.
 sr_source_targets() {
   jq -r '[.ticket, (.handoff | objects | .pr), ((.handoff_history // []) | arrays | .[] | objects | .pr)]
-    | map(strings | ascii_downcase) | unique | join(" ")'
+    | map(strings | select(test("\\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*\\z")) | ascii_downcase)
+    | unique | join(" ")'
 }
 
 # A source comment must not be created or edited after the time in the record's `at`. A full time with a zone counts
 # from that time. A date counts to the end of that day in every time zone, which is 12:00 UTC the next day. Both
-# allow SR_SOURCE_SKEW seconds for clock skew. It is fixed here and not read from the environment.
+# allow SR_SOURCE_SKEW seconds for clock skew. It is fixed here and not read from the environment. A zone offset must
+# be a real one (-12:00 to +14:00), and `at` may not be later than now, because a future `at` turns the rule off.
+# record_window gives [earliest start, deadline] in epoch seconds, or null when `at` has no valid form.
 SR_SOURCE_SKEW=600
 SR_SOURCE_TIME_JQ='
   def utc_epoch: (try fromdateiso8601 catch null) as $e | if $e != null and ($e | todate) == . then $e else null end;
-  def deadline($at; $skew):
-    if ($at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) then
-      (($at + "T00:00:00Z") | utc_epoch) | if . == null then null else . + 129600 + $skew end
-    elif ($at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$")) then
+  def offset_ok($s; $h; $m): $m <= 59 and (if $s == "+" then $h < 14 or ($h == 14 and $m == 0)
+                                            else $h < 12 or ($h == 12 and $m == 0) end);
+  def record_window($at; $skew):
+    if ($at | test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z")) then
+      (($at + "T00:00:00Z") | utc_epoch) | if . == null then null else [. - 50400, . + 129600 + $skew] end
+    elif ($at | test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})\\z")) then
       ($at | capture("^(?<t>.{19})([.][0-9]+)?(?<z>Z|(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2}))$")) as $c
       | (($c.t + "Z") | utc_epoch) as $e
       | if $e == null then null
-        elif $c.z == "Z" then $e + $skew
-        elif ($c.h | tonumber) > 14 or ($c.m | tonumber) > 59 then null
-        else $e - (if $c.s == "+" then 1 else -1 end) * (($c.h | tonumber) * 3600 + ($c.m | tonumber) * 60) + $skew
+        elif $c.z == "Z" then [$e, $e + $skew]
+        elif (offset_ok($c.s; $c.h | tonumber; $c.m | tonumber) | not) then null
+        else ($e - (if $c.s == "+" then 1 else -1 end) * (($c.h | tonumber) * 3600 + ($c.m | tonumber) * 60))
+          | [., . + $skew]
         end
     else null end;'
 
@@ -78,7 +85,7 @@ SR_SOURCE_TIME_JQ='
 # than AT allows.
 sr_gh_source_check() {
   local url="$1" by="$2" kind="$3" name="$4" head="${5:-}" at="${6:-}" targets="${7:-}" re owner repo type num frag id
-  local path bind rc=0 verdict key deadline
+  local path bind rc=0 verdict key window start deadline
   re='^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(pull|issues)/([1-9][0-9]*)#(issuecomment-|pullrequestreview-|discussion_r)([0-9]+)$'
   case "$kind" in
     waiver|acceptance) ;;
@@ -95,11 +102,15 @@ sr_gh_source_check() {
     *" $key "*) ;;
     *) printf 'refuted\tthe source comment is not on the hand-off pull request or the ticket of this request\n'; return 0 ;;
   esac
-  deadline="$(jq -n --arg at "$at" --argjson skew "$SR_SOURCE_SKEW" "$SR_SOURCE_TIME_JQ"' deadline($at; $skew) // empty' \
-    2>/dev/null)" || deadline=""
-  case "$deadline" in
-    ""|*[!0-9]*) printf 'refuted\tthe at of the record is not a date (YYYY-MM-DD) or a time with a zone\n'; return 0 ;;
+  window="$(jq -rn --arg at "$at" --argjson skew "$SR_SOURCE_SKEW" "$SR_SOURCE_TIME_JQ"' record_window($at; $skew)
+    | if . == null then empty else map(tostring) | join(" ") end' 2>/dev/null)" || window=""
+  start="${window%% *}" deadline="${window#* }"
+  case "$start $deadline" in
+    " "*|*" "|*[!0-9\ ]*) printf 'refuted\tthe at of the record is not a date (YYYY-MM-DD) or a time with a zone\n'; return 0 ;;
   esac
+  if [ "$start" -gt "$(( $(date -u +%s) + SR_SOURCE_SKEW ))" ]; then
+    printf 'refuted\tthe at of the record is later than now\n'; return 0
+  fi
   case "$frag" in
     issuecomment-) path="repos/$owner/$repo/issues/comments/$id"; bind=issue ;;
     pullrequestreview-|discussion_r)
@@ -115,7 +126,7 @@ sr_gh_source_check() {
     *) printf 'unverified\t%s\n' "$SR_GH_REASON"; return 0 ;;
   esac
   verdict="$(printf '%s' "$SR_GH_JSON" | jq -r --arg by "$by" --arg kind "$kind" --arg name "$name" --arg head "$head" \
-    --arg bind "$bind" --argjson deadline "$deadline" \
+    --arg bind "$bind" --argjson deadline "$deadline" --arg frag "$frag" \
     --arg thread "repos/$owner/$repo/$( [ "$bind" = issue ] && printf issues || printf pulls )/$num" \
     "$SR_SOURCE_TIME_JQ"'
     def lc: ascii_downcase;
@@ -132,9 +143,11 @@ sr_gh_source_check() {
       | (.body // "") as $body
       | if ($u | lc | endswith("/" + ($thread | lc)) | not) then "refuted\tthe source comment belongs to another pull request or issue"
         elif (.user.login | lc) != ($by | lc) then "refuted\tthe author of the source comment is not the login in by"
-        elif ((.updated_at // .submitted_at) | if type == "string" then utc_epoch else null end) == null
+        # A review has only submitted_at. A comment and a review-line comment have updated_at, which an edit changes.
+        elif ((if $frag == "pullrequestreview-" then .submitted_at else .updated_at end)
+              | if type == "string" then utc_epoch else null end) == null
         then "unverified\tthe GitHub API answer has no edit time"
-        elif ((.updated_at // .submitted_at) | utc_epoch) > $deadline
+        elif ((if $frag == "pullrequestreview-" then .submitted_at else .updated_at end) | utc_epoch) > $deadline
         then "refuted\tthe source comment was created or edited after the time in at"
         elif $kind == "waiver" and (($body | token($name)) and ($body | word("waive|waived|waives|waiving|waiver")) | not)
         then "refuted\tthe source comment does not waive the named check"
