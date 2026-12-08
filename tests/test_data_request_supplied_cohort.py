@@ -5,8 +5,9 @@ These tests pin:
 
 * the data-request guard denies Read, Grep and Glob under data/00_raw/ (Grep and Glob also by root at or above it and by glob text) (by
   relative path, `..` detour and symlink), lets *.dvc and .gitignore there and everything else through;
-* the guard still ignores tools other than Read, Write and Edit;
-* hooks.json wires the guard to Read as well as Write|Edit;
+* the guard still ignores tools other than Read, Grep, Glob, Write, Edit and NotebookEdit, and denies a write
+  under data/00_raw/ (#647);
+* hooks.json wires the guard to Read as well as Write|Edit|NotebookEdit;
 * the guardrails, draft, map, analyse, explain, intake and triage skills carry the guidance, and the
   reference ships with every generated copy.
 
@@ -299,8 +300,11 @@ class ReadGuard(unittest.TestCase):
             with self.subTest(name):
                 self.assertDenied(self.root / "data" / "00_raw" / name)
 
-    def test_write_to_the_directory_is_not_this_guards_concern(self):
-        self.assertEqual(self.read(self.root / "data" / "00_raw" / "x.csv", "Write"), ("allow", ""))
+    def test_a_write_to_the_directory_is_denied(self):
+        # Reversed by #647: an Edit shows lines of the file and a Write replaces a supplied file.
+        decision, reason = self.read(self.root / "data" / "00_raw" / "x.csv", "Write")
+        self.assertEqual(decision, "deny")
+        self.assertIn("Writing or editing data/00_raw/ is denied", reason)
 
 
 @unittest.skipUnless(shutil.which("jq"), "the guard needs jq")
@@ -975,7 +979,7 @@ class Wiring(unittest.TestCase):
             matchers = {g["matcher"]: [h["command"] for h in g["hooks"]] for g in groups}
             with self.subTest(str(root.relative_to(REPO))):
                 guard = '"${CLAUDE_PLUGIN_ROOT}/hooks/data-request-guard.sh"'
-                self.assertEqual(matchers.get("Write|Edit"), [guard])
+                self.assertEqual(matchers.get("Write|Edit|NotebookEdit"), [guard])
                 self.assertEqual(matchers.get("Read|Grep|Glob"), [guard])
 
 
