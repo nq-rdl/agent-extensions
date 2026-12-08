@@ -78,7 +78,9 @@ denies a target path under `data/00_raw/`, with no exception
 ([#647](https://github.com/nq-rdl/agent-extensions/issues/647)). An Edit shows
 lines of the file in its result. A NotebookEdit changes a supplied file and
 needs a prior Read, which the guard already denies there. A write replaces a
-file that the researcher supplied. That directory holds researcher-supplied cohort
+file that the researcher supplied. The deny matches the path text, so it also
+applies to a `data/00_raw/` path in a directory that is not a project. That
+directory holds researcher-supplied cohort
 files with identifiers. The guard must never allow a call because its own check
 failed or ran out of time ([#626](https://github.com/nq-rdl/agent-extensions/issues/626)).
 
