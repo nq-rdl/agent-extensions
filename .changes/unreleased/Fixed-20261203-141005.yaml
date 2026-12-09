@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: the guard applies the HEAD rule when a write changes an approved release record commit or claims (#589)'
+time: 2026-12-03T14:10:05Z

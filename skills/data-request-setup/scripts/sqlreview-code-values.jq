@@ -19,12 +19,20 @@ def lint_field_path:
 def code_value_path_ok:
   type == "string" and length > 0 and (startswith("/") | not)
   and (split("/") | all(.[]; . != "" and . != "." and . != ".."));
+# The written record of a human decision on GitHub, as GitHub gives it: exactly one comment, review or
+# review-line link, nothing else in the string. \z, not $, so a trailing newline does not pass. The same
+# shape as comment_url in sqlreview-ledger.jq, which this file cannot include without its other names.
+def code_value_comment_link:
+  test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/[1-9][0-9]*#(issuecomment-[0-9]+|pullrequestreview-[0-9]+|discussion_r[0-9]+)\\z");
 def code_value_machine_field($doc; $path; $text):
   if ($path == ["sql_sha256"] or $path == ["sql_body_sha256"] or
       ($path | length == 3 and .[0] == "header_revisions" and
         (.[1] | type) == "number" and (.[2] == "sql_sha256" or .[2] == "sql_body_sha256"))) then
     $text | test("^[0-9a-f]{64}$")
-  elif $path == ["git_commit"] then $text | test("^([0-9a-f]{40}|[0-9a-f]{64})$")
+  elif ($path == ["git_commit"] or
+        ($path | length == 3 and .[0] == "header_revisions" and
+          (.[1] | type) == "number" and .[2] == "git_commit")) then
+    $text | test("^([0-9a-f]{40}|[0-9a-f]{64})$")
   elif $path == ["sql_path"] then $text | code_value_path_ok
   elif $path == ["slug"] then
     ($doc.sql_path | code_value_path_ok) and
@@ -37,6 +45,13 @@ def code_value_machine_field($doc; $path; $text):
         ($path | length == 4 and (.[0] == "assumptions" or .[0] == "limitations") and
           (.[1] | type) == "number" and .[2:] == ["decided", "at"])) then
     $text | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$")
+  # A decision source that is one comment link: the item decisions and the question closures only.
+  # The same link in text, rationale, an answer or upstream.source is still prose.
+  elif (($path | length == 4 and (.[0] == "assumptions" or .[0] == "limitations") and
+          (.[1] | type) == "number" and .[2] == "decided" and .[3] == "source") or
+        ($doc.kind == "questions" and ($path | length == 4 and .[0] == "questions" and
+          (.[1] | type) == "number" and (.[2] == "closed" or .[2] == "decided") and .[3] == "source"))) then
+    $text | code_value_comment_link
   else false end;
 
 def code_value_warnings:

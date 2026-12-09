@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: status ignores a legacy hand-off whose date or review time is not a day on the calendar (#600)'
+time: 2026-12-03T18:00:01Z

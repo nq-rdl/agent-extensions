@@ -1,5 +1,5 @@
 {
-  "description": "Native Codex command hooks for data-request; review and trust before execution.",
+  "description": "Native Codex command hooks for data-request; review and trust before execution. The guard denies view_image under data/00_raw/, and both PreToolUse groups set onFailure to block (Codex 0.173.0 or later).",
   "hooks": {
     "SessionStart": [
       {
@@ -19,7 +19,19 @@
           {
             "type": "command",
             "command": "bash \"${PLUGIN_ROOT}/hooks/adapter.sh\" data-request-guard",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "^view_image$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${PLUGIN_ROOT}/hooks/adapter.sh\" data-request-guard",
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       }

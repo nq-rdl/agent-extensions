@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: hold on a changed manifest with a multiline TOML string in the environment check (#602)'
+time: 2026-12-03T16:00:40Z

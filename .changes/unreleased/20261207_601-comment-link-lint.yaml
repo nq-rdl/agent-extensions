@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: lint passes a lone comment link in decided.source and closed.source, so existing links now pass (#601)'
+time: 2026-12-07T18:00:01.000000000Z

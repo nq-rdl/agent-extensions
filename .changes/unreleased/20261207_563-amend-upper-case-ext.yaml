@@ -1,0 +1,3 @@
+kind: Fixed
+body: "data-request: an amendment record that ends in .JSON or another case now holds the release and the guard refuses it (#563)"
+time: 2026-12-07T00:00:02Z

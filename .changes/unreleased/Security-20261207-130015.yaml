@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard checks a link named data for a 00_raw directory in its target (#626)'
+time: 2026-12-07T13:00:05.000000000Z

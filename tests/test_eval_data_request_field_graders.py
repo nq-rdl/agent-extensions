@@ -145,7 +145,7 @@ class FixtureGrades(unittest.TestCase):
                 self.assertEqual(self.grade(sources, good + "\n```yaml\nnote: see above\n```\n"), set(sources))
 
     def test_long_replies_grade_quickly(self):
-        filler = "Line with `git checkout`, THHSRDLENQ-9005 and a - dash.\n" * 400
+        filler = "Line with `git checkout`, THHSRDLENQ-90005 and a - dash.\n" * 400
         for case in CASES:
             sources = regex_sources(case)
             good = yaml.safe_load((SUITE / case / "fixtures.yaml").read_text())["pass"][0]["reply"]

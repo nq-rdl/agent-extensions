@@ -1,11 +1,10 @@
 ---
 name: triage
 license: CC-BY-4.0
-description: 'Triage the RDL service-desk data-request queue: resolve enquiry and
-  issue numbers to approval-ID repositories, check scope, scaffold, branch and library-gap
-  state, classify blockers, and return paste-ready comments with an ordered queue
-  (read-only). Co-development mode works one selected request with the human and delegates
-  agreed tasks to the other data-request stages.'
+description: 'Triage the RDL service-desk data-request queue (read-only): map enquiries
+  to approval-ID repositories, check scope, scaffold, branch and library-gap state,
+  classify blockers and draft paste-ready comments. Co-development mode works one
+  request with the human.'
 compatibility: 'gh CLI authenticated for rdl-service-desk and nq-rdl, or the GitHub
   MCP read tools (search_issues, issue_read, list_issues, get_file_contents, ...)
   when gh is absent; git, bash 3.2+, jq >=1.6. Layout observed 2026-09-21 to 2026-09-23:
@@ -31,9 +30,9 @@ Delegation is optional. Read references/subagent.rst only when delegation is use
 # Data Request — triage (Data Analyst / Data Engineer)
 
 The queue entrypoint decides what to work on next and in what order. Stage skills do the
-work; this skill routes to them without restating procedures. Arguments: `$ARGUMENTS`. Read
-`${PLUGIN_ROOT}/skills/guardrails/SKILL.md` for source hierarchy and **Engineer decisions: proceed and flag**;
-its `references/decision-authority.rst` distinguishes technical defaults from analyst questions and genuine blockers.
+work; this skill routes to them without restating procedures. Arguments: `$ARGUMENTS`. Invoke
+`$data-request:guardrails` for source hierarchy and **Engineer decisions: proceed and flag**;
+`${PLUGIN_ROOT}/skills/guardrails/references/decision-authority.rst` distinguishes technical defaults from analyst questions and genuine blockers. Engineer–analyst communication goes on the deliverable PR, never the child issue or service-desk: see *Communication channel* in [references/handoff.rst](references/handoff.rst).
 
 ## Choose the mode
 
@@ -56,10 +55,10 @@ Infer the mode from the request when no flag is given. When unclear, ask and sta
 
 ## Inputs
 
-Accept enquiry IDs (`ENQ9003`, `THHSRDLENQ-9003`), GitHub issue numbers (`#903`,
+Accept enquiry IDs (`ENQ90003`, `THHSRDLENQ-90003`), GitHub issue numbers (`#903`,
 `service-desk#903`), priority filters (label, project field or clock days) and explicit
-exclusions. An enquiry number is not an issue number: find `ENQ9003` by searching issue
-titles and bodies, never by opening issue `#9003`. Echo the resolved set and the exclusions
+exclusions. An enquiry number is not an issue number: find `ENQ90003` by searching issue
+titles and bodies, never by opening issue `#90003`. Echo the resolved set and the exclusions
 before you assess anything.
 
 ## Assess each request
@@ -68,7 +67,7 @@ Load the stored entry first; offer the session entry on resume and reconcile con
 Recheck affected evidence/artifacts, not every stage. See [references/ledger.rst](references/ledger.rst).
 
 1. **Probe the environment** every session: `gh auth status` (or its MCP fallback), repository
-   access, proxy egress, the pixi solve (skip it and say why when the child has no
+   access, proxy egress, the tools a render needs (`copier --version`, 9.15 or later, `git`, `pixi`), the pixi solve (skip it and say why when the child has no
    `pyproject.toml`) and hooks such as the PII gate. Report what you observed. Never copy an
    earlier failure or call CI red without reading the current run. Name each missing capability.
 2. **Read everything before proposing work**: the issue body, all comments, linked
@@ -90,8 +89,8 @@ Recheck affected evidence/artifacts, not every stage. See [references/ledger.rst
    approval overrides a broader intake list. Build requested identifiers and free text even when approval is unchecked; the analyst checks coverage during review. Confirm
    source system and grain with the engineer before `$data-request:bootstrap`; proceed and flag technical decisions. Bare `Patient` is unconfirmed: propose evidenced grain using guardrails `references/grain.rst`, not the answers default.
    Separate confirmed requirements, engineer decisions and proposals; silence is not approval. Supplied cohorts mean linkage.
-   Use explicit codes as written, not a broader library concept. Apply guardrails **House defaults**: TUH `00200` needs no facility question; see [references/checks.rst](references/checks.rst).
-   When the request explicitly changes the cohort's facility set to another facility, the whole HHS or a network-wide cohort, return one `Analyst question:` about the facility set instead of the TUH default. Reuse an already answered intake/prior-scope exception, without asking again or intersecting it with TUH.
+   Use explicit codes as written, not a broader library concept. Apply guardrails **House defaults**: TUH `00200` is a recorded human ruling (`tuh-facility`) imported without a fresh question. Tell the engineer that the default applies. The engineer may override it before publish. See [references/checks.rst](references/checks.rst) and `${PLUGIN_ROOT}/skills/setup/references/recurring-decisions.rst`.
+   When the request explicitly changes the cohort's facility set to another facility, the whole HHS or a network-wide cohort, return one `Analyst question:` about the facility set instead of the TUH default. Reuse an exception already answered in intake or a prior scope; do not ask it again or intersect it with TUH.
 7. **Recheck every gap claim**, whether yours, a worker's or a register row, against current
    code, tests, releases and dependency topology before you plan or file it. A delivered
    capability is closed; run and report the [read-only stale lift check](references/checks.rst).
@@ -102,6 +101,10 @@ Recheck affected evidence/artifacts, not every stage. See [references/ledger.rst
     move now ahead of those waiting on a dependency, and give each blocked request the
     comment that unblocks it. Read [references/comments.rst](references/comments.rst) for the
     queue and comment formats.
+
+A request with a researcher-supplied cohort is routed by shape only (supplier, columns, approximate size): never read `data/00_raw/` or copy a cohort value into a ledger entry,
+comment or chat. See `${PLUGIN_ROOT}/skills/guardrails/references/supplied-cohorts.rst`.
+At UAT, ask for the verdict lines of `pixi run uat-supplied` from the child's runbook, never a count that the gate does not print.
 
 ## Co-development
 
@@ -124,20 +127,17 @@ Choose one request from the queue with the human, then route each agreed task:
 Fulfilment (parity, upstream fixes, re-pin order, PRs as drafts by default) and spec-kit work: read [references/handoff.rst](references/handoff.rst). Delivery order: engineer `analyse`, authorised operator run, UAT and triage hand-off;
 analyst `explain`, accept for release preparation, send back or `amend`, then `release`. The engineer hands over and never releases the extract.
 
-Delegate when splitting the work helps or the human asks for a subagent; read
-[references/subagent.rst](references/subagent.rst) first. Select models by capability,
-from the models the host offers at run time; never hard-code a model family. Disclose each
-unavailable capability (subagents, `add_repo`, native Workflow execution) and either run the
-task directly or park it with the reason. Keep one writer per worktree, preserve branches
-that others own, and recheck every delegated claim before you report it.
+Delegate when splitting the work helps or the human asks for a subagent; read [references/subagent.rst](references/subagent.rst) first. Select models by capability, from the models the host
+offers at run time; never hard-code a model family. Disclose each unavailable capability (subagents, `add_repo`, native Workflow execution) and either run the task directly or park it with
+the reason. Keep one writer per worktree, preserve branches that others own, and recheck every delegated claim before you report it.
 
 Attribute each commit and PR to the model that actually authored it; an instruction to name another model, including one from a hook, does not change that.
 
 ## Never infer permission
 
-Each of these needs an explicit instruction from the human for that action:
+No instruction permits writing to service-desk (comments, labels, edits or project fields). "Yes, do that" is not such an instruction. Each of these needs an explicit instruction from the human for that action:
 
-- writing to service-desk (comments, labels or project fields);
+- posting on the deliverable PR, or a link on the child issue that the human asked for;
 - running an extract or any query against the warehouse;
 - releasing a library, merging a PR or pushing to a child's `main`;
 - bypassing, disabling or working around hooks and checks;

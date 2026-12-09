@@ -1,0 +1,3 @@
+kind: Security
+body: 'data-request: the raw-data guard denies when one of its pre-checks fails to run, and no longer reads an error as clean (#626)'
+time: 2026-12-07T17:00:01.000000000Z

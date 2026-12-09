@@ -1,23 +1,18 @@
 ---
 name: analyse
 license: CC-BY-4.0
-description: 'Review a finished SQL file for handoff: read it against its scope, record
-  purpose, inputs, outputs, logic steps, assumptions and limitations in .sqlreview/reviews/<slug>/review.json,
-  with every assumption and limitation confirmed by the human, and render the standardised
-  review.md. Re-running on reviewed SQL diffs against the stored snapshot, walks the
-  human through the change, and reassesses every item the change touches. Use when
-  SQL is ready to hand to the Data Analyst.'
+description: 'Review finished SQL for handoff to the Data Analyst: record purpose,
+  inputs, outputs, logic steps and human-confirmed assumptions and limitations in
+  .sqlreview/reviews/<slug>/review.json, and render review.md. Re-running walks through
+  the diff against the reviewed commit.'
 compatibility: .sqlreview schema 2 (schema 1 remains readable) (docs/specs/2026-09-15-sql-review-plugin-design.md);
-  bash 3.2+, jq >= 1.6, git optional (required only for header-decision eligibility;
-  diffs use the stored snapshot). The analysis-notes header read by `notes` needs
-  query-builder 0.6.0 or later.
+  bash 3.2+, jq >= 1.6, git required; diffs read the reviewed SQL from its recorded
+  commit. The analysis-notes header read by `notes` needs query-builder 0.6.0 or later.
 metadata:
   repo: https://github.com/nq-rdl/agent-extensions
 ---
 
 ## Codex execution
-
-Use the host’s available file, search, shell, and user-question tools for this workflow. Legacy tool names and slash-qualified skill references in supporting references describe capabilities; they do not install those tools. Keep code/configuration examples for another host unchanged when authoring that host’s artifacts.
 
 Before shell examples, set PLUGIN_ROOT to the absolute installed plugin directory: two parent directories above this SKILL.md’s containing skill directory. Derive it from the loaded file path, never the working directory. This variable is not automatically supplied to ordinary shell tools. Quote it in commands.
 
@@ -32,8 +27,7 @@ prefix its shared question's text `Analyst question:` and send it back through
 the handoff for the analyst to consult the requester. Do not relabel an
 engineer confirmation as an analyst confirmation.
 
-For RDL cohort SQL, read `${PLUGIN_ROOT}/skills/guardrails/SKILL.md` before
-scoping or reviewing. Consult its dataops/column-spec sources and carry evidence or
+For RDL cohort SQL, invoke `$data-request:guardrails` before scoping or reviewing. Consult its dataops/column-spec sources and carry evidence or
 unverified facts into the discussion; advisory findings do not replace human confirmation.
 
 Arguments: `$ARGUMENTS`.
@@ -43,8 +37,15 @@ S="${PLUGIN_ROOT}/skills/setup/scripts"
 bash "$S/sqlreview.sh" status --json                # exit 3 → stop: not initialised, run $data-request:setup first
 SLUG="$(bash "$S/sqlreview.sh" slug "<sql path>")"  # exit 5 → bound to another path: offer `sqlreview.sh move OLD NEW`;
                                                     # a stderr legacy-review note → offer its `move --slug OLD_SLUG NEW`
-bash "$S/sqlreview.sh" fingerprint "<sql path>"     # {sql_path, sql_sha256, sql_body_sha256, git_commit, git_dirty} — embed as-is
+bash "$S/sqlreview.sh" fingerprint "<sql path>"     # {sql_path, sql_sha256, sql_body_sha256, sql_normalised_sha256, fingerprint_library_version, git_commit, git_dirty:false} — embed as-is
 ```
+
+`sql_normalised_sha256` is query-builder's `script_fingerprint(level="normalised")`, read through the
+child's own environment. It is `null` when the library or that function is not available. Embed the
+`null` as it is: a record with no normalised value never reaches `layout-only`.
+
+Commit the SQL and its builder, configuration and pins first. `fingerprint` refuses uncommitted
+changes outside `.sqlreview/`, so the recorded `git_commit` identifies every input of the review.
 
 Read `definitions` from `.sqlreview/config.json` and use that wording verbatim when deciding and
 explaining what is an assumption and what is a limitation; never paraphrase it. If
@@ -55,6 +56,14 @@ Before the delta/unchanged-SQL path, apply guardrails `references/grain.rst`: co
 intake/scope and each output's actual grain with answers. Reuse one `L-grain-answers`
 drift record and offer an answers correction in the same change; preserve expected
 finer outputs. Bare Patient is not an agreed grain or a reason to change released SQL.
+
+**Supplied cohort:** review the `-- @supplied:` declaration and the join, never the file. Do not read
+`data/00_raw/`, and never put a cohort value in the review, scope, an assumption, a limitation, an issue or chat;
+a run may only report the rounded counts allowed by guardrails. A literal `VALUES`, `IN` or `=` list of identifiers
+in the SQL is a defect: send it back to be a supplied cohort. Follow `${PLUGIN_ROOT}/skills/guardrails/references/supplied-cohorts.rst`.
+Run `bash "${PLUGIN_ROOT}/skills/setup/scripts/sqlreview.sh" supplied <sql path>` and record what it reports
+in the review: each declaration's kind, the `-- @supplied-load:` batch, the join, the `.dvc` pointer and the
+template. Send each finding back to the engineer by its rule and line. The check never shows a value.
 
 ## Before presenting prose (fresh or update)
 
@@ -82,7 +91,7 @@ confirmation or edit the final JSON. Lint cannot grant confirmation. A reworded 
 item no longer matches its scope text, so it is walked.
 
 Some decisions recur in every enquiry (#362). Before you put candidate items to the engineer, run
-`bash "$S/recurring-decisions.sh" match ".sqlreview/reviews/$SLUG/review.draft.json"`. For each other match,
+`bash "$S/recurring-decisions.sh" match ".sqlreview/reviews/$SLUG/review.draft.json"`. For each other match without a `house_default`,
 show the prior enquiries, offer the listed wording and mark the item `upstream`, as
 `${PLUGIN_ROOT}/skills/setup/references/recurring-decisions.rst` says. The engineer still confirms each other item;
 the exact recorded TUH house default is not a fresh facility question. Preserve its upstream origin,
@@ -95,6 +104,8 @@ Rows from `carryover` omit `upstream`: copy it from the scope item when you re-d
 Keep decision origin separate from engineer confirmation. When evidence identifies the
 decider, attach optional `decided: {by, role, at, source}` to the item: a human handle,
 role, decision date or ISO time, and comment/PR URL or dated document reference.
+When a GitHub comment records the decision, put its link in `source` exactly as GitHub gives it.
+Lint accepts a string that is only one comment link in `decided.source`. A link inside other text is flagged.
 Use `unlinked (verbal)` for a reported verbal decision; never invent a source, decider
 or date from rationale wording. If origin is unknown, omit `decided` and surface the
 attribution question. Show the provenance with the item before confirmation.
@@ -108,25 +119,47 @@ reconfirmation. A lint hint is advisory; it does not establish who decided.
 Before the delta/unchanged-SQL path, read guardrails `references/performance.rst`,
 **Pre-run plausibility**. Compare the population answers in scope with the current SQL;
 carry unresolved or contradicted limits into the review and analyst questions without
-inventing restrictions. Return the inventory and a proposed count-only probe for **each label column**
-across all final outputs, including expected labels/format, SQL location, bounds/cost and suppression.
+inventing restrictions. Return the inventory and a proposed verdict probe (`PASS` or `FAIL`) for **each label
+column** across all final outputs. Include the expected labels and format, the SQL location, the bounds and cost, and suppression.
+Propose a count-only probe only where the Data Engineer recorded a `count_exception` for it.
 For expensive requests only, propose an age-band probe with the scoped age anchor and cost evidence.
 This check runs **no SQL**: mark proposals **proposed, not executed**, not OBSERVED findings.
 Reuse valid existing proposals on reruns but recheck scope, output columns and bounds even if SQL
 is unchanged. Show this proposal table alongside `review.md`, not as a confirmed probe result.
 Unknown labels/thresholds remain unverified; do not fabricate confirmations to publish a review.
 
+When the scope has `criteria_status`, compare each row with the current SQL in the same read. This
+check runs no SQL either. An `applied` or `partially-applied` row needs logic in the SQL that does what
+the row says, and a `partially-applied` reason must match what the SQL leaves out. Check that
+each `flagged` row's named column exists in the named output, and that each `delivered` row's data element
+is a column of an output. Record each gap as a limitation `L-criterion-<id>` with the SQL lines (or the
+missing place), for the human to confirm like any other limitation. A gap does not change the state row,
+which the engineer confirmed, and the criterion stays out of the assumptions. If the SQL body changed
+after the scope was published, send the engineer to bootstrap's update path. There, `carryforward` walks
+only the rows that the change touches. A located row whose lines are unchanged carries.
+A row with no location goes into the one carry question as a fresh confirmation. A marker-only or other change puts every untouched
+row in that question, never in a skip. Bootstrap's update path has the full rule.
+
 The operator needs explicit authorisation to run approved probes before the delivery run.
-Returned counts inform UAT and the data dictionary; surprises go to the analyst, not an automatic
-cohort filter. Before showing counts, apply guardrails `references/release.rst`, **Probe disclosure control**. Apply *After review* below for the separate authorised run and handoff.
+A probe returns a verdict, `PASS` or `FAIL`, by default. A count returns only through a `count_exception`.
+The Data Engineer approves it in writing before that probe runs. The Data Engineer or the operator writes the field.
+The agent never writes the field. Never assume one. Follow guardrails
+`references/release.rst`, **Default and count exception** and **Probe disclosure control**. Verdicts
+inform UAT and the data dictionary. A `FAIL` goes to the analyst, not to an automatic cohort filter.
+Apply *After review* below for the separate authorised run and handoff.
 
 ## Existing review → update path (#130 §2)
 
 If `reviews/$SLUG/review.json` exists (or `--update`):
 
 ```bash
-bash "$S/sqlreview.sh" delta "$SLUG"     # exit 0 → check review-content changes before completion below · 10 changed · 6 no baseline → full review below (retain revision history) · 2 missing SQL → stop/rebind
+bash "$S/sqlreview.sh" delta "$SLUG"     # exit 0 → check review-content changes before completion below · 10 changed · 6 reviewed SQL not readable from git → full review below (retain revision history) · 2 missing SQL → stop/rebind
 ```
+
+After `sqlreview.sh move`, `delta` exits 10 in two ways. `path moved with identical bytes`: take
+*Changed SQL* below. `remap` and `carryforward` still read the old SQL from git and check its SHA,
+so unchanged items carry. Publish the new revision at the new path, then run `snapshot`.
+`requires reassessment`: the bytes changed, so reassess every item.
 
 ### Unchanged SQL: complete publication before stopping
 
@@ -140,7 +173,7 @@ completion. A body match does not confirm changed assumption text or rationale: 
 those differences and obtain fresh confirmation through the update path. For wording-only
 header corrections that leave the confirmed record intact, publish that record again to
 record the header revision, then render it.
-A previous run may have published and snapshotted successfully but failed or stopped
+A previous run may have published and verified successfully but failed or stopped
 before question publication or rendering. This recovery uses the existing confirmed
 revision; do not increment it or ask for its confirmations again. If the declared
 store is missing, Read the retained `questions.draft.json` and check its binding and
@@ -158,7 +191,7 @@ fi
 bash "$S/sqlreview.sh" render "$SLUG" review || exit $?
 if jq -e -s 'length == 2 and (.[0] | del(.header_revisions)) == (.[1] | del(.header_revisions))' \
     ".sqlreview/reviews/$SLUG/review.draft.json" ".sqlreview/reviews/$SLUG/review.json" >/dev/null 2>&1; then
-  rm -f ".sqlreview/reviews/$SLUG/review.draft.json"
+  bash "$S/sqlreview.sh" discard-draft "$SLUG" review >/dev/null || exit $?
 fi
 if [ -e ".sqlreview/reviews/$SLUG/review.draft.json" ]; then
   printf 'Stop: review draft contains unpublished work; retain it for completion.\n' >&2
@@ -188,7 +221,28 @@ steps 3–4 of *Changed SQL* below: draft the next revision, run `carryforward`,
 items implicated by the grain/evidence change even when their SQL lines are unchanged,
 increment the revision and append to `changes[]`. Then follow *Confirm, write, render*,
 including confirmation/carry gates and publish → snapshot → render. Do not change SQL
-or auto-confirm a new or reworded item to make this update possible.
+or record a confirmation the human did not give for a new or reworded item to make this
+update possible.
+
+### Layout-only SQL: re-bind once
+
+When `status` reports `layout-only` (or `scoped-layout-only`), the exact hash changed and the normalised
+hash did not, so the statements and marker lines are the same and only layout moved, such as the CTE
+layout of a query-builder re-pin. Show the engineer the `delta` hunks and ask **one** question
+(the host user-question tool): **Re-bind: only the layout changed** / **Reassess instead**. Do not recommend either.
+Never answer it for them. On **Re-bind**, run, with the engineer's login:
+
+```bash
+bash "$S/sqlreview.sh" rebind "$SLUG" --confirmed-by "<engineer login>"
+```
+
+`rebind` keeps every confirmation exactly as it was. It never refreshes one. It records the old and new
+fingerprints and the library versions in `layout_rebinds`. It moves each line range the diff can prove to the new
+layout. An item whose range it cannot prove loses its `location` (the next carry asks about it), and a logic step it
+cannot place keeps the previous layout's lines and is listed as `logic_unplaced`: re-locate those in the next
+update. Exit 10 means the normalised hash differs or is
+absent: this is not layout-only, so continue below as a changed SQL. A record with no normalised value is
+never treated as layout-only. Commit the `.sqlreview/` records after a re-bind.
 
 ### Changed SQL: reassess the review
 
@@ -216,7 +270,8 @@ bash "$S/sqlreview.sh" impact "$SLUG"    # HINTS ONLY: identifiers from the chan
    # → {document, prior_revision, remapped: [{kind, id, from, to}], walk: [{kind, id, lines, why}]}
    bash "$S/sqlreview.sh" carryforward "$SLUG" review ".sqlreview/reviews/$SLUG/review.draft.json"
    # → {prior_revision, revision, sql_unchanged, sql_body_unchanged, carry: [{kind, id, basis, set}],
-   #    bulk: [{kind, id, text, rationale, location, why}], walk: [{kind, id, why}]}
+   #    bulk: [{kind, id, text, rationale, location, why, not_implemented?}], walk: [{kind, id, why}],
+   #    carry_question: [{kind, id, basis, lines}], reproof_failed}
    ```
 
    `remap` edits only draft ranges, never confirmations or fingerprints. Its `walk` ranges
@@ -226,13 +281,15 @@ bash "$S/sqlreview.sh" impact "$SLUG"    # HINTS ONLY: identifiers from the chan
    With no draft argument, it seeds or updates `review.draft.json` from the published record
    (scope when no review exists); set the next revision and fresh fingerprint yourself.
 
-   Copy each `carry` item's `set` fields (with `carried_basis`) onto it verbatim; do not ask
-   again. Re-run the pre-presentation lint before each `bulk`/`walk` question batch, including
-   stored and newly drafted items; reworded carried items need fresh confirmation.
-   Ask the `bulk` items once, with their `location` lines, as
-   [references/carry.rst](references/carry.rst) describes. Confirm / reword / drop the `walk` items
-   (hint-flagged first), plus any `carry` item the hunks or hints implicate indirectly, and add
-   new ones. When the human asks for a full re-walk, walk every item and publish with `--reconfirm-all`.
+   Then apply the re-walk rule in [references/carry.rst](references/carry.rst): walk only the
+   `walk` items, and ask **one** carry question for the `carry_question` items. The question lists
+   each id with its confirmed text from `carry-list`. On **Carry all**, copy each `carry` item's
+   `set` fields (with `carried_basis`) onto it verbatim, and give each `bulk` item fresh
+   `confirmed_*` from the answer. Re-run the pre-presentation lint before each `bulk`/`walk` question batch,
+   including stored and newly drafted items. Reworded carried items need fresh confirmation.
+   Confirm / reword / drop the `walk` items and any item the human names, and add new ones.
+   Do not add items to the walk by judgement: tell the human about an indirect effect in the
+   carry question. When the human asks for a full re-walk, walk every item and publish with `--reconfirm-all`.
    Seed new header items as in *Rendered header* below, `--against` the published `review.json`.
 4. Set `revision` to the previous value + 1, append to `changes[]` `{revision, at, by, summary}`.
    Then *Confirm, write, render* below.
@@ -261,8 +318,15 @@ Read the SQL. Draft into `reviews/$SLUG/review.draft.json` (guard-exempt) as you
   list from scope. Follow `${PLUGIN_ROOT}/skills/setup/references/questions.rst`;
   migrate legacy strings once, retain stable IDs, owner and closure provenance. Add SQL-specific
   open rows with `applies: review`; close only from an evidenced answer with `publish-questions`.
+  Record a closing comment link as `closed.source`, exactly as GitHub gives it: a published closure cannot change.
   Closure alone changes no scope/review revision or confirmation. Publish the question draft
   after the first review publication and before render; failures leave the handoff incomplete.
+- **PR replies (#599)** — Before you open a new analyst question or keep one open, run `bash "$S/sqlreview.sh" pr-replies "$SLUG"`.
+  Run it on every resume and on `--update`. It lists the comments on the deliverable PR that are newer than
+  the recorded scope or review. Open each listed link. Ask the engineer whether a reply answers an open question
+  (the host user-question tool). Close an answered question only with the analyst's answer, `closed.by` (the author login),
+  `closed.at` (the comment time) and `closed.source` (the comment link). On exit 5 the PR could not be read.
+  Tell the engineer, and ask the engineer to confirm that there is no reply before you open or keep a question.
 
 ### Rendered header (#355)
 
@@ -286,14 +350,15 @@ omits; `present: false` is not evidence of no assumptions.
 
 Apply the pre-presentation lint above before each batch below, the carry-over question included (#394).
 
-The human-in-the-loop trigger (#130 §1.1). On an update, items `carryforward` listed under
-`carry` are already settled: leave them out of everything below. First, when a scope exists,
+The human-in-the-loop trigger (#130 §1.1). On an update, items settled by the one carry
+question are already settled: leave them out of everything below. First, when a scope exists,
 find what bootstrap already settled:
 
 ```bash
 bash "$S/sqlreview.sh" carryover "$SLUG" ".sqlreview/reviews/$SLUG/review.draft.json"
 # → {scope_revision, sql_unchanged, sql_body_unchanged, scope_before_sql, carry_over: [{kind, id,
-#    scope_id, basis, text, rationale, location, decided?}], carry_over_intent: [same], walk: [{kind, id, why, decided?}]}
+#    scope_id, basis, text, rationale, location, decided?}], carry_over_intent: [same], walk: [{kind, id, why, decided?}],
+#    not_implemented: [{kind, id, scope_id}]}
 ```
 
 `carry_over` and `carry_over_intent` list draft items whose list, text and rationale match a
@@ -304,6 +369,8 @@ not change) with **Carry over all (Recommended)**, `carry_over_intent` (the SQL 
 after the scope) with a delta summary and no recommended option. Every item shows its `location`.
 Copy each row's optional `decided` onto the draft item verbatim, including matched scope items
 returned under `walk`; never replace it with the new confirmer or confirmation timestamp.
+`not_implemented` names scope items marked not implemented by this SQL: they are in `walk`, and
+the review never carries them as confirmed.
 Do not invent an origin when absent.
 
 ### Named dated header decisions (#431)
@@ -318,10 +385,11 @@ bash "$S/sqlreview.sh" notes "<sql path>" \
   --against ".sqlreview/reviews/$SLUG/review.draft.json" --confirmed-by "<human handle>"
 # → header_carry_over: [{kind, id, text, rationale, location, basis:"header-decision",
 #                      decided:{by,role,at,source}, evidence:{commit,committed_at,precision,...}}]
-#   header_walk: [{kind,id,text,rationale,location,why}]
+#   header_walk: [{kind,id,text,rationale,location,why}], header_settled: [{kind,id}]
 ```
 
-Exclude items already settled by carryforward or an answered scope question. Check indirect
+Exclude items already settled by carryforward or an answered scope question. `header_settled`
+names the draft items that already hold a confirmation for this revision. `header_walk` omits them. Check indirect
 SQL effects yourself; move affected items to the walk even if their line bytes match. Ask the
 remaining `header_carry_over` as **ONE** question: **Carry over all (Recommended)** / **Walk each
 individually**. List every kind/id, text, rationale, governed `location`, `decided` and observed
@@ -371,7 +439,7 @@ change before continuing. Write the complete confirmed document to
 {
   "schemaVersion": 2, "kind": "review", "slug": "<SLUG>", "sql_path": "<sql path>", "title": "…",
   "revision": 1, "recorded_at": "<UTC ISO>", "recorded_by": "<user>",
-  "sql_sha256": "<from fingerprint>", "sql_body_sha256": "<from fingerprint, or null if malformed>", "git_commit": "<from fingerprint>", "git_dirty": "<boolean from fingerprint; preserve its JSON type>",
+  "sql_sha256": "<from fingerprint>", "sql_body_sha256": "<from fingerprint, or null if malformed>", "git_commit": "<from fingerprint>", "git_dirty": false,
   "purpose": "…", "grain": "one row per …",
   "inputs":  [{"name": "schema.table", "description": "one row per …"}],
   "outputs": [{"name": "column", "description": "…"}],
@@ -385,22 +453,25 @@ change before continuing. Write the complete confirmed document to
 }
 ```
 
+Allocate the `id` of each new assumption or limitation with `bash "$S/sqlreview.sh" next-id "$SLUG" assumption` or `limitation`. Never count the items of one record. The scope and the review share one id space, so a counted id can name two different items. An item whose `text` changes takes a new id from `next-id`. A carried or unchanged item keeps its id. Publish refuses a new id that the other record uses for other text. The clash check matches ids exactly, so write each id as `next-id` prints it. Do not change its case, padding or spaces.
+
 ```bash
 bash "$S/sqlreview.sh" publish "$SLUG" review ".sqlreview/reviews/$SLUG/review.draft.json" || exit $?
-bash "$S/sqlreview.sh" snapshot "$SLUG" "<sql path>" || exit $?  # only AFTER publish succeeds
+bash "$S/sqlreview.sh" snapshot "$SLUG" "<sql path>" || exit $?  # verify only AFTER publish succeeds; writes no SQL
 bash "$S/sqlreview.sh" render "$SLUG" review || exit $?  # → reviews/<slug>/review.md (never hand-write it)
-rm -f ".sqlreview/reviews/$SLUG/review.draft.json"
+bash "$S/sqlreview.sh" discard-draft "$SLUG" review || exit $?
 ```
 
 Show `review.md`. Continue with *After review* below.
 
-Publish validates a staged copy, confirmations, next revision and current SQL fingerprint before
-atomically replacing `review.json`, and re-proves each carried item against the previous
-`review.json` and `source.sql` (so snapshot must follow every publish); on refusal, re-run
-`carryforward` and walk what it lists. Never copy or patch the draft directly into the final path.
-Snapshot verifies the final review hash before advancing `source.sql` and preserves
-`history/<revision>.sql` for resumed explanations. Stop on any failure and keep the draft. A failed
-or interrupted publish must never advance the baseline; a failed snapshot leaves the review stale. A header-only snapshot retains the authenticated original bytes; never replace historical snapshots from a claimed body match.
+Publish validates the staged document, confirmations and fingerprint before atomically replacing
+`review.json`. It reads the previous reviewed SQL with `git show` at its recorded commit and checks
+its full SHA before it re-proves carried items. On refusal, re-run `carryforward` and walk what it
+lists. Missing or corrupt evidence in git requires reassessment. Never copy or patch the draft into
+the final path. Publish keeps each prior revision at `history/review/<revision>.json`. Header-only
+changes keep the original SHA, commit and confirmations in helper-owned `header_revisions`.
+Snapshot verifies the published evidence only. It writes no SQL. Stop on any failure and keep the
+draft. A failed or interrupted publish never advances the record or its history.
 
 ## After review: operator run, UAT and analyst hand-off
 
@@ -412,7 +483,15 @@ extract to the Data Analyst. The engineer never releases the extract. The analys
 
 Read `${PLUGIN_ROOT}/skills/triage/references/handoff.rst`, *Hand-off to review*.
 Use that existing procedure after the operator run and UAT, including its run-evidence gate,
-child-issue comment, reviewer assignment and board moves. A rendered review alone does not
+reviewer assignment, hand-off comment on the deliverable PR and board moves listed for the human.
+Its *Communication channel* section applies: no hand-off on the child issue, no service-desk write. A rendered review alone does not
 complete the hand-off. Require the request runbook's **Delivery** section to point to this
 same triage hand-off and name the analyst's next step; flag a missing section for the engineer.
 Do not run the extract or write to GitHub without the procedure's explicit authorisation.
+
+At the hand-off, after the operator run evidence, check output coverage (#568). This is step 2 of the triage hand-off. Run
+`bash "$S/release.sh" outputs --runbook <runbook> --dictionary <data dictionary> --uat <UAT checklist>`.
+Pass `--slug` for every handed-off review, as listed by `release.sh evidence`. Without `--slug`, the check reads every review in `.sqlreview/reviews/`. The `reviews` list in the JSON shows which reviews were read.
+For each `coverage stop:` line, tell the engineer which document to update and for which output.
+Each document lists every marked output with its delivery kind (sheet, file or internal).
+The hand-off stops on the same check, so fix the documents before it.

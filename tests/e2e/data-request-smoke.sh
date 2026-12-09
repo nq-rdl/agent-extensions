@@ -26,13 +26,15 @@ for leaf in setup bootstrap analyse explain guardrails map draft validate fix li
   grep -q '^name:' "plugins/data-request/skills/$leaf/SKILL.md" 2>/dev/null && bad "B: $leaf copy still carries name:" || pass "B: $leaf copy has no name: (labels as data-request:$leaf)"
 done
 for f in scripts/sqlreview.sh scripts/sqlreview-lib.sh scripts/sqlreview-check.jq scripts/sqlreview-slug.jq scripts/sqlreview-identity.jq scripts/sqlreview-render.jq \
+         scripts/sqlreview-criteria.jq scripts/sqlreview-criteria-check.jq scripts/sqlreview-intake.jq \
+         scripts/release.sh scripts/release-criteria.jq \
          assets/sqlreview/config.json assets/sqlreview/templates/scope.md assets/sqlreview/templates/review.md references/definitions.rst; do
   [ -f "plugins/data-request/skills/setup/$f" ] && pass "C: setup/$f shipped" || bad "C: setup/$f missing from plugin"
 done
 for h in data-request-guard.sh data-request-preflight.sh; do
   cmp -s "hooks/$h" "plugins/data-request/hooks/$h" && pass "D: $h copy identical" || bad "D: $h copy differs from hooks/"
 done
-jq -e '.hooks.PreToolUse[0].matcher == "Write|Edit" and (.hooks.SessionStart|length) == 1' plugins/data-request/hooks/hooks.json >/dev/null 2>&1 && pass "D: hooks.json wiring" || bad "D: hooks.json wiring"
+jq -e '.hooks.PreToolUse[0].matcher == "Write|Edit|NotebookEdit" and .hooks.PreToolUse[0].hooks[0].onFailure == "block" and (.hooks.SessionStart|length) == 1' plugins/data-request/hooks/hooks.json >/dev/null 2>&1 && pass "D: hooks.json wiring" || bad "D: hooks.json wiring"
 
 # Exercise the canonical helper end to end in a scratch project (no claude CLI needed).
 drive_helper() { # <sqlreview.sh path> <label>

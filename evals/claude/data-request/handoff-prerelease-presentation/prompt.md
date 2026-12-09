@@ -13,7 +13,7 @@ allowed_tools:
 - Skill
 ---
 
-I am the analyst reviewing fictional ENQ9021 after the engineer's operator run and
+I am the analyst reviewing fictional ENQ90021 after the engineer's operator run and
 triage hand-off. Nothing has reached the requester and no release exists. The immutable
 operator-run extract, DVC pointer, SQL fingerprint and run commit abc123 are available.
 The maintained builder has SelectFields and the pinned ANALYST_AMENDMENTS.md permits

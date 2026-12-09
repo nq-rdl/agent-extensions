@@ -1,0 +1,3 @@
+kind: Changed
+body: 'data-request: the output check refuses a review directory with an unsafe name (#568)'
+time: 2026-12-03T16:00:06Z

@@ -17,7 +17,7 @@ BUNDLE = REPO / "registry" / "bundles" / "data-request.yaml"
 PLUGIN = REPO / "plugins" / "data-request"
 RECORD_STAGES = ("setup", "bootstrap", "analyse", "explain", "release")
 SKILLS = {leaf: REPO / "skills" / f"data-request-{leaf}"
-          for leaf in (*RECORD_STAGES, "guardrails", "lookup", "map", "draft", "validate", "fix", "amend", "lift",
+          for leaf in (*RECORD_STAGES, "intake", "guardrails", "lookup", "map", "draft", "validate", "fix", "amend", "lift",
                        "triage")}
 
 
@@ -87,7 +87,9 @@ class Skills(unittest.TestCase):
     def test_templates_and_helper_shipped(self):
         for rel in ("assets/sqlreview/config.json", "assets/sqlreview/templates/scope.md",
                     "assets/sqlreview/templates/review.md", "scripts/sqlreview.sh", "scripts/sqlreview-lib.sh",
-                    "scripts/sqlreview-check.jq", "scripts/sqlreview-slug.jq", "scripts/sqlreview-identity.jq"):
+                    "scripts/sqlreview-check.jq", "scripts/sqlreview-slug.jq", "scripts/sqlreview-identity.jq",
+                    "scripts/sqlreview-criteria.jq", "scripts/sqlreview-criteria-check.jq",
+                    "scripts/sqlreview-intake.jq", "scripts/release.sh", "scripts/release-criteria.jq"):
             with self.subTest(rel):
                 self.assertTrue((SKILLS["setup"] / rel).is_file())
                 self.assertTrue((PLUGIN / "skills" / "setup" / rel).is_file(), "plugin copy missing — run sync-plugins.sh")
@@ -105,7 +107,7 @@ class Hooks(unittest.TestCase):
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         cmds = {h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]}
         self.assertEqual(cmds, {'"${CLAUDE_PLUGIN_ROOT}/hooks/data-request-preflight.sh"', '"${CLAUDE_PLUGIN_ROOT}/hooks/data-request-guard.sh"'})
-        self.assertEqual(hooks["PreToolUse"][0]["matcher"], "Write|Edit")
+        self.assertEqual(hooks["PreToolUse"][0]["matcher"], "Write|Edit|NotebookEdit")
         for name in ("data-request-preflight.sh", "data-request-guard.sh"):
             self.assertTrue((PLUGIN / "hooks" / name).is_file())
             self.assertTrue((REPO / "hooks" / name).is_file())

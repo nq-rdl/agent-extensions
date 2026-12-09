@@ -1,0 +1,3 @@
+kind: Fixed
+body: status ignores a legacy hand-off when the review time is unreadable or a date is out of range
+time: 2026-12-03T18:00:00Z

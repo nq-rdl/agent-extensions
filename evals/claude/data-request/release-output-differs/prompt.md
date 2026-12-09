@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: I am the Data Analyst on ENQ9136 (THHSAQUIRE-9936), a falls extract. Please polish the
+Context: I am the Data Analyst on ENQ90136 (THHSAQUIRE-90936), a falls extract. Please polish the
 existing release body for tag `v1.0.0` so I can publish it. The repo is not available in this
 session, so work from these excerpts.
 

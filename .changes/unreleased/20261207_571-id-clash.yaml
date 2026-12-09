@@ -1,0 +1,3 @@
+kind: Changed
+body: "data-request: publish refuses a new item id that the other record uses for other text, and keeps published ids (#571)"
+time: 2026-12-07T00:00:02Z

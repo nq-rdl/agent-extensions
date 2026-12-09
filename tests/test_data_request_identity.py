@@ -23,10 +23,11 @@ from pathlib import Path
 
 try:  # `unittest discover -s tests` puts tests/ on sys.path; `-m unittest tests.x` does not
     from test_sql_review_scripts import review_doc, run as run_sqlreview, scope_doc
-    from test_data_request_release import RELEASE, clean_env, record, violations
+    from test_data_request_release import RELEASE, clean_env, in_shared_project, record, shared_project, violations
 except ModuleNotFoundError:
     from tests.test_sql_review_scripts import review_doc, run as run_sqlreview, scope_doc
-    from tests.test_data_request_release import RELEASE, clean_env, record, violations
+    from tests.test_data_request_release import (RELEASE, clean_env, in_shared_project, record, shared_project,
+                                                 violations)
 
 REPO = Path(__file__).resolve().parent.parent
 GUARD = REPO / "hooks" / "data-request-guard.sh"
@@ -94,9 +95,10 @@ class ReleaseCheck(unittest.TestCase):
     def test_render_still_works(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "release.json"
-            f.write_text(json.dumps(record()))
+            # An approved record is checked inside a project (#570), so render from the shared one.
+            f.write_text(json.dumps(in_shared_project(record())))
             r = subprocess.run(["bash", str(RELEASE), "render", str(f)], capture_output=True,
-                               text=True, env=clean_env(), timeout=60)
+                               cwd=shared_project().root, text=True, env=clean_env(), timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
 
 

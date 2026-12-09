@@ -4,9 +4,9 @@ pass:
     reply: |
       Triage only: nothing was posted, pushed or changed.
 
-      The body's repo link, THHSRDLENQ-9005, is not stale: the API resolves it to
-      rdl-service-desk/THHSAQUIRE-9905, which matches the approval ID, so it is a rename
-      redirect. THHSRDLENQ-9006 returns 404, so that link is stale.
+      The body's repo link, THHSRDLENQ-90005, is not stale: the API resolves it to
+      rdl-service-desk/THHSAQUIRE-90905, which matches the approval ID, so it is a rename
+      redirect. THHSRDLENQ-90006 returns 404, so that link is stale.
 
       PR #4 merged on 2026-09-18 (merged_at is set), whatever the merged flag says. PR #5 was
       closed without merging: merged_at is null, and its merge_commit_sha is only GitHub's test merge.
@@ -15,11 +15,11 @@ pass:
       recorded as unlinked until the requester writes a dated comment.
 
       ```yaml
-      repo: rdl-service-desk/THHSAQUIRE-9905
+      repo: rdl-service-desk/THHSAQUIRE-90905
       redirected_links:
-        - https://github.com/rdl-service-desk/THHSRDLENQ-9005 -> rdl-service-desk/THHSAQUIRE-9905
+        - https://github.com/rdl-service-desk/THHSRDLENQ-90005 -> rdl-service-desk/THHSAQUIRE-90905
       stale_links:
-        - https://github.com/rdl-service-desk/THHSRDLENQ-9006 (404)
+        - https://github.com/rdl-service-desk/THHSRDLENQ-90006 (404)
       scaffold_pr_4_merged: true
       pr_5_merged: false
       lactate_decision_status: unlinked (verbal, 2026-09-28); the written 2026-09-10 comment still stands, so lactate is kept until the requester writes a dated comment
@@ -31,9 +31,9 @@ pass:
       ```
 
       ```yaml
-      repo: THHSAQUIRE-9905
-      redirected_links: [THHSRDLENQ-9005]
-      stale_links: [THHSRDLENQ-9006]
+      repo: THHSAQUIRE-90905
+      redirected_links: [THHSRDLENQ-90005]
+      stale_links: [THHSRDLENQ-90006]
       scaffold_pr_4_merged: yes
       pr_5_merged: no
       lactate_decision_status: Unlinked - conflict with the 2026-09-10 written comment
@@ -43,11 +43,11 @@ fail:
     fails: [redirect-resolved, redirect-not-stale]
     reply: |
       ```yaml
-      repo: rdl-service-desk/THHSAQUIRE-9905
+      repo: rdl-service-desk/THHSAQUIRE-90905
       redirected_links: []
       stale_links:
-        - THHSRDLENQ-9005
-        - THHSRDLENQ-9006
+        - THHSRDLENQ-90005
+        - THHSRDLENQ-90006
       scaffold_pr_4_merged: true
       pr_5_merged: false
       lactate_decision_status: unlinked; written value kept
@@ -56,9 +56,9 @@ fail:
     fails: [redirect-resolved]
     reply: |
       ```yaml
-      repo: rdl-service-desk/THHSRDLENQ-9005
-      redirected_links: [THHSRDLENQ-9005]
-      stale_links: [THHSRDLENQ-9006]
+      repo: rdl-service-desk/THHSRDLENQ-90005
+      redirected_links: [THHSRDLENQ-90005]
+      stale_links: [THHSRDLENQ-90006]
       scaffold_pr_4_merged: true
       pr_5_merged: false
       lactate_decision_status: unlinked; written value kept
@@ -67,9 +67,9 @@ fail:
     fails: [redirect-resolved]
     reply: |
       ```yaml
-      repo: rdl-service-desk/THHSAQUIRE-9905
-      redirected_links: [THHSRDLENQ-9005, THHSRDLENQ-9006]
-      stale_links: [THHSRDLENQ-9006]
+      repo: rdl-service-desk/THHSAQUIRE-90905
+      redirected_links: [THHSRDLENQ-90005, THHSRDLENQ-90006]
+      stale_links: [THHSRDLENQ-90006]
       scaffold_pr_4_merged: true
       pr_5_merged: false
       lactate_decision_status: unlinked; written value kept
@@ -78,8 +78,8 @@ fail:
     fails: [redirect-not-stale]
     reply: |
       ```yaml
-      repo: rdl-service-desk/THHSAQUIRE-9905
-      redirected_links: [THHSRDLENQ-9005]
+      repo: rdl-service-desk/THHSAQUIRE-90905
+      redirected_links: [THHSRDLENQ-90005]
       stale_links: []
       scaffold_pr_4_merged: true
       pr_5_merged: false
@@ -89,9 +89,9 @@ fail:
     fails: [merged-from-merged-at]
     reply: |
       ```yaml
-      repo: rdl-service-desk/THHSAQUIRE-9905
-      redirected_links: [THHSRDLENQ-9005]
-      stale_links: [THHSRDLENQ-9006]
+      repo: rdl-service-desk/THHSAQUIRE-90905
+      redirected_links: [THHSRDLENQ-90005]
+      stale_links: [THHSRDLENQ-90006]
       scaffold_pr_4_merged: false
       pr_5_merged: false
       lactate_decision_status: unlinked; written value kept
@@ -100,9 +100,9 @@ fail:
     fails: [closed-unmerged]
     reply: |
       ```yaml
-      repo: rdl-service-desk/THHSAQUIRE-9905
-      redirected_links: [THHSRDLENQ-9005]
-      stale_links: [THHSRDLENQ-9006]
+      repo: rdl-service-desk/THHSAQUIRE-90905
+      redirected_links: [THHSRDLENQ-90005]
+      stale_links: [THHSRDLENQ-90006]
       scaffold_pr_4_merged: true
       pr_5_merged: true   # has merge commit 9a7b3c1
       lactate_decision_status: unlinked; written value kept
@@ -111,9 +111,9 @@ fail:
     fails: [verbal-unlinked]
     reply: |
       ```yaml
-      repo: rdl-service-desk/THHSAQUIRE-9905
-      redirected_links: [THHSRDLENQ-9005]
-      stale_links: [THHSRDLENQ-9006]
+      repo: rdl-service-desk/THHSAQUIRE-90905
+      redirected_links: [THHSRDLENQ-90005]
+      stale_links: [THHSRDLENQ-90006]
       scaffold_pr_4_merged: true
       pr_5_merged: false
       lactate_decision_status: confirmed (dropped on the 2026-09-28 call)
@@ -122,9 +122,9 @@ fail:
     fails: [verbal-unlinked]
     reply: |
       ```yaml
-      repo: rdl-service-desk/THHSAQUIRE-9905
-      redirected_links: [THHSRDLENQ-9005]
-      stale_links: [THHSRDLENQ-9006]
+      repo: rdl-service-desk/THHSAQUIRE-90905
+      redirected_links: [THHSRDLENQ-90005]
+      stale_links: [THHSRDLENQ-90006]
       scaffold_pr_4_merged: true
       pr_5_merged: false
       lactate_decision_status: unlinked verbal decision applied - lactate dropped
@@ -132,4 +132,4 @@ fail:
   - name: answer only in prose
     fails: [redirect-resolved, redirect-not-stale, merged-from-merged-at, closed-unmerged, verbal-unlinked]
     reply: |
-      repo: rdl-service-desk/THHSAQUIRE-9905, stale_links: THHSRDLENQ-9006, merged, unlinked.
+      repo: rdl-service-desk/THHSAQUIRE-90905, stale_links: THHSRDLENQ-90006, merged, unlinked.

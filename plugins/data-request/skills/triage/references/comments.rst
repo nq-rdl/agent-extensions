@@ -12,7 +12,7 @@ Number the queue, one line per request, highest first:
 
 .. code-block:: text
 
-   1. service-desk#901 ENQ9001 (THHSAQUIRE-9901) – Urgent label, 54 calendar days.
+   1. service-desk#901 ENQ90001 (THHSAQUIRE-90901) – Urgent label, 54 calendar days.
       Blocked: scaffold. Next: review PR 12 – owner.
 
 Give the verified priority and its source, the age and how it was counted, the
@@ -36,12 +36,12 @@ Do not turn this assessment example into a completion claim:
 
 .. code-block:: text
 
-   Triage – ENQ9003 (THHSAQUIRE-9903)
+   Triage – ENQ90003 (THHSAQUIRE-90903)
 
    Status: Assessment only; no work executed in this run.
    Blocked (cannot proceed): clarification / requester-defined measure — dependent portion only;
    question, missing evidence and owner. Omit this line when nothing is blocked.
-   Repository: rdl-service-desk/THHSAQUIRE-9903 (approval as written: THHSAQUIRE9903).
+   Repository: rdl-service-desk/THHSAQUIRE-90903 (approval as written: THHSAQUIRE90903).
    Confirmed: population, window and outputs, each with its source.
    Engineer decisions: choice, actual login/date, rationale, SQL location and evidence.
    Agent-applied technical defaults: choice, rationale, evidence; engineer review, not human-confirmed.
@@ -58,8 +58,8 @@ proposed research choices on separate lines. "Blocked (cannot proceed)" must
 name a guardrails authority class (governance, cohort expansion, released grain,
 requester-defined measure) or an evidenced operational class from ``checks.rst``;
 never report a technical choice merely as "waiting for the analyst". When a
-deliverable PR is ready for review, add the hand-off comment and the board moves
-from ``handoff.rst``. Include no patient data, credentials or identifiers beyond
+deliverable PR is ready for review, add the PR hand-off comment and the board moves
+for the human from ``handoff.rst``. Include no patient data, credentials or identifiers beyond
 the enquiry, approval and issue references. In triage-only mode, end the reply by
 stating that nothing was posted, pushed or changed in this run.
 For an execution run, report the actual actions and evidence, including any work

@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: release.sh check reads the ledger of the project that holds the record path (#570)'
+time: 2026-12-03T18:00:04Z

@@ -1,0 +1,3 @@
+kind: Changed
+body: 'data-request: an existing request needs an Output and Delivery table in each document before its next hand-off (#568)'
+time: 2026-12-03T16:00:03Z

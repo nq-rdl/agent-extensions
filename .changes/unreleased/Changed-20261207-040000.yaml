@@ -1,0 +1,3 @@
+kind: Changed
+body: Shipped-content test now requires synthetic enquiry and approval numbers to have five digits and start with 9
+time: 2026-12-07T04:00:00.000000+00:00

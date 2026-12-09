@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'data-request: release.sh check tells you to fetch the record commit when the clone lacks it'
+time: 2026-12-03T14:10:04.000000000Z

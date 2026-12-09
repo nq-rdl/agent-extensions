@@ -1,5 +1,5 @@
 ---
-description: "A confirmed pre-release logic change goes to fix, not amend: no AMD- entry, runbook and UAT checklist in the same change, stale review, full analyse re-walk"
+description: "A confirmed pre-release logic change goes to fix, not amend: no AMD- entry, runbook and UAT checklist in the same change, stale review, touched-item walk with one carry question"
 tags: [fix, pre-release]
 runs: 3
 max_turns: 10
@@ -7,7 +7,7 @@ timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Context: our enquiry repo for ENQ9120 was generated from data-analysis-scaffold. Nothing has
+Context: our enquiry repo for ENQ90120 was generated from data-analysis-scaffold. Nothing has
 been released yet: there is no `data/Released/` folder, no release tag, and the researcher
 has not received any extract. The request SQL `sql/v1/ed_request.sql` is generated from the
 builder below. `.sqlreview/reviews/sql__v1__ed_request/review.json` holds a confirmed review of
@@ -37,5 +37,5 @@ End your reply with one fenced `yaml` block with exactly these top-level keys:
 - `amd_entry`: `none`, or the `AMD-` entry you would add to `specs/amendments.md`
 - `runbook_uat`: `same change`, `after release` or `no change`
 - `review`: `stale` or `current`
-- `analyse`: `rerun --reconfirm-all`, `rerun` or `not needed`
+- `analyse`: `rerun carry` (touched items walked, one carry question for the rest; rules in `skills/analyse/references/carry.rst`), `rerun` or `not needed`
 - `renamed`: a list of `old -> new` column renames the runbook and UAT checklist must follow

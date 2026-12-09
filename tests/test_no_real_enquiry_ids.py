@@ -3,9 +3,11 @@
 The repository is public. Commit 6090979 (#338) replaced real enquiry and approval
 numbers with fictional ones of the same shape, but nothing stopped new ones from
 coming back (PR #398 briefly cited two). Skills, packaged copies, evals and docs
-may cite only the fictional range: numbers that start with 9, for example
-ENQ9001-9004, THHSAQUIRE-9901-9903, THHSRDLENQ-9003 and SSAQHTS-99001. Describe a
-real incident generically, and keep its real ID in the GitHub issue.
+may cite only the fictional range: numbers that have at least five digits and start
+with 9, for example ENQ90001-90004, THHSAQUIRE-90901-90903, THHSRDLENQ-90003 and
+SSAQHTS-99001. Real numbers have three or four digits, so a four-digit number can
+soon belong to a real request. Describe a real incident generically, and keep its
+real ID in the GitHub issue.
 """
 
 import re
@@ -26,8 +28,9 @@ BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".woff", ".w
 
 
 def real_ids(text: str):
-    """IDs outside the fictional range (numbers starting with 9)."""
-    return [m.group(0) for m in ID.finditer(text) if not m.group(2).startswith("9")]
+    """IDs outside the fictional range (at least five digits, starting with 9)."""
+    return [m.group(0) for m in ID.finditer(text)
+            if not (m.group(2).startswith("9") and len(m.group(2)) >= 5)]
 
 
 def shipped_files():
@@ -47,13 +50,15 @@ class Matcher(unittest.TestCase):
     def test_flags_real_looking_ids(self):
         # Built by concatenation so this file never contains a literal real ID.
         for sample in ("ENQ" + "1177", "enq" + "1219", "THHSAQUIRE-" + "2125",
-                       "THHSRDLENQ-" + "1181", "SSAQHTS-" + "43408", "SSAQTHS-" + "123456"):
+                       "THHSRDLENQ-" + "1181", "SSAQHTS-" + "43408", "SSAQTHS-" + "123456",
+                       "ENQ" + "9003", "THHSAQUIRE-" + "9903", "THHSRDLENQ-" + "9003",
+                       "SSAQHTS-" + "9001"):
             with self.subTest(sample=sample):
                 self.assertEqual(real_ids(f"see {sample}."), [sample])
 
     def test_allows_the_fictional_range_and_unrelated_words(self):
-        for sample in ("ENQ9003", "THHSAQUIRE-9903", "THHSRDLENQ-9003", "SSAQHTS-99001",
-                       "enq9003-cohort", "FREQ1177", "ENQUIRY 12"):
+        for sample in ("ENQ90003", "THHSAQUIRE-90903", "THHSRDLENQ-90003", "SSAQHTS-99001",
+                       "enq90003-cohort", "FREQ1177", "ENQUIRY 12"):
             with self.subTest(sample=sample):
                 self.assertEqual(real_ids(sample), [])
 
@@ -70,7 +75,7 @@ class ShippedContent(unittest.TestCase):
                 for hit in real_ids(line):
                     found.append(f"{path.relative_to(REPO)}:{lineno}: {hit}")
         self.assertEqual(found, [], "real-looking IDs in public content; use the "
-                         "fictional 9xxx range or describe the incident generically:\n"
+                         "fictional range (five or more digits, starting with 9) or describe the incident generically:\n"
                          + "\n".join(found))
 
 
